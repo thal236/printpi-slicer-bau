@@ -1,0 +1,79 @@
+# Baut Bambu Studio UNVERÄNDERT aus dem offiziellen Quelltext für arm64 (Raspberry Pi) und misst Größe und Speicher.
+# Zwei Varianten nebeneinander:
+#   cli  – ohne Fensteroberfläche (SLIC3R_GUI=OFF), Abhängigkeiten ohne wxWidgets/ffmpeg/GLFW
+#   voll – offizieller Standardbau (zum Vergleich und als Rückfall, falls „cli“ nicht baut)
+name: bau
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Bambu-Studio-Version (Release-Tag), leer = neueste"
+        required: false
+        default: ""
+  push:
+    branches: [main]
+    paths: [".github/workflows/bau.yml", "skripte/**"]
+
+permissions:
+  contents: read
+
+jobs:
+  bau:
+    strategy:
+      fail-fast: false
+      matrix:
+        variante: [cli, voll]
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Platz schaffen
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL || true
+          df -h / ; free -g ; nproc
+
+      - name: Version bestimmen
+        id: v
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${{ github.event.inputs.tag }}"
+          [ -n "$TAG" ] || TAG=$(gh release view -R bambulab/BambuStudio --json tagName --jq .tagName)
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "Bambu Studio $TAG, Variante ${{ matrix.variante }}"
+
+      - name: Offiziellen Quelltext holen (unverändert)
+        run: |
+          git clone --depth 1 --branch "${{ steps.v.outputs.tag }}" https://github.com/bambulab/BambuStudio.git bs
+          cd bs && git log -1 --format='%H %cs' | tee ../quelle.txt
+
+      - name: Systempakete (offizielles Skript)
+        run: cd bs && sudo ./BuildLinux.sh -u
+
+      - name: Cache Abhängigkeiten
+        uses: actions/cache@v4
+        with:
+          path: bs/deps/build/destdir
+          key: deps-${{ steps.v.outputs.tag }}-${{ matrix.variante }}-arm64-v1
+
+      - name: Abhängigkeiten bauen
+        run: bash skripte/deps.sh "${{ matrix.variante }}"
+
+      - name: Bambu Studio bauen
+        run: bash skripte/bauen.sh "${{ matrix.variante }}"
+
+      - name: Messen
+        if: always()
+        run: bash skripte/messen.sh "${{ matrix.variante }}" "${{ steps.v.outputs.tag }}"
+
+      - name: Ergebnis hochladen
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ergebnis-${{ matrix.variante }}
+          path: |
+            ergebnis/
+            quelle.txt
+          retention-days: 14
