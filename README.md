@@ -29,7 +29,13 @@ Herunterladen, nur als Ergebnis der Bau-Läufe unter *Actions* (90 Tage).
 
   Profile werden wie in Bambu Studio aufgelöst (`inherits`, `include`), dann zu einer Gesamteinstellung
   zusammengesetzt (`PresetBundle::construct_full_config`). Platte 1 bzw. alle Objekte, eine STL wird mittig aufs Bett
-  gestellt (mehrere Objekte: automatisch angeordnet). Ausgabe `.gcode` oder `.gcode.3mf`, noch ohne Vorschaubilder.
+  gestellt (mehrere Objekte: automatisch angeordnet). Ausgabe `.gcode` oder `.gcode.3mf`.
+  Die `.gcode.3mf` bekommt Vorschaubilder wie aus Bambu Studio (`Metadata/plate_1.png` 512×512 und daraus
+  `plate_1_small.png`, `plate_no_light_1.png`, `top_1.png`, `pick_1.png`) aus einem eigenen kleinen
+  Software-Renderer ohne OpenGL (`schlank/vorschau.cpp`, nur Standardbibliothek): Iso-Ansicht wie Bambu Studio,
+  Z-Puffer, Licht wie Bambus Thumbnail-Shader, Farbe je Teil aus `filament_colour`, durchsichtiger Hintergrund,
+  Kanten 2×2-geglättet. Abschalten mit `--ohne-vorschau`. Eigenständiger Test ohne libslic3r:
+  `g++ -std=c++17 -O2 -I schlank schlank/vorschau.cpp schlank/test/vorschau_test.cpp -o vorschau_test && ./vorschau_test`.
   Exitcode ≠ 0 bei Fehler (2 Parameter, 3 Profil, 4 Modell, 5 Bett, 6 Prüfung, 7 Slicen, 8 Export).
 - Der Job `vergleich` vergleicht den G-Code des Probe-Slice von `pi` und `schlank` mit `voll`
   (`skripte/vergleich.py`, Ergebnis `vergleich.md` als Artefakt und in der Laufzusammenfassung).
