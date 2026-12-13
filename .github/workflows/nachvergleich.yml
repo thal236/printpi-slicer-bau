@@ -47,12 +47,13 @@ jobs:
 
       - name: Auspacken
         run: |
+          find programm -type f | head
           mkdir -p /tmp/p
           if [ "${{ matrix.variante }}" = schlank ]; then
-            tar -C /tmp/p -xJf programm/paket2.tar.xz
+            tar -C /tmp/p -xJf "$(find programm -name paket2.tar.xz | head -1)"
             echo "BIN=/tmp/p/printpi-slicer/printpi-slicer" >> "$GITHUB_ENV"
           else
-            tar -C /tmp/p -xJf programm/paket.tar.xz
+            tar -C /tmp/p -xJf "$(find programm -name paket.tar.xz | head -1)"
             echo "BIN=/tmp/p/printpi-slicer/bambu-studio" >> "$GITHUB_ENV"
           fi
           echo "PROFILE=/tmp/p/printpi-slicer/resources/profiles/BBL" >> "$GITHUB_ENV"
