@@ -26,7 +26,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        variante: ["voll", "schlank"]
+        variante: ["voll", "voll2", "schlank"]   # voll2 = voll noch einmal: Grundrauschen
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 90
     steps:
@@ -35,7 +35,7 @@ jobs:
       - name: Programm aus dem Bau-Lauf holen
         uses: actions/download-artifact@v4
         with:
-          name: programm-${{ matrix.variante }}
+          name: programm-${{ matrix.variante == 'voll2' && 'voll' || matrix.variante }}
           run-id: ${{ inputs.lauf }}
           github-token: ${{ github.token }}
           path: programm
