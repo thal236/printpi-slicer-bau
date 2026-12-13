@@ -45,6 +45,15 @@ jobs:
           git clone -q --depth 1 --branch "${{ inputs.tag }}" https://github.com/bambulab/BambuStudio.git bs
           cd bs && sudo ./BuildLinux.sh -u
 
+      # voll braucht Bibliotheken aus den selbst gebauten Abhängigkeiten (z. B. ffmpeg libavcodec.so.61) –
+      # gleicher Cache wie im Bau-Lauf (bau.yml, Schlüssel deps-<tag>-arm64-<hash>).
+      - name: Abhängigkeiten aus dem Bau-Cache
+        uses: actions/cache/restore@v4
+        with:
+          path: bs/deps/build/destdir
+          key: deps-${{ inputs.tag }}-arm64-${{ hashFiles('skripte/deps.sh', 'skripte/compiler-filter.sh') }}
+          fail-on-cache-miss: true
+
       - name: Auspacken
         run: |
           find programm -type f | head
@@ -57,6 +66,9 @@ jobs:
             echo "BIN=/tmp/p/printpi-slicer/bambu-studio" >> "$GITHUB_ENV"
           fi
           echo "PROFILE=/tmp/p/printpi-slicer/resources/profiles/BBL" >> "$GITHUB_ENV"
+          L=$(find "$PWD/bs/deps/build/destdir" -name 'libavcodec.so*' -printf '%h\n' | head -1)
+          echo "LD_LIBRARY_PATH=${L}" >> "$GITHUB_ENV"
+          ldd "$(grep -h '^BIN=' "$GITHUB_ENV" | tail -1 | cut -d= -f2)" | grep 'not found' || echo "alle Bibliotheken gefunden"
 
       - name: Slicen
         run: |
