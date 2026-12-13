@@ -1,12 +1,16 @@
 #!/usr/bin/env bash
-# Bambu Studio bauen – Quelltext unverändert, nur Bauoptionen. cli: ohne Fensteroberfläche.
+# Bambu Studio bauen. voll: Original, unverändert (Referenz). pi: ohne Fensteroberfläche, mit den kleinen,
+# öffentlichen Patches aus patches/ (nur Kommandozeile, Verhalten mit Oberfläche bleibt gleich).
 set -euo pipefail
 V="$1"
 mkdir -p ergebnis
 eval "$(bash skripte/filter-an.sh)"
 cd bs
+if [ "$V" = pi ]; then
+  for p in ../patches/*.patch; do echo "Patch: $p"; patch -p1 --forward < "$p"; done
+fi
 ARGS="-DCMAKE_BUILD_TYPE=Release -DBBL_RELEASE_TO_PUBLIC=1 -DBBL_INTERNAL_TESTING=0 -DSLIC3R_STATIC=1"
-if [ "$V" = cli ]; then ARGS="$ARGS -DSLIC3R_GUI=OFF"; else ARGS="$ARGS -DSLIC3R_GTK=3"; fi
+if [ "$V" = pi ]; then ARGS="$ARGS -DSLIC3R_GUI=OFF"; else ARGS="$ARGS -DSLIC3R_GTK=3"; fi
 export CMAKE_BUILD_PARALLEL_LEVEL=4
 start=$(date +%s)
 cmake -S . -B build -G Ninja -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \

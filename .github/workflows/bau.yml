@@ -23,7 +23,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        variante: [cli, voll]
+        variante: [pi, voll]
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 350
     steps:
