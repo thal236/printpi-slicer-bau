@@ -31,6 +31,22 @@ Herunterladen, nur als Ergebnis der Bau-Läufe unter *Actions* (90 Tage).
   zusammengesetzt (`PresetBundle::construct_full_config`). Platte 1 bzw. alle Objekte, eine STL wird mittig aufs Bett
   gestellt (mehrere Objekte: automatisch angeordnet). Ausgabe `.gcode` oder `.gcode.3mf`, noch ohne Vorschaubilder.
   Exitcode ≠ 0 bei Fehler (2 Parameter, 3 Profil, 4 Modell, 5 Bett, 6 Prüfung, 7 Slicen, 8 Export).
+- Zweites kleines Programm im schlanken Paket: **`printpi-schema`** (`schlank/printpi-schema.cpp`, linkt ebenfalls nur
+  libslic3r). Es liest die Einstellungs-Definitionen von Bambu Studio (`print_config_def`) und gibt sie als JSON aus –
+  Grundlage für die Einstellungs-Oberfläche in printpi. Je Einstellung: Schlüssel, Beschriftung, Tooltip, Kategorie,
+  Bereich (Prozess/Filament/Drucker), Typ, Einheit, Min/Max, Auswahlwerte mit Beschriftung, Standardwert, Stufe
+  (`simple`/`advanced`/`develop`) und `gefaehrlich` (G-Code-Felder `*_gcode` und `post_process`-Skripte – diese
+  darf printpi nicht frei bearbeitbar anbieten). Texte sind englisch wie im Original.
+
+  ```
+  printpi-schema                 # ca. 70 wichtige Einstellungen (Liste schlank/wichtige_einstellungen.txt, eingebaut)
+  printpi-schema --alle          # alle FDM-Einstellungen (ca. 665)
+  printpi-schema --liste DATEI   # eigene Liste; --out DATEI statt Standardausgabe
+  ```
+
+  Die Liste `schlank/wichtige_einstellungen.txt` (ein Schlüssel je Zeile, `[Gruppe]` als Überschrift) wird beim Bau
+  ins Programm übernommen. Unbekannte Schlüssel stehen im JSON unter `fehlend`. `messen.sh` schreibt bei jedem Bau
+  `ergebnis/schema.json` und nennt Größe und Anzahl im Protokoll.
 - Der Job `vergleich` vergleicht den G-Code des Probe-Slice von `pi` und `schlank` mit `voll`
   (`skripte/vergleich.py`, Ergebnis `vergleich.md` als Artefakt und in der Laufzusammenfassung).
 - Alle Varianten nutzen denselben Abhängigkeits-Cache (offizielles `deps/`-Projekt).

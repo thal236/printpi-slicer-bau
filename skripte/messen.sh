@@ -10,6 +10,7 @@ echo "Quelle: $(cat quelle.txt 2>/dev/null)"
 cat ergebnis/bauzeit.txt 2>/dev/null
 if [ "$V" = schlank ]; then
   BIN=$(find bs/build -maxdepth 4 -type f -perm -u+x -name 'printpi-slicer' 2>/dev/null | head -1)
+  SCHEMA=$(find bs/build -maxdepth 4 -type f -perm -u+x -name 'printpi-schema' 2>/dev/null | head -1)
 else
   BIN=$(find bs/build -maxdepth 3 -type f -perm -u+x \( -iname 'bambu-studio' -o -iname 'BambuStudio' \) 2>/dev/null | head -1)
 fi
@@ -30,7 +31,14 @@ tar -C /tmp/paket -cJf /tmp/paket.tar.xz printpi-slicer
 echo "| Paket (strip + alle resources, xz) | $(du -h /tmp/paket.tar.xz | cut -f1) |"
 if [ "$V" = schlank ]; then
   # Was printpi-slicer wirklich braucht: Programm, BBL-Profile, flush-Daten (Mehrfarb-Spülmengen).
+  # Dazu printpi-schema (Einstellungs-Schema als JSON für die Oberfläche).
   mkdir -p /tmp/paket2/printpi-slicer/resources/profiles && cp /tmp/bs-strip /tmp/paket2/printpi-slicer/printpi-slicer
+  if [ -n "$SCHEMA" ]; then
+    cp "$SCHEMA" /tmp/paket2/printpi-slicer/printpi-schema && strip /tmp/paket2/printpi-slicer/printpi-schema
+    echo "| printpi-schema (strip) | $(du -h /tmp/paket2/printpi-slicer/printpi-schema | cut -f1) |"
+  else
+    echo "| printpi-schema | **fehlt** |"
+  fi
   cp -r bs/resources/profiles/BBL bs/resources/profiles/BBL.json /tmp/paket2/printpi-slicer/resources/profiles/
   [ -d bs/resources/flush ] && cp -r bs/resources/flush /tmp/paket2/printpi-slicer/resources/
   tar -C /tmp/paket2 -cJf /tmp/paket2.tar.xz printpi-slicer
@@ -52,6 +60,16 @@ echo '```'
 timeout 60 "$BIN" --help 2>&1 | head -80
 echo '```'
 echo
+if [ "$V" = schlank ]; then
+  echo "## Einstellungs-Schema (printpi-schema)"
+  if [ -n "$SCHEMA" ] && timeout 60 "$SCHEMA" > ergebnis/schema.json 2> ergebnis/schema.log; then
+    echo "- \`ergebnis/schema.json\`: $(du -h ergebnis/schema.json | cut -f1), $(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d["anzahl"], "Einstellungen,", sum(1 for e in d["einstellungen"] if e["gefaehrlich"]), "gefährlich, fehlend:", ", ".join(d.get("fehlend", [])) or "keine")' ergebnis/schema.json 2>&1)"
+  else
+    echo "**printpi-schema fehlgeschlagen** (Exitcode $?)"
+  fi
+  sed 's/^/    /' ergebnis/schema.log 2>/dev/null
+  echo
+fi
 bash skripte/slicen.sh "$V" "$BIN" bs/resources/profiles/BBL
 } > "$M" 2>&1
 cat "$M"
