@@ -15,7 +15,6 @@ with open('/tmp/wuerfel.stl','wb') as d:
         for i in (a,b,c): d.write(struct.pack('<3f',*v[i]))
         d.write(b'\0\0')
 PY
-P=bs/resources/profiles/BBL
 MA='Bambu Lab X1 Carbon 0.4 nozzle.json'
 PR='0.20mm Standard @BBL X1C.json'
 FI='Bambu PLA Basic @BBL X1C.json'
