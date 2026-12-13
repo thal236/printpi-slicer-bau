@@ -13,7 +13,7 @@ set(PRINTPI_HILFSQUELLEN
 )
 set(PRINTPI_LIBS libslic3r cereal libcurl OpenSSL::SSL OpenSSL::Crypto ${CMAKE_DL_LIBS} -lstdc++ Threads::Threads)
 
-add_executable(printpi-slicer printpi-slicer.cpp ${PRINTPI_HILFSQUELLEN})
+add_executable(printpi-slicer printpi-slicer.cpp vorschau.cpp ${PRINTPI_HILFSQUELLEN})
 target_link_libraries(printpi-slicer ${PRINTPI_LIBS})
 
 # printpi-schema: Einstellungs-Schema als JSON. Die Liste der wichtigen Einstellungen wird beim Konfigurieren
