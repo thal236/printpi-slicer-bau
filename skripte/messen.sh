@@ -42,6 +42,11 @@ echo '```'
 ldd "$BIN" 2>&1 | head -60
 echo '```'
 echo
+echo "## Netz-Bibliotheken (soll bei schlank leer sein)"
+echo '```'
+ldd "$BIN" 2>&1 | grep -iE "curl|libssl|nghttp|libssh" || echo "keine"
+echo '```'
+echo
 echo "## Hilfe (Auszug)"
 echo '```'
 timeout 60 "$BIN" --help 2>&1 | head -80
