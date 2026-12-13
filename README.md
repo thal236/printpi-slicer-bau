@@ -42,3 +42,15 @@ Herunterladen, nur als Ergebnis der Bau-Läufe unter *Actions* (90 Tage).
 
 Dieses Repo enthält nur Bau- und Messskripte. Bambu Studio ist eine Marke von Bambu Lab; dieses Projekt gehört nicht
 zu Bambu Lab.
+
+## Versionen und Aktualität
+
+- Version = `<Bambu-Studio-Tag>-pp<N>`, z. B. `v02.09.02.65-pp1`. Der Tag nennt das Original, `ppN` zählt unsere
+  Änderungen an derselben Bambu-Version. Jede Version ist ein GitHub-Release mit `voll`- und `schlank`-Paket
+  (arm64), `SHA256SUMS`, `quelle.txt` (Bambu-Commit) und `vergleich.md`.
+- `neue-version.yml` prüft montags, ob es ein neues **stabiles** Bambu-Studio-Release gibt. Wenn ja: voll + schlank
+  bauen, Würfel und Pilz slicen, G-Code vergleichen. Nur bei „identisch“ entsteht eine **Vorabversion**. Scheitert
+  etwas, meldet GitHub den fehlgeschlagenen Lauf per Mail.
+- Stabil wird eine Version erst nach Freigabe (von Hand: `gh release edit <ver> --prerelease=false`).
+  Auf den Pi kommt sie nur über das signierte printpi-Update.
+- Nur der Release-Schritt hat Schreibrecht (Releases dieses Repos); alle Bau-Schritte lesen nur.

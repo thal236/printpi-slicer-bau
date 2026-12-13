@@ -1,0 +1,44 @@
+# Wöchentlich: gibt es ein neues stabiles Bambu-Studio-Release, für das wir noch keine Version haben?
+# Dann voll + schlank bauen, vergleichen und bei „identisch“ eine Vorabversion <Tag>-pp1 anlegen.
+# Scheitert Bau oder Vergleich, schickt GitHub eine Mail (fehlgeschlagener geplanter Lauf).
+name: neue-version
+
+on:
+  schedule:
+    - cron: "0 3 * * 1"   # montags 03:00 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  pruefen:
+    runs-on: ubuntu-24.04
+    outputs:
+      tag: ${{ steps.p.outputs.tag }}
+      neu: ${{ steps.p.outputs.neu }}
+    steps:
+      - id: p
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          TAG=$(gh release view -R bambulab/BambuStudio --json tagName --jq .tagName)
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          if gh release list -R "$REPO" --limit 200 --json tagName --jq '.[].tagName' | grep -q "^${TAG}-pp"; then
+            echo "neu=false" >> "$GITHUB_OUTPUT"; echo "Bambu Studio $TAG: schon vorhanden" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "neu=true" >> "$GITHUB_OUTPUT"; echo "Bambu Studio $TAG: neu – wird gebaut" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+  bauen:
+    needs: pruefen
+    if: needs.pruefen.outputs.neu == 'true'
+    permissions:
+      contents: write
+    uses: ./.github/workflows/bau.yml
+    with:
+      tag: ${{ needs.pruefen.outputs.tag }}
+      varianten: '["voll","schlank"]'
+      veroeffentlichen: true

@@ -85,10 +85,13 @@ def ohne_kommentare(pfad, ziel):
 
 
 def vergleiche(dateien, titel, tmp):
+    """Gibt (Markdown-Zeilen, Urteil) zurück: identisch / abweichend / unvollständig."""
     aus = [f'# G-Code-Vergleich ({titel})', '']
+    urteil = 'unvollständig'
     if 'voll' not in dateien:
         aus.append('**Kein G-Code von voll vorhanden** – Vergleich nicht möglich. Gefunden: ' + ', '.join(sorted(dateien)) or '–')
-    else:
+    elif len(dateien) > 1:
+        urteil = 'identisch'
         werte = {v: auswerten(p) for v, p in sorted(dateien.items())}
         namen = ['voll'] + [v for v in sorted(werte) if v != 'voll']
         aus += ['| Kennzahl | ' + ' | '.join(namen) + ' |', '|---|' + '---|' * len(namen)]
@@ -111,15 +114,20 @@ def vergleiche(dateien, titel, tmp):
             aus += [f'## Diff voll → {v} (ohne Kommentare)', '',
                     f'Befehlszeilen nur in voll: {minus}, nur in {v}: {plus}' + (' – **identisch**' if not d else ''), '']
             if d:
+                urteil = 'abweichend'
                 aus += ['Anfang des Diffs:', '```'] + d.splitlines()[:80] + ['```', '']
-    return aus
+    return aus, urteil
 
-alle = []
+alle, urteile = [], []
 proben = [('', 'Würfel 20 mm, X1C, PLA'), ('-gross', 'Pilz 1,9 Mio. Dreiecke, Baumstützen, X1C, PLA')]
 for endung, titel in proben:
     teil = {n[:len(n) - len(endung)] if endung else n: p for n, p in dateien.items()
             if (n.endswith(endung) if endung else '-' not in n)}
-    if teil:
-        alle += vergleiche(teil, titel, '/tmp/vgl' + endung)
+    aus, urteil = vergleiche(teil, titel, '/tmp/vgl' + endung) if teil else ([f'# {titel}: kein G-Code'], 'unvollständig')
+    alle += aus
+    urteile.append(f'{titel}: {urteil}')
+alle = ['## Urteil', ''] + [f'- {u}' for u in urteile] + [''] + alle
 open(ausgabe, 'w').write('\n'.join(alle) + '\n')
+# Maschinenlesbar für den Release-Schritt: eine Zeile je Probe, Release nur wenn alle 'identisch'.
+open(os.path.join(os.path.dirname(ausgabe) or '.', 'urteil.txt'), 'w').write('\n'.join(urteile) + '\n')
 print('\n'.join(alle))
