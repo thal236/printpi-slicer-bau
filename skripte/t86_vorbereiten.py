@@ -22,7 +22,7 @@ import struct
 import subprocess
 import sys
 
-profil_dir, ziel = sys.argv[1], sys.argv[2]
+profil_dir, ziel = sys.argv[1], os.path.abspath(sys.argv[2])
 os.makedirs(ziel, exist_ok=True)
 hier = os.path.dirname(os.path.abspath(__file__))
 
