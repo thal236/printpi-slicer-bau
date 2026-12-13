@@ -1,7 +1,9 @@
 # Baut Bambu Studio UNVERÄNDERT aus dem offiziellen Quelltext für arm64 (Raspberry Pi) und misst Größe und Speicher.
-# Zwei Varianten nebeneinander:
-#   cli  – ohne Fensteroberfläche (SLIC3R_GUI=OFF), Abhängigkeiten ohne wxWidgets/ffmpeg/GLFW
-#   voll – offizieller Standardbau (zum Vergleich und als Rückfall, falls „cli“ nicht baut)
+# Drei Varianten nebeneinander:
+#   voll    – offizieller Standardbau, unverändert (Referenz)
+#   pi      – gleicher Code, -mcpu=cortex-a72
+#   schlank – eigenes Programm printpi-slicer (schlank/), linkt nur libslic3r, ohne GUI
+# Danach vergleicht der Job „vergleich“ den G-Code von pi/schlank mit voll.
 name: bau
 
 on:
@@ -13,7 +15,7 @@ on:
         default: ""
   push:
     branches: [main]
-    paths: [".github/workflows/bau.yml", "skripte/**"]
+    paths: [".github/workflows/bau.yml", "skripte/**", "schlank/**"]
 
 permissions:
   contents: read
@@ -23,7 +25,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        variante: [pi, voll]
+        variante: [pi, voll, schlank]
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 350
     steps:
@@ -52,6 +54,8 @@ jobs:
       - name: Systempakete (offizielles Skript)
         run: cd bs && sudo ./BuildLinux.sh -u
 
+      # Alle Varianten teilen sich denselben deps-Cache: libslic3r braucht ohnehin OpenCV, OCCT, CGAL …;
+      # wxWidgets/GLEW/glfw/ffmpeg werden bei schlank nur gefunden, nicht gelinkt.
       - name: Cache Abhängigkeiten
         uses: actions/cache@v4
         with:
@@ -66,7 +70,9 @@ jobs:
 
       - name: Messen
         if: always()
-        run: bash skripte/messen.sh "${{ matrix.variante }}" "${{ steps.v.outputs.tag }}"
+        run: |
+          bash skripte/messen.sh "${{ matrix.variante }}" "${{ steps.v.outputs.tag }}"
+          cat ergebnis/messung.md >> "$GITHUB_STEP_SUMMARY" || true
 
       - name: Ergebnis hochladen
         if: always()
@@ -76,4 +82,25 @@ jobs:
           path: |
             ergebnis/
             quelle.txt
+          retention-days: 14
+
+  vergleich:
+    needs: bau
+    if: always()
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: ergebnis-*
+          path: artefakte
+      - name: G-Code vergleichen
+        run: |
+          mkdir -p ergebnis
+          python3 skripte/vergleich.py artefakte ergebnis/vergleich.md
+          cat ergebnis/vergleich.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vergleich
+          path: ergebnis/vergleich.md
           retention-days: 14

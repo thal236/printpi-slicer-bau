@@ -9,6 +9,26 @@ Bau-Rezept für den Slicer, den printpi auf dem Raspberry Pi (arm64) nutzt.
   ARMv8, also auch Pi 5). Eigene Patches kämen öffentlich nach `patches/` (Lizenz AGPL-3.0 wie Bambu Studio); zurzeit
   keine. Ein Bau ohne Fensteroberfläche (`SLIC3R_GUI=OFF`) geht nicht: das Kommandozeilenprogramm nutzt GUI-Klassen
   (PartPlate, Camera, GLCanvas …). Der erste Versuch liegt in `patches/ruhend/` und wird nicht angewandt.
+- Variante `schlank`: eigenes kleines Kommandozeilenprogramm **`printpi-slicer`** (Ordner `schlank/`), das nur die
+  Rechenbibliothek `libslic3r` von Bambu Studio nutzt – ohne wxWidgets, GTK, OpenGL/GLEW/glfw und ffmpeg. Bambus
+  Quelltext bleibt unverändert; beim Bau wird `schlank/` nach `src/printpi-slicer` kopiert und mit einer Zeile
+  `add_subdirectory(printpi-slicer)` eingebunden, gebaut wird nur dieses Ziel (`-DSLIC3R_GUI=OFF`).
+  Lizenz **AGPL-3.0** wie Bambu Studio, der Quelltext liegt hier öffentlich.
+  Aufruf (Version 1):
+
+  ```
+  printpi-slicer --profile-dir resources/profiles/BBL --machine "Bambu Lab X1 Carbon 0.4 nozzle" \
+    --process "0.20mm Standard @BBL X1C" --filament "Bambu PLA Basic @BBL X1C" [--filament …] \
+    --out teil.gcode.3mf teil.stl
+  ```
+
+  Profile werden wie in Bambu Studio aufgelöst (`inherits`, `include`), dann zu einer Gesamteinstellung
+  zusammengesetzt (`PresetBundle::construct_full_config`). Platte 1 bzw. alle Objekte, eine STL wird mittig aufs Bett
+  gestellt (mehrere Objekte: automatisch angeordnet). Ausgabe `.gcode` oder `.gcode.3mf`, noch ohne Vorschaubilder.
+  Exitcode ≠ 0 bei Fehler (2 Parameter, 3 Profil, 4 Modell, 5 Bett, 6 Prüfung, 7 Slicen, 8 Export).
+- Der Job `vergleich` vergleicht den G-Code des Probe-Slice von `pi` und `schlank` mit `voll`
+  (`skripte/vergleich.py`, Ergebnis `vergleich.md` als Artefakt und in der Laufzusammenfassung).
+- Alle Varianten nutzen denselben Abhängigkeits-Cache (offizielles `deps/`-Projekt).
 - Einzige Bauanpassung für arm64: `skripte/compiler-filter.sh` entfernt die x86-Schalter `-msse2` und
   `-DOMC_ENABLE_SSE2` (Bibliothek OpenMeshCraft). Bambu Studio schaltet SSE2 dort selbst nur für Apple ab; der Filter
   ergibt dieselbe Einstellung.

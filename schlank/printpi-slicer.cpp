@@ -1,0 +1,538 @@
+// printpi-slicer – schlankes Kommandozeilenprogramm zum Slicen für Bambu-Lab-Drucker.
+// Nutzt nur libslic3r aus Bambu Studio (ohne wxWidgets, GTK, OpenGL, ffmpeg).
+// Lizenz: AGPL-3.0 (wie Bambu Studio). Quelltext: https://github.com/thal236/printpi-slicer-bau
+//
+// Aufruf:
+//   printpi-slicer --profile-dir <resources/profiles/BBL> --machine <name[.json]> --process <name[.json]>
+//                  --filament <name[.json]> [--filament …] --out <datei.gcode|datei.gcode.3mf> <modell.stl|.3mf>
+//
+// Version 1: Platte 1 bzw. alle Objekte, Modell mittig aufs Bett, slicen, G-Code bzw. .gcode.3mf schreiben.
+// Keine Vorschaubilder.
+
+#include "libslic3r/libslic3r.h"
+#include "libslic3r/Config.hpp"
+#include "libslic3r/PrintConfig.hpp"
+#include "libslic3r/Preset.hpp"
+#include "libslic3r/PresetBundle.hpp"
+#include "libslic3r/Model.hpp"
+#include "libslic3r/ModelArrange.hpp"
+#include "libslic3r/Print.hpp"
+#include "libslic3r/BuildVolume.hpp"
+#include "libslic3r/GCode/GCodeProcessor.hpp"
+#include "libslic3r/Format/bbs_3mf.hpp"
+#include "libslic3r/Utils.hpp"
+#include "libslic3r/Platform.hpp"
+#include "libslic3r/Log.hpp"
+
+#include "nlohmann/json.hpp"
+
+#include <boost/filesystem.hpp>
+#include <boost/algorithm/string.hpp>
+#include <boost/nowide/iostream.hpp>
+#include <boost/nowide/fstream.hpp>
+
+#include <algorithm>
+#include <chrono>
+#include <cstdio>
+#include <iostream>
+#include <map>
+#include <optional>
+#include <set>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+using namespace Slic3r;
+namespace fs = boost::filesystem;
+
+namespace {
+
+// Exitcodes
+enum Exit { OK = 0, E_PARAM = 2, E_PROFIL = 3, E_MODELL = 4, E_BETT = 5, E_PRUEFUNG = 6, E_SLICEN = 7, E_EXPORT = 8 };
+
+struct Fehler : std::runtime_error {
+    int code;
+    Fehler(int c, const std::string &m) : std::runtime_error(m), code(c) {}
+};
+
+void hilfe()
+{
+    std::cout <<
+        "printpi-slicer – schlanker Slicer auf Basis von libslic3r (Bambu Studio), AGPL-3.0\n"
+        "\n"
+        "Aufruf:\n"
+        "  printpi-slicer --profile-dir <resources/profiles/BBL> --machine <name[.json]>\n"
+        "                 --process <name[.json]> --filament <name[.json]> [--filament ...]\n"
+        "                 --out <datei.gcode|datei.gcode.3mf> <modell.stl|modell.3mf>\n"
+        "\n"
+        "Optionen:\n"
+        "  --profile-dir DIR   Herstellerordner mit machine/, process/, filament/\n"
+        "  --resources DIR     resources-Ordner (Standard: zwei Ebenen über --profile-dir)\n"
+        "  --machine NAME      Druckerprofil (Dateiname, Pfad oder Profilname)\n"
+        "  --process NAME      Prozessprofil\n"
+        "  --filament NAME     Filamentprofil, mehrfach möglich (Filament 1, 2, ...)\n"
+        "  --out DATEI         Ziel: .gcode oder .gcode.3mf\n"
+        "  --log N             Protokollstufe 0..5 (Standard 1 = nur Fehler)\n"
+        "  --help              diese Hilfe\n"
+        "\n"
+        "Exitcodes: 0 ok, 2 Parameter, 3 Profil, 4 Modell, 5 Bett/Platz, 6 Prüfung, 7 Slicen, 8 Export\n";
+}
+
+// ---------------------------------------------------------------------------------------------
+// Profile laden und Vererbung ("inherits", "include") auflösen – wie PresetBundle::parse_subfile
+// ---------------------------------------------------------------------------------------------
+struct Profil {
+    std::string        name;
+    std::string        filament_id;
+    DynamicPrintConfig config;
+};
+
+class ProfilLader {
+public:
+    ProfilLader(const fs::path &dir, PresetBundle &bundle) : m_dir(dir), m_bundle(bundle) {}
+
+    static const char *unterordner(Preset::Type t)
+    {
+        switch (t) {
+        case Preset::TYPE_PRINTER: return "machine";
+        case Preset::TYPE_PRINT: return "process";
+        default: return "filament";
+        }
+    }
+
+    const DynamicPrintConfig &standard(Preset::Type t) const
+    {
+        switch (t) {
+        case Preset::TYPE_PRINTER: return m_bundle.printers.default_preset().config;
+        case Preset::TYPE_PRINT: return m_bundle.prints.default_preset().config;
+        default: return m_bundle.filaments.default_preset().config;
+        }
+    }
+
+    // Angabe vom Benutzer: Pfad, Dateiname im Unterordner oder Profilname.
+    fs::path finde_angabe(Preset::Type t, const std::string &angabe)
+    {
+        fs::path p(angabe);
+        if (fs::is_regular_file(p)) return p;
+        fs::path q = m_dir / unterordner(t) / angabe;
+        if (fs::is_regular_file(q)) return q;
+        q = m_dir / unterordner(t) / (angabe + ".json");
+        if (fs::is_regular_file(q)) return q;
+        fs::path r = finde_name(t, boost::algorithm::ends_with(angabe, ".json") ? angabe.substr(0, angabe.size() - 5) : angabe);
+        if (!r.empty()) return r;
+        throw Fehler(E_PROFIL, std::string("Profil nicht gefunden (") + unterordner(t) + "): " + angabe);
+    }
+
+    // Vollständig aufgelöstes Profil als Preset (für construct_full_config).
+    Preset lade_preset(Preset::Type t, const std::string &angabe)
+    {
+        fs::path datei = finde_angabe(t, angabe);
+        Profil   p     = lade_datei(t, datei, 0);
+        DynamicPrintConfig cfg = p.config;
+        Preset::normalize(cfg);
+        std::string falsch = Preset::remove_invalid_keys(cfg, standard(t));
+        if (!falsch.empty())
+            boost::nowide::cerr << "Hinweis: ungültige Schlüssel entfernt (" << p.name << "): " << falsch << std::endl;
+        Preset preset(t, p.name);
+        preset.config      = std::move(cfg);
+        preset.filament_id = p.filament_id;
+        preset.is_system   = true;
+        preset.loaded      = true;
+        if (t == Preset::TYPE_FILAMENT && p.filament_id.empty())
+            boost::nowide::cerr << "Hinweis: keine filament_id für " << p.name << std::endl;
+        return preset;
+    }
+
+private:
+    // Name -> Datei: erst <name>.json im Unterordner, sonst alle Dateien (auch Unterordner) durchsuchen.
+    fs::path finde_name(Preset::Type t, const std::string &name)
+    {
+        fs::path basis = m_dir / unterordner(t);
+        fs::path direkt = basis / (name + ".json");
+        if (fs::is_regular_file(direkt) && name_in_datei(direkt) == name) return direkt;
+        auto &index = m_index[t];
+        if (index.empty() && fs::is_directory(basis)) {
+            for (fs::recursive_directory_iterator it(basis), end; it != end; ++it) {
+                if (!fs::is_regular_file(it->path()) || it->path().extension() != ".json") continue;
+                std::string n = name_in_datei(it->path());
+                if (!n.empty()) index.emplace(n, it->path());
+            }
+        }
+        auto f = index.find(name);
+        return f == index.end() ? fs::path() : f->second;
+    }
+
+    static std::string name_in_datei(const fs::path &p)
+    {
+        try {
+            boost::nowide::ifstream ifs(p.string());
+            nlohmann::json j;
+            ifs >> j;
+            auto it = j.find("name");
+            if (it != j.end() && it->is_string()) return it->get<std::string>();
+        } catch (...) {}
+        return {};
+    }
+
+    const Profil &lade_name(Preset::Type t, const std::string &name, int tiefe)
+    {
+        std::string schluessel = std::string(unterordner(t)) + "/" + name;
+        auto it = m_cache.find(schluessel);
+        if (it != m_cache.end()) return it->second;
+        fs::path datei = finde_name(t, name);
+        if (datei.empty()) throw Fehler(E_PROFIL, std::string("Elternprofil nicht gefunden (") + unterordner(t) + "): " + name);
+        Profil p = lade_datei(t, datei, tiefe);
+        return m_cache.emplace(schluessel, std::move(p)).first->second;
+    }
+
+    Profil lade_datei(Preset::Type t, const fs::path &datei, int tiefe)
+    {
+        if (tiefe > 30) throw Fehler(E_PROFIL, "Vererbung zu tief oder zyklisch: " + datei.string());
+        DynamicPrintConfig                 src;
+        std::map<std::string, std::string> kv;
+        std::string                        grund;
+        ConfigSubstitutionContext          ctx(ForwardCompatibilitySubstitutionRule::EnableSilent);
+        int ret = src.load_from_json(datei.string(), ctx, false, kv, grund);
+        if (ret != 0 || !grund.empty())
+            throw Fehler(E_PROFIL, "Profil nicht lesbar: " + datei.string() + (grund.empty() ? "" : " (" + grund + ")"));
+
+        Profil p;
+        p.name = kv[BBL_JSON_KEY_NAME];
+        if (p.name.empty()) p.name = datei.stem().string();
+        if (auto f = kv.find(BBL_JSON_KEY_FILAMENT_ID); f != kv.end()) p.filament_id = f->second;
+
+        auto inh = kv.find(BBL_JSON_KEY_INHERITS);
+        if (inh != kv.end() && !inh->second.empty()) {
+            const Profil &eltern = lade_name(t, inh->second, tiefe + 1);
+            p.config = eltern.config;
+            if (p.filament_id.empty()) p.filament_id = eltern.filament_id;
+        } else {
+            p.config = standard(t);
+        }
+
+        // "include": Liste (oder einzelner Name) von Vorlagen; nur Abweichungen vom Standard übernehmen.
+        auto inc = kv.find(BBL_JSON_KEY_INCLUDES);
+        if (inc != kv.end() && !inc->second.empty()) {
+            std::vector<std::string> namen;
+            try {
+                nlohmann::json j = nlohmann::json::parse(inc->second);
+                if (j.is_array()) {
+                    for (auto &e : j)
+                        if (e.is_string()) namen.push_back(e.get<std::string>());
+                } else if (j.is_string())
+                    namen.push_back(j.get<std::string>());
+            } catch (...) {
+                boost::nowide::cerr << "Hinweis: include nicht lesbar in " << datei.string() << std::endl;
+            }
+            for (const std::string &n : namen) {
+                const Profil &vorlage = lade_name(t, n, tiefe + 1);
+                std::vector<std::string> keys = vorlage.config.diff(standard(t));
+                p.config.apply_only(vorlage.config, keys);
+            }
+        }
+
+        p.config.apply(src);
+        return p;
+    }
+
+    fs::path                                               m_dir;
+    PresetBundle                                          &m_bundle;
+    std::map<std::string, Profil>                          m_cache;
+    std::map<Preset::Type, std::map<std::string, fs::path>> m_index;
+};
+
+// ---------------------------------------------------------------------------------------------
+// Modell laden und aufs Bett stellen
+// ---------------------------------------------------------------------------------------------
+Model lade_modell(const std::string &pfad, bool &muss_platzieren)
+{
+    std::string klein = boost::algorithm::to_lower_copy(pfad);
+    Model       model;
+    muss_platzieren = true;
+    try {
+        if (boost::algorithm::ends_with(klein, ".3mf")) {
+            DynamicPrintConfig        datei_cfg;
+            ConfigSubstitutionContext ctx(ForwardCompatibilitySubstitutionRule::EnableSilent);
+            PlateDataPtrs             platten;
+            std::vector<Preset *>     projekt_presets;
+            bool                      ist_bbl = false;
+            Semver                    version;
+            model = Model::read_from_file(pfad, &datei_cfg, &ctx,
+                                          LoadStrategy::LoadModel | LoadStrategy::LoadConfig | LoadStrategy::AddDefaultInstances,
+                                          &platten, &projekt_presets, &ist_bbl, &version);
+            // Nur Platte 1 behalten (Platte 1 liegt im Ursprung, Lage bleibt erhalten).
+            if (!platten.empty() && platten[0] && !platten[0]->objects_and_instances.empty()) {
+                std::set<std::pair<int, int>> behalten(platten[0]->objects_and_instances.begin(), platten[0]->objects_and_instances.end());
+                for (int o = int(model.objects.size()) - 1; o >= 0; --o) {
+                    ModelObject *obj = model.objects[o];
+                    for (int i = int(obj->instances.size()) - 1; i >= 0; --i)
+                        if (!behalten.count({o, i})) obj->delete_instance(i);
+                    if (obj->instances.empty()) model.delete_object(size_t(o));
+                }
+                muss_platzieren = false;
+                if (platten.size() > 1)
+                    boost::nowide::cerr << "Hinweis: 3MF hat " << platten.size() << " Platten, Version 1 slict nur Platte 1." << std::endl;
+            }
+            release_PlateData_list(platten);
+            for (Preset *p : projekt_presets) delete p;
+        } else {
+            model = Model::read_from_file(pfad, nullptr, nullptr, LoadStrategy::LoadModel | LoadStrategy::AddDefaultInstances);
+        }
+    } catch (const std::exception &e) {
+        throw Fehler(E_MODELL, std::string("Modell nicht lesbar: ") + pfad + " (" + e.what() + ")");
+    }
+    if (model.objects.empty()) throw Fehler(E_MODELL, "Modell enthält keine Objekte: " + pfad);
+    return model;
+}
+
+void platziere(Model &model, const DynamicPrintConfig &cfg)
+{
+    const auto *flaeche = cfg.option<ConfigOptionPoints>("printable_area");
+    if (!flaeche || flaeche->values.empty()) throw Fehler(E_BETT, "Druckerprofil ohne printable_area");
+    BoundingBoxf bett(flaeche->values);
+    for (ModelObject *o : model.objects) o->ensure_on_bed();
+    if (model.objects.size() == 1 && model.objects.front()->instances.size() == 1) {
+        model.center_instances_around_point(bett.center());
+    } else {
+        arrangement::ArrangeParams params;
+        params.min_obj_distance = coord_t(scale_(6.0));
+        BoundingBox bett_s(Point::new_scale(bett.min), Point::new_scale(bett.max));
+        try {
+            arrange_objects(model, bett_s, params);
+        } catch (const std::exception &e) {
+            throw Fehler(E_BETT, std::string("Objekte passen nicht auf das Bett: ") + e.what());
+        }
+    }
+    for (ModelObject *o : model.objects) o->ensure_on_bed();
+}
+
+// ---------------------------------------------------------------------------------------------
+// Einstellungen wie im Bambu-CLI ergänzen (Einzel-Extruder-Fall)
+// ---------------------------------------------------------------------------------------------
+void ergaenze_extruder(DynamicPrintConfig &cfg, size_t filamente)
+{
+    const auto *duesen = cfg.option<ConfigOptionFloatsNullable>("nozzle_diameter");
+    size_t extruder = duesen ? duesen->values.size() : 1;
+    if (extruder == 0) extruder = 1;
+
+    if (!cfg.has("nozzle_volume_type"))
+        cfg.option<ConfigOptionEnumsGeneric>("nozzle_volume_type", true)->values.resize(extruder, int(nvtStandard));
+    auto &nvt = cfg.option<ConfigOptionEnumsGeneric>("nozzle_volume_type", true)->values;
+    if (nvt.empty()) nvt.resize(extruder, int(nvtStandard));
+
+    auto &fmap = cfg.option<ConfigOptionInts>("filament_map", true)->values;
+    auto &vmap = cfg.option<ConfigOptionInts>("filament_volume_map", true)->values;
+    if (fmap.size() < filamente) fmap.resize(filamente, 1);
+    if (vmap.size() < filamente) vmap.resize(filamente, nvt[0]);
+    if (extruder == 1) {
+        for (size_t i = 0; i < filamente; ++i) {
+            fmap[i] = 1;
+            vmap[i] = nvt[0];
+        }
+    } else {
+        boost::nowide::cerr << "Hinweis: Drucker mit " << extruder
+                            << " Extrudern – Version 1 nutzt die Zuordnung aus dem Profil (filament_map), ungetestet." << std::endl;
+    }
+}
+
+void schreibe_3mf(const std::string &ziel, const std::string &gcode, Model &model, DynamicPrintConfig &cfg, Print &print,
+                  GCodeProcessorResult &result)
+{
+    PlateData *pd = new PlateData();
+    pd->plate_index = 0;
+    for (size_t o = 0; o < model.objects.size(); ++o)
+        for (size_t i = 0; i < model.objects[o]->instances.size(); ++i)
+            pd->objects_and_instances.emplace_back(int(o), int(i));
+    pd->filament_maps    = cfg.option<ConfigOptionInts>("filament_map", true)->values;
+    pd->gcode_file       = gcode;
+    pd->is_sliced_valid  = true;
+    pd->gcode_prediction = std::to_string(
+        int(result.print_statistics.modes[static_cast<size_t>(PrintEstimatedStatistics::ETimeMode::Normal)].time));
+    pd->toolpath_outside        = result.toolpath_outside;
+    pd->timelapse_warning_code  = result.timelapse_warning_code;
+    pd->is_label_object_enabled = result.label_object_enabled;
+    pd->limit_filament_maps     = result.limit_filament_maps;
+    pd->layer_filaments         = result.layer_filaments;
+    pd->filament_change_sequence = result.filament_change_sequence;
+    pd->nozzle_change_sequence   = result.nozzle_change_sequence;
+    pd->optimal_assignment       = result.optimal_assignment;
+    pd->pause_printing           = result.pause_printing;
+    const PrintStatistics &ps = print.print_statistics();
+    if (ps.total_weight != 0.0) {
+        char buf[64];
+        std::snprintf(buf, sizeof(buf), "%.2f", ps.total_weight);
+        pd->gcode_weight = buf;
+    }
+    pd->is_support_used                 = print.is_support_used();
+    pd->support_material_on_wipe_tower  = print.support_material_on_wipe_tower();
+    pd->parse_filament_info(&result);
+
+    StoreParams sp;
+    sp.path            = ziel.c_str();
+    sp.model           = &model;
+    sp.plate_data_list = {pd};
+    sp.config          = &cfg;
+    sp.export_plate_idx = 0;
+    sp.strategy        = SaveStrategy::Silence | SaveStrategy::WithGcode | SaveStrategy::SplitModel | SaveStrategy::ShareMesh |
+                  SaveStrategy::SkipModel;
+    bool ok = store_bbs_3mf(sp);
+    release_PlateData_list(sp.plate_data_list);
+    if (!ok) throw Fehler(E_EXPORT, "3MF konnte nicht geschrieben werden: " + ziel);
+}
+
+int lauf(int argc, char **argv)
+{
+    std::string              profil_dir, resources, maschine, prozess, ziel, eingabe;
+    std::vector<std::string> filamente;
+    int                      log_stufe = 1;
+
+    for (int i = 1; i < argc; ++i) {
+        std::string a = argv[i];
+        auto wert = [&](const char *name) -> std::string {
+            if (i + 1 >= argc) throw Fehler(E_PARAM, std::string("Wert fehlt für ") + name);
+            return argv[++i];
+        };
+        if (a == "--help" || a == "-h") { hilfe(); return OK; }
+        else if (a == "--profile-dir") profil_dir = wert("--profile-dir");
+        else if (a == "--resources") resources = wert("--resources");
+        else if (a == "--machine") maschine = wert("--machine");
+        else if (a == "--process") prozess = wert("--process");
+        else if (a == "--filament") filamente.push_back(wert("--filament"));
+        else if (a == "--out") ziel = wert("--out");
+        else if (a == "--log") log_stufe = std::stoi(wert("--log"));
+        else if (!a.empty() && a[0] == '-') throw Fehler(E_PARAM, "Unbekannte Option: " + a);
+        else if (eingabe.empty()) eingabe = a;
+        else throw Fehler(E_PARAM, "Version 1 nimmt nur eine Modelldatei: " + a);
+    }
+    if (profil_dir.empty() || maschine.empty() || prozess.empty() || filamente.empty() || ziel.empty() || eingabe.empty()) {
+        hilfe();
+        throw Fehler(E_PARAM, "Pflichtangaben fehlen (--profile-dir, --machine, --process, --filament, --out, Modell)");
+    }
+    if (!fs::is_directory(profil_dir)) throw Fehler(E_PARAM, "Profilordner fehlt: " + profil_dir);
+    if (!fs::is_regular_file(eingabe)) throw Fehler(E_PARAM, "Modelldatei fehlt: " + eingabe);
+    std::string klein_ziel = boost::algorithm::to_lower_copy(ziel);
+    bool        als_3mf    = boost::algorithm::ends_with(klein_ziel, ".3mf");
+    if (!als_3mf && !boost::algorithm::ends_with(klein_ziel, ".gcode"))
+        throw Fehler(E_PARAM, "--out muss auf .gcode oder .gcode.3mf enden: " + ziel);
+
+    set_logging_level(unsigned(std::max(0, log_stufe)));
+    detect_platform();
+    if (resources.empty()) resources = (fs::absolute(profil_dir) / ".." / "..").lexically_normal().string();
+    set_resources_dir(resources);
+    set_temporary_dir(fs::temp_directory_path().string());
+    set_data_dir((fs::temp_directory_path() / "printpi-slicer").string());
+
+    auto t0 = std::chrono::steady_clock::now();
+
+    // Profile
+    PresetBundle bundle; // nur für Standardwerte und Projektwerte, lädt nichts
+    ProfilLader  lader(profil_dir, bundle);
+    auto lade = [&lader](Preset::Type t, const std::string &angabe) -> Preset {
+        try {
+            return lader.lade_preset(t, angabe);
+        } catch (const Fehler &) {
+            throw;
+        } catch (const std::exception &e) {
+            throw Fehler(E_PROFIL, "Profilfehler (" + angabe + "): " + e.what());
+        }
+    };
+    Preset              drucker   = lade(Preset::TYPE_PRINTER, maschine);
+    Preset              prozess_p = lade(Preset::TYPE_PRINT, prozess);
+    std::vector<Preset> filament_p;
+    for (const auto &f : filamente) filament_p.push_back(lade(Preset::TYPE_FILAMENT, f));
+    DynamicPrintConfig cfg;
+    try {
+        cfg = PresetBundle::construct_full_config(drucker, prozess_p, bundle.project_config, filament_p, true, std::nullopt, std::nullopt);
+        cfg.normalize_fdm();
+        ergaenze_extruder(cfg, filament_p.size());
+    } catch (const std::exception &e) {
+        throw Fehler(E_PROFIL, std::string("Einstellungen nicht kombinierbar: ") + e.what());
+    }
+    boost::nowide::cerr << "Profile: " << drucker.name << " | " << prozess_p.name;
+    for (auto &f : filament_p) boost::nowide::cerr << " | " << f.name;
+    boost::nowide::cerr << std::endl;
+
+    // Modell
+    bool  platzieren = true;
+    Model model      = lade_modell(eingabe, platzieren);
+    if (platzieren) platziere(model, cfg);
+
+    {
+        Pointfs bett = cfg.option<ConfigOptionPoints>("printable_area")->values;
+        double  hoehe = cfg.opt_float("printable_height");
+        std::vector<Pointfs> ex_flaechen;
+        if (const auto *o = cfg.option<ConfigOptionPointsGroups>("extruder_printable_area"))
+            for (const auto &g : o->values) ex_flaechen.push_back(g);
+        std::vector<double> ex_hoehen;
+        if (const auto *o = cfg.option<ConfigOptionFloatsNullable>("extruder_printable_height"))
+            ex_hoehen = o->values;
+        BuildVolume  bv(bett, hoehe, ex_flaechen, ex_hoehen);
+        unsigned int innen = model.update_print_volume_state(bv);
+        if (innen == 0) throw Fehler(E_BETT, "Kein Objekt liegt vollständig im Druckraum");
+        for (ModelObject *o : model.objects)
+            for (ModelInstance *i : o->instances)
+                if (i->print_volume_state == ModelInstancePVS_Partly_Outside)
+                    throw Fehler(E_BETT, "Objekt ragt aus dem Druckraum: " + o->name);
+    }
+
+    // Slicen
+    Print print;
+    print.set_plate_origin(Vec3d(0, 0, 0));
+    print.apply(model, cfg);
+    std::vector<StringObjectException> warnungen;
+    StringObjectException              fehler = print.validate(&warnungen);
+    for (const auto &w : warnungen)
+        if (!w.string.empty()) boost::nowide::cerr << "Warnung: " << w.string << std::endl;
+    if (!fehler.string.empty()) throw Fehler(E_PRUEFUNG, "Prüfung fehlgeschlagen: " + fehler.string);
+    if (print.empty()) throw Fehler(E_BETT, "Nichts zu slicen (kein Objekt im Druckraum)");
+
+    std::string modell_name = cfg.opt_string("printer_model");
+    print.set_BBL_Printer(modell_name.compare(0, 9, "Bambu Lab") == 0);
+    Model::setExtruderParams(cfg, int(filament_p.size()));
+    Model::setPrintSpeedTable(cfg, print.config());
+    print.set_status_callback([](const PrintBase::SlicingStatus &s) {
+        if (s.percent >= 0 && !s.text.empty()) boost::nowide::cerr << s.percent << "% " << s.text << std::endl;
+    });
+
+    GCodeProcessorResult result;
+    std::string          gcode_pfad = als_3mf ? (fs::temp_directory_path() / fs::unique_path("printpi-%%%%%%%%.gcode")).string() : ziel;
+    try {
+        print.process();
+        gcode_pfad = print.export_gcode(gcode_pfad, &result, nullptr);
+    } catch (const std::exception &e) {
+        throw Fehler(E_SLICEN, std::string("Slicen fehlgeschlagen: ") + e.what());
+    }
+
+    if (als_3mf) {
+        schreibe_3mf(ziel, gcode_pfad, model, cfg, print, result);
+        boost::system::error_code ec;
+        fs::remove(gcode_pfad, ec);
+    }
+
+    double sek  = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+    double zeit = result.print_statistics.modes[static_cast<size_t>(PrintEstimatedStatistics::ETimeMode::Normal)].time;
+    const PrintStatistics &ps = print.print_statistics();
+    std::printf("Fertig: %s\n", ziel.c_str());
+    std::printf("Geschaetzte Druckzeit: %d s\n", int(zeit));
+    std::printf("Filament: %.2f mm, %.2f g\n", ps.total_used_filament, ps.total_weight);
+    std::printf("Rechenzeit: %.1f s\n", sek);
+    return OK;
+}
+
+} // namespace
+
+int main(int argc, char **argv)
+{
+    try {
+        return lauf(argc, argv);
+    } catch (const Fehler &f) {
+        boost::nowide::cerr << "FEHLER: " << f.what() << std::endl;
+        return f.code;
+    } catch (const std::exception &e) {
+        boost::nowide::cerr << "FEHLER: " << e.what() << std::endl;
+        return E_SLICEN;
+    } catch (...) {
+        boost::nowide::cerr << "FEHLER: unbekannter Fehler" << std::endl;
+        return E_SLICEN;
+    }
+}
