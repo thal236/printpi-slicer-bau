@@ -84,32 +84,42 @@ def ohne_kommentare(pfad, ziel):
                 o.write(b + '\n')
 
 
-aus = ['# G-Code-Vergleich (Würfel 20 mm, X1C, PLA)', '']
-if 'voll' not in dateien:
-    aus.append('**Kein G-Code von voll vorhanden** – Vergleich nicht möglich. Gefunden: ' + ', '.join(sorted(dateien)) or '–')
-else:
-    werte = {v: auswerten(p) for v, p in sorted(dateien.items())}
-    namen = ['voll'] + [v for v in sorted(werte) if v != 'voll']
-    aus += ['| Kennzahl | ' + ' | '.join(namen) + ' |', '|---|' + '---|' * len(namen)]
-    for k in ['zeilen', 'Schichtwechsel', 'G0', 'G1', 'G1 mit E>0', 'G2/G3', 'E vor (mm)', 'E zurück (mm)']:
-        zellen = []
+def vergleiche(dateien, titel, tmp):
+    aus = [f'# G-Code-Vergleich ({titel})', '']
+    if 'voll' not in dateien:
+        aus.append('**Kein G-Code von voll vorhanden** – Vergleich nicht möglich. Gefunden: ' + ', '.join(sorted(dateien)) or '–')
+    else:
+        werte = {v: auswerten(p) for v, p in sorted(dateien.items())}
+        namen = ['voll'] + [v for v in sorted(werte) if v != 'voll']
+        aus += ['| Kennzahl | ' + ' | '.join(namen) + ' |', '|---|' + '---|' * len(namen)]
+        for k in ['zeilen', 'Schichtwechsel', 'G0', 'G1', 'G1 mit E>0', 'G2/G3', 'E vor (mm)', 'E zurück (mm)']:
+            zellen = []
+            for v in namen:
+                x = werte[v][k]
+                zellen.append(f'{x:.2f}' if isinstance(x, float) else str(x))
+            aus.append(f'| {k} | ' + ' | '.join(zellen) + ' |')
+        aus.append('')
         for v in namen:
-            x = werte[v][k]
-            zellen.append(f'{x:.2f}' if isinstance(x, float) else str(x))
-        aus.append(f'| {k} | ' + ' | '.join(zellen) + ' |')
-    aus.append('')
-    for v in namen:
-        aus += [f'## Kopf {v}', '```'] + werte[v]['kopf'] + ['```', '']
-    os.makedirs('/tmp/vgl', exist_ok=True)
-    ohne_kommentare(dateien['voll'], '/tmp/vgl/voll.txt')
-    for v in namen[1:]:
-        ohne_kommentare(dateien[v], f'/tmp/vgl/{v}.txt')
-        d = subprocess.run(['diff', '/tmp/vgl/voll.txt', f'/tmp/vgl/{v}.txt'], capture_output=True, text=True).stdout
-        minus = sum(1 for z in d.splitlines() if z.startswith('<'))
-        plus = sum(1 for z in d.splitlines() if z.startswith('>'))
-        aus += [f'## Diff voll → {v} (ohne Kommentare)', '',
-                f'Befehlszeilen nur in voll: {minus}, nur in {v}: {plus}' + (' – **identisch**' if not d else ''), '']
-        if d:
-            aus += ['Anfang des Diffs:', '```'] + d.splitlines()[:80] + ['```', '']
-open(ausgabe, 'w').write('\n'.join(aus) + '\n')
-print('\n'.join(aus))
+            aus += [f'## Kopf {v}', '```'] + werte[v]['kopf'] + ['```', '']
+        os.makedirs(tmp, exist_ok=True)
+        ohne_kommentare(dateien['voll'], tmp + '/voll.txt')
+        for v in namen[1:]:
+            ohne_kommentare(dateien[v], tmp + f'/{v}.txt')
+            d = subprocess.run(['diff', tmp + '/voll.txt', tmp + f'/{v}.txt'], capture_output=True, text=True).stdout
+            minus = sum(1 for z in d.splitlines() if z.startswith('<'))
+            plus = sum(1 for z in d.splitlines() if z.startswith('>'))
+            aus += [f'## Diff voll → {v} (ohne Kommentare)', '',
+                    f'Befehlszeilen nur in voll: {minus}, nur in {v}: {plus}' + (' – **identisch**' if not d else ''), '']
+            if d:
+                aus += ['Anfang des Diffs:', '```'] + d.splitlines()[:80] + ['```', '']
+    return aus
+
+alle = []
+proben = [('', 'Würfel 20 mm, X1C, PLA'), ('-gross', 'Pilz 1,9 Mio. Dreiecke, Baumstützen, X1C, PLA')]
+for endung, titel in proben:
+    teil = {n[:len(n) - len(endung)] if endung else n: p for n, p in dateien.items()
+            if (n.endswith(endung) if endung else '-' not in n)}
+    if teil:
+        alle += vergleiche(teil, titel, '/tmp/vgl' + endung)
+open(ausgabe, 'w').write('\n'.join(alle) + '\n')
+print('\n'.join(alle))
