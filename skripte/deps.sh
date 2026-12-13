@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Abhängigkeiten von Bambu Studio bauen (offizielles deps/-Projekt, unverändert). Variante cli ohne GUI-Bibliotheken.
+# Abhängigkeiten von Bambu Studio bauen (offizielles deps/-Projekt, unverändert). Variante pi ohne GUI-Bibliotheken (ohne wxWidgets).
 set -euo pipefail
 V="$1"
 mkdir -p ergebnis
@@ -7,7 +7,7 @@ eval "$(bash skripte/filter-an.sh)"
 cd bs
 if [ -d deps/build/destdir/usr/local ]; then echo "Abhängigkeiten aus dem Cache"; exit 0; fi
 ARGS="-DDEP_WX_GTK3=ON"
-if [ "$V" = cli ]; then
+if [ "$V" = pi ]; then
   ARGS="$ARGS -DDEP_BUILD_WXWIDGETS=OFF"
   # GLFW, GLEW, OpenGL und ffmpeg verlangt Bambus CMakeLists immer (auch ohne GUI) – bleiben drin
 fi
