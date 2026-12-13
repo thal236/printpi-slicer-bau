@@ -7,7 +7,8 @@
 //                  --filament <name[.json]> [--filament …] --out <datei.gcode|datei.gcode.3mf> <modell.stl|.3mf>
 //
 // Version 1: Platte 1 bzw. alle Objekte, Modell mittig aufs Bett, slicen, G-Code bzw. .gcode.3mf schreiben.
-// Keine Vorschaubilder.
+// In die .gcode.3mf kommen Vorschaubilder aus dem eigenen Software-Renderer (vorschau.cpp, ohne OpenGL);
+// abschaltbar mit --ohne-vorschau.
 
 #include "libslic3r/libslic3r.h"
 #include "libslic3r/Config.hpp"
@@ -26,6 +27,8 @@
 
 #include "nlohmann/json.hpp"
 
+#include "vorschau.hpp"
+
 #include <boost/filesystem.hpp>
 #include <boost/algorithm/string.hpp>
 #include <boost/nowide/iostream.hpp>
@@ -35,6 +38,7 @@
 #include <chrono>
 #include <cstdio>
 #include <iostream>
+#include <list>
 #include <map>
 #include <optional>
 #include <set>
@@ -72,6 +76,7 @@ void hilfe()
         "  --process NAME      Prozessprofil\n"
         "  --filament NAME     Filamentprofil, mehrfach möglich (Filament 1, 2, ...)\n"
         "  --out DATEI         Ziel: .gcode oder .gcode.3mf\n"
+        "  --ohne-vorschau     keine Vorschaubilder in die .gcode.3mf schreiben\n"
         "  --log N             Protokollstufe 0..5 (Standard 1 = nur Fehler)\n"
         "  --help              diese Hilfe\n"
         "\n"
@@ -335,8 +340,91 @@ void ergaenze_extruder(DynamicPrintConfig &cfg, size_t filamente)
     }
 }
 
+// ---------------------------------------------------------------------------------------------
+// Vorschaubilder wie Bambu Studio im Kommandozeilenmodus (BambuStudio.cpp, Abschnitt "thumbnails"), aber ohne OpenGL:
+//   plate_1.png (512x512, Iso, beleuchtet; store_bbs_3mf macht daraus selbst plate_1_small.png 128x128),
+//   plate_no_light_1.png (Iso, ohne Licht, Alpha = Filament), top_1.png und pick_1.png (Draufsicht aufs Bett).
+// Nur Modellteile (keine Modifier), Farbe je Teil aus filament_colour nach Extruder-Zuordnung, gemalte
+// Mehrfarb-Flächen (mmu_segmentation_facets) je Filament wie GLVolume::simple_render.
+// Die Netze werden nicht kopiert; nur gemalte Flächen brauchen eigene Dreieckslisten.
+// ---------------------------------------------------------------------------------------------
+struct Vorschaubilder {
+    ThumbnailData no_light, top, pick;
+};
+
+static_assert(sizeof(stl_vertex) == 3 * sizeof(float), "stl_vertex muss 3 float sein");
+static_assert(sizeof(stl_triangle_vertex_indices) == 3 * sizeof(int32_t), "Dreiecksindizes müssen 3 int32 sein");
+
+void als_thumbnail(printpi::vorschau::Bild &&bild, ThumbnailData &td)
+{
+    td.width  = bild.breite;
+    td.height = bild.hoehe;
+    td.pixels = std::move(bild.rgba); // Zeilen von unten nach oben wie glReadPixels
+}
+
+void rendere_vorschau(const Model &model, const DynamicPrintConfig &cfg, ThumbnailData &platte, Vorschaubilder &vb)
+{
+    namespace vs = printpi::vorschau;
+    vs::Szene szene;
+    if (const auto *farben = cfg.option<ConfigOptionStrings>("filament_colour"))
+        for (const std::string &f : farben->values) szene.filamentfarben.push_back(vs::lies_farbe(f));
+    if (const auto *flaeche = cfg.option<ConfigOptionPoints>("printable_area"); flaeche && !flaeche->values.empty()) {
+        BoundingBoxf bett(flaeche->values);
+        szene.bett_min_x = bett.min.x(), szene.bett_min_y = bett.min.y();
+        szene.bett_max_x = bett.max.x(), szene.bett_max_y = bett.max.y();
+    }
+
+    auto netz = [](const indexed_triangle_set &its, const Transform3d &m, int extruder, uint32_t id) {
+        vs::Netz n;
+        n.ecken        = its.vertices.empty() ? nullptr : its.vertices.front().data();
+        n.anz_ecken    = its.vertices.size();
+        n.dreiecke     = its.indices.empty() ? nullptr : its.indices.front().data();
+        n.anz_dreiecke = its.indices.size();
+        for (int r = 0; r < 3; ++r)
+            for (int c = 0; c < 4; ++c) n.matrix[4 * r + c] = m(r, c);
+        n.extruder  = extruder;
+        n.objekt_id = id & 0x00FFFFFF;
+        return n;
+    };
+
+    const size_t anz_farben = szene.filamentfarben.size();
+    std::list<std::vector<indexed_triangle_set>> gemalt; // muss bis nach dem Rendern leben (list: Adressen bleiben fest)
+    for (const ModelObject *obj : model.objects) {
+        for (const ModelVolume *vol : obj->volumes) {
+            if (!vol->is_model_part()) continue;
+            int ext = vol->extruder_id();
+            if (ext <= 0) ext = 1;
+            const std::vector<indexed_triangle_set> *teile = nullptr;
+            if (!vol->mmu_segmentation_facets.empty() && anz_farben > 1) {
+                gemalt.emplace_back();
+                vol->mmu_segmentation_facets.get_facets(*vol, gemalt.back());
+                teile = &gemalt.back();
+            }
+            for (const ModelInstance *inst : obj->instances) {
+                const Transform3d m  = inst->get_matrix() * vol->get_matrix();
+                const uint32_t    id = uint32_t(inst->get_labeled_id()); // = identify_id in slice_info und Objekt-Label im G-Code
+                if (!teile) {
+                    szene.netze.push_back(netz(vol->mesh().its, m, ext, id));
+                    continue;
+                }
+                // Index 0 = ungemalt (Teil-Extruder), Index k = Filament k (zu groß -> Filament 1), wie GLVolume::simple_render
+                for (size_t k = 0; k < teile->size(); ++k) {
+                    if ((*teile)[k].indices.empty()) continue;
+                    int e = (k == 0) ? ext : (k <= anz_farben ? int(k) : 1);
+                    szene.netze.push_back(netz((*teile)[k], m, e, id));
+                }
+            }
+        }
+    }
+
+    als_thumbnail(vs::rendere(szene, vs::Ansicht::Iso, vs::Modus::Licht, 512, 512, 2), platte);
+    als_thumbnail(vs::rendere(szene, vs::Ansicht::Iso, vs::Modus::OhneLicht, 512, 512), vb.no_light);
+    als_thumbnail(vs::rendere(szene, vs::Ansicht::Oben, vs::Modus::Licht, 512, 512, 2), vb.top);
+    als_thumbnail(vs::rendere(szene, vs::Ansicht::Oben, vs::Modus::Pick, 512, 512), vb.pick);
+}
+
 void schreibe_3mf(const std::string &ziel, const std::string &gcode, Model &model, DynamicPrintConfig &cfg, Print &print,
-                  GCodeProcessorResult &result)
+                  GCodeProcessorResult &result, bool mit_vorschau)
 {
     PlateData *pd = new PlateData();
     pd->plate_index = 0;
@@ -367,7 +455,24 @@ void schreibe_3mf(const std::string &ziel, const std::string &gcode, Model &mode
     pd->support_material_on_wipe_tower  = print.support_material_on_wipe_tower();
     pd->parse_filament_info(&result);
 
-    StoreParams sp;
+    StoreParams    sp;
+    Vorschaubilder vb;
+    if (mit_vorschau) {
+        try {
+            rendere_vorschau(model, cfg, pd->plate_thumbnail, vb);
+            // Kennzeichen wie im Bambu-CLI: store_bbs_3mf trägt die Dateien dann in model_settings.config ein.
+            pd->no_light_thumbnail_file = "valid_no_light";
+            pd->top_file                = "valid_top";
+            pd->pick_file               = "valid_pick";
+            sp.thumbnail_data           = {&pd->plate_thumbnail};
+            sp.no_light_thumbnail_data  = {&vb.no_light};
+            sp.top_thumbnail_data       = {&vb.top};
+            sp.pick_thumbnail_data      = {&vb.pick};
+        } catch (const std::exception &e) {
+            pd->plate_thumbnail.reset();
+            boost::nowide::cerr << "Hinweis: Vorschaubilder nicht erzeugt (" << e.what() << ")" << std::endl;
+        }
+    }
     sp.path            = ziel.c_str();
     sp.model           = &model;
     sp.plate_data_list = {pd};
@@ -385,6 +490,7 @@ int lauf(int argc, char **argv)
     std::string              profil_dir, resources, maschine, prozess, ziel, eingabe;
     std::vector<std::string> filamente;
     int                      log_stufe = 1;
+    bool                     mit_vorschau = true;
 
     for (int i = 1; i < argc; ++i) {
         std::string a = argv[i];
@@ -400,6 +506,7 @@ int lauf(int argc, char **argv)
         else if (a == "--filament") filamente.push_back(wert("--filament"));
         else if (a == "--out") ziel = wert("--out");
         else if (a == "--log") log_stufe = std::stoi(wert("--log"));
+        else if (a == "--ohne-vorschau") mit_vorschau = false;
         else if (!a.empty() && a[0] == '-') throw Fehler(E_PARAM, "Unbekannte Option: " + a);
         else if (eingabe.empty()) eingabe = a;
         else throw Fehler(E_PARAM, "Version 1 nimmt nur eine Modelldatei: " + a);
@@ -504,7 +611,7 @@ int lauf(int argc, char **argv)
     }
 
     if (als_3mf) {
-        schreibe_3mf(ziel, gcode_pfad, model, cfg, print, result);
+        schreibe_3mf(ziel, gcode_pfad, model, cfg, print, result, mit_vorschau);
         boost::system::error_code ec;
         fs::remove(gcode_pfad, ec);
     }
