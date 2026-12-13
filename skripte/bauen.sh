@@ -3,6 +3,7 @@
 set -euo pipefail
 V="$1"
 mkdir -p ergebnis
+eval "$(bash skripte/filter-an.sh)"
 cd bs
 ARGS="-DCMAKE_BUILD_TYPE=Release -DBBL_RELEASE_TO_PUBLIC=1 -DBBL_INTERNAL_TESTING=0 -DSLIC3R_STATIC=1"
 if [ "$V" = cli ]; then ARGS="$ARGS -DSLIC3R_GUI=OFF"; else ARGS="$ARGS -DSLIC3R_GTK=3"; fi
