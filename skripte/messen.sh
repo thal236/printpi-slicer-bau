@@ -8,7 +8,11 @@ echo "# Messung Bambu Studio $TAG – Variante $V (arm64)"
 echo
 echo "Quelle: $(cat quelle.txt 2>/dev/null)"
 cat ergebnis/bauzeit.txt 2>/dev/null
-BIN=$(find bs/build -maxdepth 3 -type f -perm -u+x \( -iname 'bambu-studio' -o -iname 'BambuStudio' \) 2>/dev/null | head -1)
+if [ "$V" = schlank ]; then
+  BIN=$(find bs/build -maxdepth 4 -type f -perm -u+x -name 'printpi-slicer' 2>/dev/null | head -1)
+else
+  BIN=$(find bs/build -maxdepth 3 -type f -perm -u+x \( -iname 'bambu-studio' -o -iname 'BambuStudio' \) 2>/dev/null | head -1)
+fi
 if [ -z "$BIN" ]; then echo; echo "**Kein Programm gebaut** – siehe bau.log"; exit 0; fi
 echo "Programm: \`$BIN\`"
 echo
@@ -24,6 +28,14 @@ for d in bs/resources/*/; do echo "| $(basename "$d") | $(du -sh "$d" | cut -f1)
 mkdir -p /tmp/paket/printpi-slicer && cp /tmp/bs-strip /tmp/paket/printpi-slicer/bambu-studio && cp -r bs/resources /tmp/paket/printpi-slicer/
 tar -C /tmp/paket -cJf /tmp/paket.tar.xz printpi-slicer
 echo "| Paket (strip + alle resources, xz) | $(du -h /tmp/paket.tar.xz | cut -f1) |"
+if [ "$V" = schlank ]; then
+  # Was printpi-slicer wirklich braucht: Programm, BBL-Profile, flush-Daten (Mehrfarb-Spülmengen).
+  mkdir -p /tmp/paket2/printpi-slicer/resources/profiles && cp /tmp/bs-strip /tmp/paket2/printpi-slicer/printpi-slicer
+  cp -r bs/resources/profiles/BBL bs/resources/profiles/BBL.json /tmp/paket2/printpi-slicer/resources/profiles/
+  [ -d bs/resources/flush ] && cp -r bs/resources/flush /tmp/paket2/printpi-slicer/resources/
+  tar -C /tmp/paket2 -cJf /tmp/paket2.tar.xz printpi-slicer
+  echo "| Paket (strip + profiles/BBL + flush, xz) | $(du -h /tmp/paket2.tar.xz | cut -f1) |"
+fi
 echo
 echo "## Gebraucht zur Laufzeit (dynamische Bibliotheken)"
 echo '```'
@@ -54,13 +66,36 @@ FI='Bambu PLA Basic @BBL X1C.json'
 for f in "machine/$MA" "process/$PR" "filament/$FI"; do [ -f "$P/$f" ] || echo "FEHLT: $f"; done
 echo "Profile: $MA | $PR | $FI"
 echo '```'
-/usr/bin/time -v timeout 600 "$BIN" --slice 0 --load-settings "$P/machine/$MA;$P/process/$PR" \
-  --load-filaments "$P/filament/$FI" --outputdir /tmp/aus --export-3mf wuerfel.gcode.3mf /tmp/wuerfel.stl \
-  > /tmp/slice.log 2>&1; echo "Exitcode: $?"
+mkdir -p /tmp/aus
+if [ "$V" = schlank ]; then
+  /usr/bin/time -v timeout 600 "$BIN" --profile-dir "$P" --machine "$MA" --process "$PR" --filament "$FI" \
+    --out /tmp/aus/wuerfel.gcode.3mf /tmp/wuerfel.stl > /tmp/slice.log 2>&1; echo "Exitcode: $?"
+else
+  /usr/bin/time -v timeout 600 "$BIN" --slice 0 --load-settings "$P/machine/$MA;$P/process/$PR" \
+    --load-filaments "$P/filament/$FI" --outputdir /tmp/aus --export-3mf wuerfel.gcode.3mf /tmp/wuerfel.stl \
+    > /tmp/slice.log 2>&1; echo "Exitcode: $?"
+fi
 tail -25 /tmp/slice.log
 grep -E "Maximum resident set size|Elapsed \(wall clock\)" /tmp/slice.log
 echo '```'
 ls -la /tmp/aus 2>/dev/null
+# G-Code für den Vergleich ablegen (aus der .gcode.3mf: Metadata/plate_1.gcode)
+mkdir -p ergebnis/gcode
+python3 - "$V" <<'PY'
+import sys, zipfile, glob, shutil
+v = sys.argv[1]
+for f in glob.glob('/tmp/aus/*.3mf'):
+    with zipfile.ZipFile(f) as z:
+        namen = [n for n in z.namelist() if n.endswith('.gcode')]
+        print('3MF-Inhalt G-Code:', namen)
+        if 'Metadata/plate_1.gcode' in namen:
+            open(f'ergebnis/gcode/{v}.gcode', 'wb').write(z.read('Metadata/plate_1.gcode'))
+            break
+else:
+    for f in glob.glob('/tmp/aus/*.gcode'):
+        shutil.copy(f, f'ergebnis/gcode/{v}.gcode'); break
+PY
+ls -la ergebnis/gcode
 } > "$M" 2>&1
 cat "$M"
 exit 0
