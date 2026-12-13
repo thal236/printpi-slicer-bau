@@ -6,7 +6,7 @@
 //   printpi-slicer --profile-dir <resources/profiles/BBL> --machine <name[.json]> --process <name[.json]>
 //                  --filament <name[.json]> [--filament …] --out <datei.gcode|datei.gcode.3mf> <modell.stl|.3mf>
 //
-// Version 1: Platte 1 bzw. alle Objekte, Modell mittig aufs Bett, slicen, G-Code bzw. .gcode.3mf schreiben.
+// Version 1: Platte 1 bzw. alle Objekte, STL wie das Original-CLI anordnen (mit Drehung), slicen, G-Code bzw. .gcode.3mf schreiben.
 // Keine Vorschaubilder.
 
 #include "libslic3r/libslic3r.h"
@@ -285,25 +285,115 @@ Model lade_modell(const std::string &pfad, bool &muss_platzieren)
     return model;
 }
 
+// Wie das Original-CLI (BambuStudio.cpp, CLI::run, Zweig "need_arrange" mit plate_to_slice == 0, "global arrange"):
+// Jede Instanz wird mit libnest2d angeordnet – auch ein einzelnes Objekt. Wichtig: allow_rotations ist im CLI
+// standardmäßig an (Vorgabe von "allow_rotations" = true). Der Anordner probiert dann die Drehung mit der kleinsten
+// umschließenden Box (min_area_boundingbox_rotation) und dreht das Objekt um Z. Früher hat printpi-slicer ein
+// Einzelobjekt nur mittig verschoben (center_instances_around_point) – ohne Drehung. Bei rotationssymmetrischen,
+// aber nicht kreisrunden Teilen (Pilz mit gewellter Oberfläche) ergab das anderen G-Code.
+// Sperrflächen (bed_exclude_area, wrapping_exclude_area) werden wie in PartPlateList::preprocess_exclude_areas
+// als feste Hindernisse eingetragen. Ein Hindernis für den Wischturm legt das CLI hier nur an, wenn Filamente per
+// --load-filament-ids zugeordnet oder Wand-/Füll-Filamente global gesetzt sind; das kommt bei printpi nicht vor.
 void platziere(Model &model, const DynamicPrintConfig &cfg)
 {
+    using namespace arrangement;
     const auto *flaeche = cfg.option<ConfigOptionPoints>("printable_area");
     if (!flaeche || flaeche->values.empty()) throw Fehler(E_BETT, "Druckerprofil ohne printable_area");
-    BoundingBoxf bett(flaeche->values);
+
+    // Beim Laden einer STL: ensure_on_bed je Objekt (BambuStudio.cpp, "from stl or other 3mf").
     for (ModelObject *o : model.objects) o->ensure_on_bed();
-    if (model.objects.size() == 1 && model.objects.front()->instances.size() == 1) {
-        model.center_instances_around_point(bett.center());
-    } else {
-        arrangement::ArrangeParams params;
-        params.min_obj_distance = coord_t(scale_(6.0));
-        BoundingBox bett_s(Point::new_scale(bett.min), Point::new_scale(bett.max));
-        try {
-            arrange_objects(model, bett_s, params);
-        } catch (const std::exception &e) {
-            throw Fehler(E_BETT, std::string("Objekte passen nicht auf das Bett: ") + e.what());
+
+    // Step-1: Instanzen als Anordnungs-Polygone (konvexe Hülle, Brim/Stützen-Breite, Temperaturen …)
+    ArrangePolygons ausgewaehlt, nicht_ausgewaehlt, nicht_druckbar;
+    for (ModelObject *mo : model.objects)
+        for (ModelInstance *mi : mo->instances) {
+            ArrangePolygon ap = get_instance_arrange_poly(mi, cfg);
+            ArrangePolygons &ziel = mi->printable ? ausgewaehlt : nicht_druckbar;
+            ap.itemid = int(ziel.size());
+            ziel.emplace_back(std::move(ap));
         }
+
+    ArrangeParams params; // im CLI: arrange_cfg = ArrangeParams()
+    if (const auto *seq = cfg.option<ConfigOptionEnum<PrintSequence>>("print_sequence"))
+        params.is_seq_print = (seq->value == PrintSequence::ByObject);
+
+    // Sperrflächen wie PartPlate: je 4 Punkte von bed_exclude_area -> eine Box
+    auto sperrflaechen = [&cfg](ArrangePolygons &liste, float aufweitung) {
+        bool wrapping = cfg.has("enable_wrapping_detection") && cfg.opt_bool("enable_wrapping_detection");
+        if (wrapping) {
+            if (const auto *w = cfg.option<ConfigOptionPoints>("wrapping_exclude_area"); w && !w->values.empty()) {
+                ArrangePolygon ret;
+                for (const Vec2d &p : w->values) ret.poly.contour.append({scale_(p(0)), scale_(p(1))});
+                ret.translation    = Vec2crd(0, 0);
+                ret.rotation       = 0.0;
+                ret.is_virt_object = true;
+                ret.bed_idx        = 0;
+                ret.height         = 1;
+                ret.name           = "WrappingRegion";
+                ret.inflation      = coord_t(aufweitung);
+                liste.emplace_back(std::move(ret));
+            }
+        }
+        const auto *ex = cfg.option<ConfigOptionPoints>("bed_exclude_area");
+        if (!ex) return;
+        BoundingBoxf bb;
+        for (size_t i = 0; i < ex->values.size(); ++i) {
+            if (i % 4 == 0) bb = BoundingBoxf();
+            bb.merge(ex->values[i]);
+            if (i % 4 == 3) {
+                ArrangePolygon ret;
+                ret.poly.contour = Polygon({{scaled(bb.min.x()), scaled(bb.min.y())}, {scaled(bb.max.x()), scaled(bb.min.y())},
+                                            {scaled(bb.max.x()), scaled(bb.max.y())}, {scaled(bb.min.x()), scaled(bb.max.y())}});
+                ret.translation    = Vec2crd(0, 0);
+                ret.rotation       = 0.0;
+                ret.is_virt_object = true;
+                ret.bed_idx        = 0;
+                ret.height         = 1;
+                ret.name           = "ExcludedRegion" + std::to_string(i / 4);
+                ret.inflation      = coord_t(aufweitung);
+                liste.emplace_back(std::move(ret));
+            }
+        }
+    };
+    sperrflaechen(nicht_ausgewaehlt, 0.f);
+
+    // Step-2: Parameter wie im CLI
+    params.allow_rotations                     = cfg.has("allow_rotations") ? cfg.opt_bool("allow_rotations") : true; // CLI-Vorgabe: true
+    params.allow_multi_materials_on_same_plate = true;  // CLI-Vorgabe allow_multicolor_oneplate
+    params.avoid_extrusion_cali_region         = false; // CLI-Vorgabe
+    params.clearance_height_to_rod             = float(cfg.opt_float("extruder_clearance_height_to_rod"));
+    params.clearance_height_to_lid             = float(cfg.opt_float("extruder_clearance_height_to_lid"));
+    params.cleareance_radius                   = float(cfg.opt_float("extruder_clearance_max_radius"));
+    params.printable_height                    = float(cfg.opt_float("printable_height"));
+    params.min_obj_distance                    = 0;
+    if (params.is_seq_print) {
+        params.bed_shrink_x = BED_SHRINK_SEQ_PRINT;
+        params.bed_shrink_y = BED_SHRINK_SEQ_PRINT;
     }
-    for (ModelObject *o : model.objects) o->ensure_on_bed();
+    if (const auto *ps = cfg.option<ConfigOptionEnum<PrinterStructure>>("printer_structure"))
+        params.align_to_y_axis = (ps->value == PrinterStructure::psI3);
+
+    update_arrange_params(params, cfg, ausgewaehlt);
+    update_selected_items_inflation(ausgewaehlt, cfg, params);
+    update_unselected_items_inflation(nicht_ausgewaehlt, cfg, params);
+    Points bett = get_shrink_bedpts(cfg, params);
+    sperrflaechen(params.excluded_regions, float(scale_(1)));
+    params.progressind = [](unsigned, std::string) {};
+
+    // Step-3: anordnen
+    try {
+        arrange(ausgewaehlt, nicht_ausgewaehlt, bett, params);
+        arrange(nicht_druckbar, {}, bett, params);
+    } catch (const std::exception &e) {
+        throw Fehler(E_BETT, std::string("Anordnen fehlgeschlagen: ") + e.what());
+    }
+
+    // Step-4: Ergebnis übernehmen (Platte 1 liegt im Ursprung, daher kein Platten-Versatz)
+    for (ArrangePolygon &ap : ausgewaehlt) {
+        if (ap.bed_idx != 0) throw Fehler(E_BETT, "Objekte passen nicht auf eine Platte: " + ap.name);
+        ap.apply();
+    }
+    for (ArrangePolygon &ap : nicht_druckbar) ap.apply();
 }
 
 // ---------------------------------------------------------------------------------------------
