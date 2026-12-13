@@ -101,6 +101,34 @@ else:
         shutil.copy(f, f'ergebnis/gcode/{v}.gcode'); break
 PY
 ls -la ergebnis/gcode
+echo
+echo "## Großes Modell (Pilz, 1,9 Mio. Dreiecke, STL 96 MB, gepackt ~15 MB, Baumstützen, X1C, PLA)"
+python3 -I skripte/testmodelle.py "$P" "${PR%.json}" /tmp/gross
+echo '```'
+rm -rf /tmp/aus-gross && mkdir -p /tmp/aus-gross
+if [ "$V" = schlank ]; then
+  /usr/bin/time -v timeout 1800 "$BIN" --profile-dir "$P" --machine "$MA" --process /tmp/gross/stuetzen.json \
+    --filament "$FI" --out /tmp/aus-gross/pilz.gcode.3mf /tmp/gross/pilz.stl > /tmp/slice-gross.log 2>&1
+  echo "Exitcode: $?"
+else
+  /usr/bin/time -v timeout 1800 "$BIN" --slice 0 --load-settings "$P/machine/$MA;/tmp/gross/stuetzen.json" \
+    --load-filaments "$P/filament/$FI" --outputdir /tmp/aus-gross --export-3mf pilz.gcode.3mf /tmp/gross/pilz.stl \
+    > /tmp/slice-gross.log 2>&1
+  echo "Exitcode: $?"
+fi
+tail -15 /tmp/slice-gross.log
+grep -E "Maximum resident set size|Elapsed \(wall clock\)|User time|Percent of CPU" /tmp/slice-gross.log
+echo '```'
+ls -la /tmp/aus-gross 2>/dev/null
+python3 - "$V" <<'PY'
+import sys, zipfile, glob
+v = sys.argv[1]
+for f in glob.glob('/tmp/aus-gross/*.3mf'):
+    with zipfile.ZipFile(f) as z:
+        if 'Metadata/plate_1.gcode' in z.namelist():
+            open(f'ergebnis/gcode/{v}-gross.gcode', 'wb').write(z.read('Metadata/plate_1.gcode'))
+            print('G-Code gross:', len(z.read('Metadata/plate_1.gcode')), 'Byte')
+PY
 } > "$M" 2>&1
 cat "$M"
 exit 0
