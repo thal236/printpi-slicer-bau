@@ -8,7 +8,8 @@ cd bs
 if [ -d deps/build/destdir/usr/local ]; then echo "Abhängigkeiten aus dem Cache"; exit 0; fi
 ARGS="-DDEP_WX_GTK3=ON"
 if [ "$V" = cli ]; then
-  ARGS="$ARGS -DDEP_BUILD_WXWIDGETS=OFF -DDEP_BUILD_FFMPEG=OFF -DDEP_BUILD_GLFW=OFF"
+  ARGS="$ARGS -DDEP_BUILD_WXWIDGETS=OFF -DDEP_BUILD_FFMPEG=OFF"
+  # GLFW, GLEW, OpenGL verlangt Bambus CMakeLists immer (auch ohne GUI) – bleiben drin
 fi
 export CMAKE_BUILD_PARALLEL_LEVEL=4
 mkdir -p deps/build

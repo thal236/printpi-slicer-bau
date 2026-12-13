@@ -48,9 +48,10 @@ with open('/tmp/wuerfel.stl','wb') as d:
         d.write(b'\0\0')
 PY
 P=bs/resources/profiles/BBL
-MA=$(ls "$P"/machine/ | grep -m1 'X1 Carbon 0.4 nozzle')
-PR=$(ls "$P"/process/ | grep -m1 '0.20mm Standard @BBL X1C')
-FI=$(ls "$P"/filament/ | grep -m1 'Bambu PLA Basic @BBL X1C')
+MA='Bambu Lab X1 Carbon 0.4 nozzle.json'
+PR='0.20mm Standard @BBL X1C.json'
+FI='Bambu PLA Basic @BBL X1C.json'
+for f in "machine/$MA" "process/$PR" "filament/$FI"; do [ -f "$P/$f" ] || echo "FEHLT: $f"; done
 echo "Profile: $MA | $PR | $FI"
 echo '```'
 /usr/bin/time -v timeout 600 "$BIN" --slice 0 --load-settings "$P/machine/$MA;$P/process/$PR" \
