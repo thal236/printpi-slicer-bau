@@ -3,6 +3,7 @@
 set -euo pipefail
 V="$1"
 mkdir -p ergebnis
+eval "$(bash skripte/filter-an.sh)"
 cd bs
 if [ -d deps/build/destdir/usr/local ]; then echo "Abhängigkeiten aus dem Cache"; exit 0; fi
 ARGS="-DDEP_WX_GTK3=ON"
