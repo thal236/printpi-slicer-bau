@@ -4,6 +4,8 @@
 #   pi      – gleicher Code, -mcpu=cortex-a72
 #   schlank – eigenes Programm printpi-slicer (schlank/), linkt nur libslic3r, ohne GUI
 # Danach vergleicht der Job „vergleich“ den G-Code von pi/schlank mit voll.
+# Mit veroeffentlichen=true (wöchentliche Prüfung neue-version.yml oder von Hand) entsteht bei Urteil „identisch“
+# eine Vorabversion <Bambu-Tag>-pp<N> als GitHub-Release. Stabil wird sie erst nach Freigabe des Nutzers (von Hand).
 name: bau
 
 on:
@@ -17,6 +19,21 @@ on:
         description: "Varianten als JSON-Liste, z. B. [\"schlank\"]"
         required: false
         default: '["pi","voll","schlank"]'
+      veroeffentlichen:
+        description: "Bei Urteil identisch eine Vorabversion als Release anlegen"
+        type: boolean
+        default: false
+  workflow_call:
+    inputs:
+      tag:
+        type: string
+        default: ""
+      varianten:
+        type: string
+        default: '["voll","schlank"]'
+      veroeffentlichen:
+        type: boolean
+        default: false
   push:
     branches: [main]
     paths: [".github/workflows/bau.yml", "skripte/**", "schlank/**"]
@@ -29,9 +46,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        variante: ${{ fromJSON(github.event.inputs.varianten || '["pi","voll","schlank"]') }}
+        variante: ${{ fromJSON(inputs.varianten || '["pi","voll","schlank"]') }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 350
+    outputs:
+      tag: ${{ steps.v.outputs.tag }}
     steps:
       - uses: actions/checkout@v4
 
@@ -45,7 +64,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          TAG="${{ github.event.inputs.tag }}"
+          TAG="${{ inputs.tag }}"
           [ -n "$TAG" ] || TAG=$(gh release view -R bambulab/BambuStudio --json tagName --jq .tagName)
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "Bambu Studio $TAG, Variante ${{ matrix.variante }}"
@@ -121,5 +140,53 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: vergleich
-          path: ergebnis/vergleich.md
-          retention-days: 14
+          path: |
+            ergebnis/vergleich.md
+            ergebnis/urteil.txt
+          retention-days: 90
+
+  # Vorabversion anlegen: nur auf Wunsch, nur wenn Bau und Vergleich durch und alle Proben „identisch“.
+  # Einziger Job mit Schreibrecht (Releases dieses Repos).
+  release:
+    needs: [bau, vergleich]
+    if: ${{ inputs.veroeffentlichen && needs.vergleich.result == 'success' && needs.bau.result == 'success' }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: a
+      - name: Release anlegen
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.bau.outputs.tag }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          cat a/vergleich/urteil.txt
+          if grep -qv ': identisch$' a/vergleich/urteil.txt; then echo "G-Code nicht identisch – kein Release"; exit 1; fi
+          N=$(gh release list -R "$REPO" --limit 200 --json tagName --jq '.[].tagName' | grep -c "^${TAG}-pp" || true)
+          VER="${TAG}-pp$((N + 1))"
+          mkdir -p r
+          V=$(find a/programm-voll -name paket.tar.xz); S=$(find a/programm-schlank -name paket2.tar.xz)
+          cp "$V" "r/printpi-slicer-${VER}-voll-arm64.tar.xz"
+          cp "$S" "r/printpi-slicer-${VER}-schlank-arm64.tar.xz"
+          cp a/vergleich/vergleich.md r/vergleich.md
+          cp "$(find a/programm-schlank -name quelle.txt | head -1)" r/quelle.txt
+          (cd r && sha256sum *.tar.xz > SHA256SUMS)
+          {
+            echo "Bambu Studio ${TAG} (Quelle: $(cat r/quelle.txt)), gebaut für Raspberry Pi arm64."
+            echo
+            echo "- \`schlank\`: printpi-slicer, nur libslic3r, ohne GUI und ohne Netz (für den Pi)."
+            echo "- \`voll\`: offizieller Bau, unverändert (Referenz)."
+            echo
+            echo "**Vorabversion** – automatisch gebaut und geprüft (G-Code schlank = voll). Stabil erst nach Freigabe."
+            echo
+            cat r/vergleich.md | head -12
+            echo
+            echo "Lizenz AGPL-3.0 wie Bambu Studio. Quelltext: dieses Repository und https://github.com/bambulab/BambuStudio"
+          } > notes.md
+          gh release create "$VER" -R "$REPO" --prerelease --title "printpi-slicer $VER" --notes-file notes.md \
+            r/*.tar.xz r/SHA256SUMS r/vergleich.md r/quelle.txt
+          echo "Release $VER angelegt" >> "$GITHUB_STEP_SUMMARY"
