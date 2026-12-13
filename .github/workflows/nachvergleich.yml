@@ -8,11 +8,11 @@ on:
     inputs:
       lauf:
         description: "Run-ID des Bau-Laufs mit den Artefakten programm-voll und programm-schlank"
+        required: true
       lauf_voll:
         description: "Run-ID für programm-voll, falls aus einem anderen Lauf (leer = lauf)"
         required: false
         default: ""
-        required: true
       tag:
         description: "Bambu-Studio-Tag dieses Laufs (für Laufzeit-Pakete)"
         required: true
