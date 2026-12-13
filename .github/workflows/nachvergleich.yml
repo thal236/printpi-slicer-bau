@@ -1,0 +1,94 @@
+# Nachvergleich ohne Neubau: nimmt die aufbewahrten Programme (programm-voll, programm-schlank) eines früheren
+# Bau-Laufs, slict Würfel und Pilz mit denselben flachen Profilen (skripte/profil_flach.py) und vergleicht den G-Code.
+# Start: gh workflow run nachvergleich.yml -f lauf=<run-id> -f tag=<Bambu-Tag>
+name: nachvergleich
+
+on:
+  workflow_dispatch:
+    inputs:
+      lauf:
+        description: "Run-ID des Bau-Laufs mit den Artefakten programm-voll und programm-schlank"
+        required: true
+      tag:
+        description: "Bambu-Studio-Tag dieses Laufs (für Laufzeit-Pakete)"
+        required: true
+
+concurrency:
+  group: nachvergleich
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  slicen:
+    strategy:
+      fail-fast: false
+      matrix:
+        variante: ["voll", "schlank"]
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Programm aus dem Bau-Lauf holen
+        uses: actions/download-artifact@v4
+        with:
+          name: programm-${{ matrix.variante }}
+          run-id: ${{ inputs.lauf }}
+          github-token: ${{ github.token }}
+          path: programm
+
+      - name: Laufzeit-Pakete (offizielles Skript, wie beim Bau)
+        run: |
+          git clone -q --depth 1 --branch "${{ inputs.tag }}" https://github.com/bambulab/BambuStudio.git bs
+          cd bs && sudo ./BuildLinux.sh -u
+
+      - name: Auspacken
+        run: |
+          mkdir -p /tmp/p
+          if [ "${{ matrix.variante }}" = schlank ]; then
+            tar -C /tmp/p -xJf programm/paket2.tar.xz
+            echo "BIN=/tmp/p/printpi-slicer/printpi-slicer" >> "$GITHUB_ENV"
+          else
+            tar -C /tmp/p -xJf programm/paket.tar.xz
+            echo "BIN=/tmp/p/printpi-slicer/bambu-studio" >> "$GITHUB_ENV"
+          fi
+          echo "PROFILE=/tmp/p/printpi-slicer/resources/profiles/BBL" >> "$GITHUB_ENV"
+
+      - name: Slicen
+        run: |
+          mkdir -p ergebnis
+          bash skripte/slicen.sh "${{ matrix.variante }}" "$BIN" "$PROFILE" | tee ergebnis/slicen.md
+          cat ergebnis/slicen.md >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ergebnis-${{ matrix.variante }}
+          path: ergebnis/
+          retention-days: 14
+
+  vergleich:
+    needs: slicen
+    if: always()
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: ergebnis-*
+          path: artefakte
+      - name: G-Code vergleichen
+        run: |
+          mkdir -p ergebnis
+          python3 skripte/vergleich.py artefakte ergebnis/vergleich.md
+          cat ergebnis/vergleich.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vergleich
+          path: |
+            ergebnis/vergleich.md
+            ergebnis/urteil.txt
+          retention-days: 90
