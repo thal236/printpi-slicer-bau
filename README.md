@@ -2,6 +2,10 @@
 
 Bau-Rezept für den Slicer, den printpi auf dem Raspberry Pi (arm64) nutzt.
 
+**Stand 13.12.2026:** `voll` und `pi` bauen und slicen (Probe-Würfel in 0,1 s, 104 MB Speicher).
+`schlank` (`printpi-slicer`) ist im ersten Bau, noch nicht erprobt. Fertige Programme gibt es noch keine zum
+Herunterladen, nur als Ergebnis der Bau-Läufe unter *Actions* (90 Tage).
+
 - Grundlage ist der offizielle Quelltext von **Bambu Studio**: <https://github.com/bambulab/BambuStudio>
   (Lizenz AGPL-3.0).
 - Variante `voll`: offizieller Standardbau, **Quelltext unverändert** – Referenz und Rückfallebene.
@@ -10,7 +14,8 @@ Bau-Rezept für den Slicer, den printpi auf dem Raspberry Pi (arm64) nutzt.
   keine. Ein Bau ohne Fensteroberfläche (`SLIC3R_GUI=OFF`) geht nicht: das Kommandozeilenprogramm nutzt GUI-Klassen
   (PartPlate, Camera, GLCanvas …). Der erste Versuch liegt in `patches/ruhend/` und wird nicht angewandt.
 - Variante `schlank`: eigenes kleines Kommandozeilenprogramm **`printpi-slicer`** (Ordner `schlank/`), das nur die
-  Rechenbibliothek `libslic3r` von Bambu Studio nutzt – ohne wxWidgets, GTK, OpenGL/GLEW/glfw und ffmpeg. Bambus
+  Rechenbibliothek `libslic3r` von Bambu Studio nutzt – ohne wxWidgets, GTK, OpenGL/GLEW/glfw, ffmpeg und **ohne Netz**
+  (kein curl; Http und Protokoll-Verschlüsselung, auf die libslic3r verweist, sind leere Platzhalter in `schlank/ohne_netz.cpp`). Bambus
   Quelltext bleibt unverändert; beim Bau wird `schlank/` nach `src/printpi-slicer` kopiert und mit einer Zeile
   `add_subdirectory(printpi-slicer)` eingebunden, gebaut wird nur dieses Ziel (`-DSLIC3R_GUI=OFF`).
   Lizenz **AGPL-3.0** wie Bambu Studio, der Quelltext liegt hier öffentlich.
