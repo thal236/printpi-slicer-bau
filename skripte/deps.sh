@@ -12,4 +12,8 @@ fi
 export CMAKE_BUILD_PARALLEL_LEVEL=4
 mkdir -p deps/build
 cmake -S deps -B deps/build -G Ninja -DCMAKE_POLICY_VERSION_MINIMUM=3.5 $ARGS 2>&1 | tee ../ergebnis/deps-konfig.log
-cmake --build deps/build 2>&1 | tail -n 400 > ../ergebnis/deps-bau.log
+if ! cmake --build deps/build > ../ergebnis/deps-bau.log 2>&1; then
+  grep -n -B3 -A40 "FAILED:" ../ergebnis/deps-bau.log | head -n 200
+  gzip -f ../ergebnis/deps-bau.log; exit 1
+fi
+gzip -f ../ergebnis/deps-bau.log
