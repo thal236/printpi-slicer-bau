@@ -13,6 +13,10 @@ on:
         description: "Bambu-Studio-Version (Release-Tag), leer = neueste"
         required: false
         default: ""
+      varianten:
+        description: "Varianten als JSON-Liste, z. B. [\"schlank\"]"
+        required: false
+        default: '["pi","voll","schlank"]'
   push:
     branches: [main]
     paths: [".github/workflows/bau.yml", "skripte/**", "schlank/**"]
@@ -25,7 +29,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        variante: [pi, voll, schlank]
+        variante: ${{ fromJSON(github.event.inputs.varianten || '["pi","voll","schlank"]') }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 350
     steps:
