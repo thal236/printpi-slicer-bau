@@ -119,6 +119,40 @@ int filament_des_teils(const ModelObject &o, const ModelVolume &v)
     return 1;
 }
 
+// Projektwerte je Filament. Ohne Projektdatei kommen sie aus PresetBundle::project_config mit Platz für 1 Filament
+// (filament_colour) bzw. 4 Filamente an 1 Extruder (flush_volumes_matrix). Bambu zählt die Filamente aber über
+// filament_colour (ToolOrdering::get_recommended_filament_maps: filament_nums = filament_colour.size()); sonst bricht
+// das Slicen mit „grouping result does not cover filament 1“ ab. Auffüllen wie
+// PresetBundle::update_multi_material_filament_presets: Spülmenge je Paar = flush_volumes_vector (Standard 140 + 140).
+void ergaenze_projekt_je_filament(DynamicPrintConfig &cfg, size_t n)
+{
+    if (n == 0) return;
+    static const char *const farben[] = {"#FFFFFF", "#000000", "#C12E1F", "#0A2989", "#F4EE2A", "#00AE42", "#FF6A13", "#8E9089"};
+    auto &farbe = cfg.option<ConfigOptionStrings>("filament_colour", true)->values;
+    auto &mehr  = cfg.option<ConfigOptionStrings>("filament_multi_colour", true)->values;
+    auto &art   = cfg.option<ConfigOptionStrings>("filament_colour_type", true)->values;
+    for (size_t i = farbe.size(); i < n; ++i) farbe.push_back(farben[i % 8]);
+    farbe.resize(n);
+    for (size_t i = mehr.size(); i < n; ++i) mehr.push_back(farbe[i]);
+    mehr.resize(n);
+    art.resize(n, "1");
+
+    const auto  *nd     = cfg.option<ConfigOptionFloatsNullable>("nozzle_diameter");
+    const size_t duesen = nd && !nd->values.empty() ? nd->values.size() : 1;
+    cfg.option<ConfigOptionFloats>("flush_multiplier", true)->values.resize(duesen, 1.);
+    cfg.option<ConfigOptionFloats>("flush_multiplier_fast", true)->values.resize(duesen, 1.2);
+    auto &vektor = cfg.option<ConfigOptionFloats>("flush_volumes_vector", true)->values;
+    vektor.resize(2 * n, 140.);
+    auto &matrix = cfg.option<ConfigOptionFloats>("flush_volumes_matrix", true)->values;
+    if (matrix.size() != n * n * duesen) {
+        matrix.assign(n * n * duesen, 0.);
+        for (size_t d = 0; d < duesen; ++d)
+            for (size_t i = 0; i < n; ++i)
+                for (size_t j = 0; j < n; ++j)
+                    matrix[d * n * n + i * n + j] = i == j ? 0. : vektor[2 * i] + vektor[2 * j + 1];
+    }
+}
+
 } // namespace
 
 const char *modus_text(Modus m)
@@ -333,6 +367,7 @@ void pruefe_gegen_drucker(DuesenPlan &plan, const DynamicPrintConfig &cfg, size_
 void wende_duesenplan_an(const DuesenPlan &plan, DynamicPrintConfig &cfg, size_t filamente)
 {
     const bool mehr = plan.modus == Modus::Mehrdurchmesser;
+    ergaenze_projekt_je_filament(cfg, filamente);
     auto &nd = cfg.option<ConfigOptionFloatsNullable>("nozzle_diameter", true)->values;
     std::vector<Duese> duesen = plan.duesen;
     // Links ist immer ein Hotend eingebaut. Fehlt es im Plan, gilt der Profildurchmesser (Typ Standard), unbenutzt.
