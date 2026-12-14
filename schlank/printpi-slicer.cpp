@@ -8,6 +8,10 @@
 //
 // Version 1: Platte 1 bzw. alle Objekte, Modell mittig aufs Bett, slicen, G-Code bzw. .gcode.3mf schreiben.
 // Keine Vorschaubilder.
+// --duesen <plan.json> (T86, Versuch): Düsen am H2C (links + Lager rechts) je Platz belegen – gleiche Größe mit
+// eigener Düse je Filament oder automatisch (wenig Spülen), mehrere Größen über den Mehrdurchmesser-Modus.
+// Siehe duesen.hpp und docs/T86_MEHR_GROESSEN.md. Ohne --duesen verhält sich das Programm wie bisher.
+// --version zeigt die Merktexte der Fähigkeiten (z. B. printpi-duesen-gleich-v1).
 
 #include "libslic3r/libslic3r.h"
 #include "libslic3r/Config.hpp"
@@ -25,6 +29,8 @@
 #include "libslic3r/Log.hpp"
 
 #include "nlohmann/json.hpp"
+
+#include "duesen.hpp"
 
 #include <boost/filesystem.hpp>
 #include <boost/algorithm/string.hpp>
@@ -55,6 +61,22 @@ struct Fehler : std::runtime_error {
     Fehler(int c, const std::string &m) : std::runtime_error(m), code(c) {}
 };
 
+// Merktexte der Fähigkeiten, fest im Programm (printpi sucht sie im Programmtext oder in --version/--help).
+const char *const FAEHIGKEITEN[] = {"printpi-duesen-v1", printpi::MERKTEXT_DUESEN_GLEICH};
+
+std::string faehigkeiten_text()
+{
+    std::string t;
+    for (const char *f : FAEHIGKEITEN) t += (t.empty() ? "" : " ") + std::string(f);
+    return t;
+}
+
+void version()
+{
+    std::cout << "printpi-slicer (libslic3r aus Bambu Studio)\n"
+              << "Faehigkeiten: " << faehigkeiten_text() << "\n";
+}
+
 void hilfe()
 {
     std::cout <<
@@ -72,10 +94,16 @@ void hilfe()
         "  --process NAME      Prozessprofil\n"
         "  --filament NAME     Filamentprofil, mehrfach möglich (Filament 1, 2, ...)\n"
         "  --out DATEI         Ziel: .gcode oder .gcode.3mf\n"
+        "  --duesen DATEI      Düsenplan (JSON, T86-Versuch): Düsen je Platz mit Durchmesser/Typ, Filament -> Düse,\n"
+        "                      optional Teile aus eigenen Dateien (dann kein Modell nötig), Schichthöhe, Feinbereich.\n"
+        "                      \"modus\": je_filament (gleiche Größe, eigene Düse je Filament), auto_spuelen\n"
+        "                      (gleiche Größe, Bambu wählt mit wenig Spülen), mehrdurchmesser (mehrere Größen)\n"
         "  --log N             Protokollstufe 0..5 (Standard 1 = nur Fehler)\n"
+        "  --version           Version und Fähigkeiten (Merktexte)\n"
         "  --help              diese Hilfe\n"
         "\n"
-        "Exitcodes: 0 ok, 2 Parameter, 3 Profil, 4 Modell, 5 Bett/Platz, 6 Prüfung, 7 Slicen, 8 Export\n";
+        "Exitcodes: 0 ok, 2 Parameter, 3 Profil, 4 Modell, 5 Bett/Platz, 6 Prüfung, 7 Slicen, 8 Export\n"
+        "Fähigkeiten: " << faehigkeiten_text() << "\n";
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -429,7 +457,7 @@ void schreibe_3mf(const std::string &ziel, const std::string &gcode, Model &mode
 
 int lauf(int argc, char **argv)
 {
-    std::string              profil_dir, resources, maschine, prozess, ziel, eingabe;
+    std::string              profil_dir, resources, maschine, prozess, ziel, eingabe, duesen_datei;
     std::vector<std::string> filamente;
     int                      log_stufe = 1;
 
@@ -440,6 +468,7 @@ int lauf(int argc, char **argv)
             return argv[++i];
         };
         if (a == "--help" || a == "-h") { hilfe(); return OK; }
+        else if (a == "--version") { version(); return OK; }
         else if (a == "--profile-dir") profil_dir = wert("--profile-dir");
         else if (a == "--resources") resources = wert("--resources");
         else if (a == "--machine") maschine = wert("--machine");
@@ -447,16 +476,28 @@ int lauf(int argc, char **argv)
         else if (a == "--filament") filamente.push_back(wert("--filament"));
         else if (a == "--out") ziel = wert("--out");
         else if (a == "--log") log_stufe = std::stoi(wert("--log"));
+        else if (a == "--duesen") duesen_datei = wert("--duesen");
         else if (!a.empty() && a[0] == '-') throw Fehler(E_PARAM, "Unbekannte Option: " + a);
         else if (eingabe.empty()) eingabe = a;
         else throw Fehler(E_PARAM, "Version 1 nimmt nur eine Modelldatei: " + a);
     }
-    if (profil_dir.empty() || maschine.empty() || prozess.empty() || filamente.empty() || ziel.empty() || eingabe.empty()) {
+    std::optional<printpi::DuesenPlan> plan;
+    if (!duesen_datei.empty()) {
+        try {
+            plan = printpi::lese_duesenplan(duesen_datei);
+        } catch (const std::exception &e) {
+            throw Fehler(E_PARAM, e.what());
+        }
+    }
+    const bool teile_aus_plan = plan && !plan->teile.empty();
+    if (profil_dir.empty() || maschine.empty() || prozess.empty() || filamente.empty() || ziel.empty() ||
+        (eingabe.empty() && !teile_aus_plan)) {
         hilfe();
         throw Fehler(E_PARAM, "Pflichtangaben fehlen (--profile-dir, --machine, --process, --filament, --out, Modell)");
     }
+    if (teile_aus_plan && !eingabe.empty()) throw Fehler(E_PARAM, "Modell entweder als Datei oder als \"teile\" im Düsenplan, nicht beides");
     if (!fs::is_directory(profil_dir)) throw Fehler(E_PARAM, "Profilordner fehlt: " + profil_dir);
-    if (!fs::is_regular_file(eingabe)) throw Fehler(E_PARAM, "Modelldatei fehlt: " + eingabe);
+    if (!teile_aus_plan && !fs::is_regular_file(eingabe)) throw Fehler(E_PARAM, "Modelldatei fehlt: " + eingabe);
     std::string klein_ziel = boost::algorithm::to_lower_copy(ziel);
     bool        als_3mf    = boost::algorithm::ends_with(klein_ziel, ".3mf");
     if (!als_3mf && !boost::algorithm::ends_with(klein_ziel, ".gcode"))
@@ -491,21 +532,42 @@ int lauf(int argc, char **argv)
     try {
         cfg = PresetBundle::construct_full_config(drucker, prozess_p, bundle.project_config, filament_p, true, std::nullopt, std::nullopt);
         cfg.normalize_fdm();
-        ergaenze_extruder(cfg, filament_p.size());
+        if (!plan) ergaenze_extruder(cfg, filament_p.size());
     } catch (const std::exception &e) {
         throw Fehler(E_PROFIL, std::string("Einstellungen nicht kombinierbar: ") + e.what());
+    }
+    if (plan) {
+        // Nur Fehler aus dem Düsenplan (std::invalid_argument) sind Exit 6, alles andere bleibt Exit 3.
+        try {
+            printpi::pruefe_gegen_drucker(*plan, cfg, filament_p.size());
+            printpi::wende_duesenplan_an(*plan, cfg, filament_p.size());
+        } catch (const std::invalid_argument &e) {
+            throw Fehler(E_PRUEFUNG, e.what());
+        } catch (const std::exception &e) {
+            throw Fehler(E_PROFIL, std::string("Einstellungen nicht kombinierbar: ") + e.what());
+        }
     }
     boost::nowide::cerr << "Profile: " << drucker.name << " | " << prozess_p.name;
     for (auto &f : filament_p) boost::nowide::cerr << " | " << f.name;
     boost::nowide::cerr << std::endl;
 
+    if (plan) boost::nowide::cerr << printpi::plan_text(*plan, cfg);
+
     // Modell
     bool  hat_platten = false;
-    Model model       = lade_modell(eingabe, hat_platten);
+    Model model;
+    try {
+        model = teile_aus_plan ? printpi::lade_teile(*plan) : lade_modell(eingabe, hat_platten);
+        if (plan) printpi::ordne_teile_zu(*plan, model, filament_p.size());
+    } catch (const std::invalid_argument &e) {
+        throw Fehler(E_MODELL, e.what());
+    }
     if (hat_platten)
         nur_platte_1(model, cfg);
     else
         platziere(model, cfg);
+    if (plan)
+        for (const std::string &m : printpi::setze_feinbereich(*plan, model)) boost::nowide::cerr << m << std::endl;
 
     {
         Pointfs bett = cfg.option<ConfigOptionPoints>("printable_area")->values;
@@ -548,6 +610,13 @@ int lauf(int argc, char **argv)
     std::string          gcode_pfad = als_3mf ? (fs::temp_directory_path() / fs::unique_path("printpi-%%%%%%%%.gcode")).string() : ziel;
     try {
         print.process();
+        // auto_spuelen: Bambus Gruppierung hat die Zuordnung Filament -> Extruder/Düse erst beim Slicen bestimmt.
+        // In cfg übernehmen (wie das Original-CLI in die Platte), damit filament_maps in slice_info.config zu group_id passt.
+        if (plan && plan->modus == printpi::Modus::AutoSpuelen) {
+            cfg.option<ConfigOptionInts>("filament_map", true)->values        = print.get_filament_maps();
+            cfg.option<ConfigOptionInts>("filament_volume_map", true)->values = print.get_filament_volume_maps();
+            cfg.option<ConfigOptionInts>("filament_nozzle_map", true)->values = print.get_filament_nozzle_maps();
+        }
         gcode_pfad = print.export_gcode(gcode_pfad, &result, nullptr);
     } catch (const std::exception &e) {
         throw Fehler(E_SLICEN, std::string("Slicen fehlgeschlagen: ") + e.what());

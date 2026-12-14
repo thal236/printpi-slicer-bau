@@ -49,6 +49,17 @@ Herunterladen, nur als Ergebnis der Bau-Läufe unter *Actions* (90 Tage).
 Dieses Repo enthält nur Bau- und Messskripte. Bambu Studio ist eine Marke von Bambu Lab; dieses Projekt gehört nicht
 zu Bambu Lab.
 
+## T86 Düsen am H2C
+
+- **T86 mehr Düsengrößen am H2C** (Versuch, **nicht** im Release) (links + Lager rechts, z. B. 0,4 / 0,2 / 0,6 in einem Druck):
+  `printpi-slicer --duesen <plan.json>`, Patch-Satz `patches/t86-mehr/`, Workflow `t86-mehr.yml` (nur von Hand).
+  Befunde, Schnittstelle und Risiken: `docs/T86_MEHR_GROESSEN.md`. Kein Druck ohne Freigabe. Im Release (ohne
+  Patch 0001) endet `"modus": "mehrdurchmesser"` mit klarer Meldung (Exit 6).
+- **T86 gleiche Größe** (im Release; je Filament eine eigene Düse, mehrere gleich große Düsen am H2C): `--duesen` mit
+  `"modus": "je_filament"` oder `"auto_spuelen"` (auch `"auto"`), ohne Patch. `bau.yml` prüft das mit dem
+  Release-Paket (Fälle G4, G4X, G4A, NG1); passt `group_id` nicht zum Plan, gibt es kein Release. Merktext im Programm: `printpi-duesen-gleich-v1`
+  (`printpi-slicer --version`). Abschnitt „Gleiche Größe“ in `docs/T86_MEHR_GROESSEN.md`.
+
 ## Versionen und Aktualität
 
 - Version = `<Bambu-Studio-Tag>-pp<N>`, z. B. `v02.09.02.65-pp1`. Der Tag nennt das Original, `ppN` zählt unsere

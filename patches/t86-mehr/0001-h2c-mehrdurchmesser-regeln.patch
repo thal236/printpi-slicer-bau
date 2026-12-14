@@ -1,0 +1,90 @@
+printpi T86 (mehr Düsengrößen am H2C): Mehrdurchmesser-Regelsatz für den H2C
+
+Bambu Studio 02.09.02.65 schaltet den Mehrdurchmesser-Modus nur für Modelle frei, die in
+resources/info/multi_nozzle_rules.json stehen (H2D, H2D Pro, H3C, P3C). Ohne Eintrag ist
+supports_multi_nozzle_diameter_mode() für den H2C falsch, und find_multi_nozzle_diameter_rule()
+wirft bei Modus an "has no multi-diameter rule set".
+
+Werte: unverändert vom H2D übernommen (gleiche Werte wie die H2C-Profile 0.2/0.4/0.6/0.8,
+z. B. Rückzug 0,4/0,8/1,4/3,0 mm Direct Drive). Nicht von Bambu für den H2C freigegeben –
+nur für printpi-Versuche (T86), Probedruck nur nach Freigabe.
+
+Lizenz: AGPL-3.0 wie Bambu Studio.
+---
+diff --git a/resources/info/multi_nozzle_rules.json b/resources/info/multi_nozzle_rules.json
+index 5896892..68be174 100644
+--- a/resources/info/multi_nozzle_rules.json
++++ b/resources/info/multi_nozzle_rules.json
+@@ -133,6 +133,72 @@
+                 "prime_tower_feedrate_factor": 1
+             }
+         },
++        "Bambu Lab H2C": {
++            "0.2": {
++                "retraction_length": { "Direct Drive": 0.4 },
++                "ironing_inset": 0.11,
++                "wall_loops": 4,
++                "top_shell_layers": 7,
++                "top_shell_thickness": 0.8,
++                "bottom_shell_layers": 5,
++                "bottom_shell_thickness": 0,
++                "top_color_penetration_layers": 7,
++                "bottom_color_penetration_layers": 5,
++                "support_top_z_distance": 0.1,
++                "support_bottom_z_distance": 0.1,
++                "prime_tower_line_width": 0.4,
++                "prime_tower_ramming_line_width": 0,
++                "prime_tower_feedrate_factor": 1
++            },
++            "0.4": {
++                "retraction_length": { "Direct Drive": 0.8 },
++                "ironing_inset": 0.21,
++                "wall_loops": 2,
++                "top_shell_layers": 5,
++                "top_shell_thickness": 1.0,
++                "bottom_shell_layers": 3,
++                "bottom_shell_thickness": 0,
++                "top_color_penetration_layers": 5,
++                "bottom_color_penetration_layers": 3,
++                "support_top_z_distance": 0.2,
++                "support_bottom_z_distance": 0.2,
++                "prime_tower_line_width": 0.8,
++                "prime_tower_ramming_line_width": 0,
++                "prime_tower_feedrate_factor": 1
++            },
++            "0.6": {
++                "retraction_length": { "Direct Drive": 1.4 },
++                "ironing_inset": 0.31,
++                "wall_loops": 2,
++                "top_shell_layers": 3,
++                "top_shell_thickness": 0.8,
++                "bottom_shell_layers": 3,
++                "bottom_shell_thickness": 0,
++                "top_color_penetration_layers": 3,
++                "bottom_color_penetration_layers": 3,
++                "support_top_z_distance": 0.2,
++                "support_bottom_z_distance": 0.2,
++                "prime_tower_line_width": 0.8,
++                "prime_tower_ramming_line_width": 0,
++                "prime_tower_feedrate_factor": 1
++            },
++            "0.8": {
++                "retraction_length": { "Direct Drive": 3.0 },
++                "ironing_inset": 0.41,
++                "wall_loops": 2,
++                "top_shell_layers": 3,
++                "top_shell_thickness": 0.8,
++                "bottom_shell_layers": 3,
++                "bottom_shell_thickness": 0,
++                "top_color_penetration_layers": 3,
++                "bottom_color_penetration_layers": 3,
++                "support_top_z_distance": 0.2,
++                "support_bottom_z_distance": 0.2,
++                "prime_tower_line_width": 0.8,
++                "prime_tower_ramming_line_width": 0,
++                "prime_tower_feedrate_factor": 1
++            }
++        },
+         "Bambu Lab H2D": {
+             "0.2": {
+                 "retraction_length": { "Direct Drive": 0.4 },

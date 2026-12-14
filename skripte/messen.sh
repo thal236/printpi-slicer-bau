@@ -33,8 +33,10 @@ if [ "$V" = schlank ]; then
   mkdir -p /tmp/paket2/printpi-slicer/resources/profiles && cp /tmp/bs-strip /tmp/paket2/printpi-slicer/printpi-slicer
   cp -r bs/resources/profiles/BBL bs/resources/profiles/BBL.json /tmp/paket2/printpi-slicer/resources/profiles/
   [ -d bs/resources/flush ] && cp -r bs/resources/flush /tmp/paket2/printpi-slicer/resources/
+  # info/ (klein, ungepatcht): multi_nozzle_rules.json, nozzle_incompatibles.json – für --duesen (Düsenplan)
+  [ -d bs/resources/info ] && cp -r bs/resources/info /tmp/paket2/printpi-slicer/resources/
   tar -C /tmp/paket2 -cJf /tmp/paket2.tar.xz printpi-slicer
-  echo "| Paket (strip + profiles/BBL + flush, xz) | $(du -h /tmp/paket2.tar.xz | cut -f1) |"
+  echo "| Paket (strip + profiles/BBL + flush + info, xz) | $(du -h /tmp/paket2.tar.xz | cut -f1) |"
 fi
 echo
 echo "## Gebraucht zur Laufzeit (dynamische Bibliotheken)"
