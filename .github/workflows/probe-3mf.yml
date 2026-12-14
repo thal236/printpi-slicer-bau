@@ -1,0 +1,74 @@
+# Probe: fertige 3MF-Dateien (z. B. aus printpi T85 „Modell anpassen“) mit dem schlanken Slicer slicen
+# und auswerten (Exitcode, Objekte, Schichten, Stützen, Filament). Kein Neubau, nimmt programm-schlank eines Bau-Laufs.
+# Start: gh workflow run probe-3mf.yml -f lauf=<run-id> -f ordner=probe/t85
+name: probe-3mf
+
+on:
+  workflow_dispatch:
+    inputs:
+      lauf:
+        description: "Run-ID des Bau-Laufs mit dem Artefakt programm-schlank"
+        required: true
+      ordner:
+        description: "Ordner im Repo mit den .3mf/.stl-Dateien"
+        required: true
+        default: "probe/t85"
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  probe:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: programm-schlank
+          run-id: ${{ inputs.lauf }}
+          github-token: ${{ github.token }}
+          path: programm
+      - name: Auspacken und Profile flach
+        run: |
+          mkdir -p /tmp/p
+          tar -C /tmp/p -xJf "$(find programm -name paket2.tar.xz | head -1)"
+          P=/tmp/p/printpi-slicer/resources/profiles/BBL
+          python3 -I skripte/profil_flach.py "$P" machine "Bambu Lab X1 Carbon 0.4 nozzle.json" /tmp/m.json
+          python3 -I skripte/profil_flach.py "$P" process "0.20mm Standard @BBL X1C.json" /tmp/pr.json
+          python3 -I skripte/profil_flach.py "$P" filament "Bambu PLA Basic @BBL X1C.json" /tmp/f.json
+          ldd /tmp/p/printpi-slicer/printpi-slicer | grep 'not found' || echo "alle Bibliotheken gefunden"
+      - name: Slicen und auswerten
+        env:
+          ORDNER: ${{ inputs.ordner }}
+        run: |
+          mkdir -p ergebnis
+          BIN=/tmp/p/printpi-slicer/printpi-slicer; P=/tmp/p/printpi-slicer/resources/profiles/BBL
+          {
+          echo "| Datei | Exit | Objekte (EXCLUDE) | Schichten | Stützen-Zeilen | Filament mm | Log (Ende) |"
+          echo "|---|---|---|---|---|---|---|"
+          for f in "$ORDNER"/*.3mf "$ORDNER"/*.stl; do
+            [ -e "$f" ] || continue
+            n=$(basename "$f"); o="ergebnis/${n%.*}.gcode.3mf"
+            "$BIN" --profile-dir "$P" --machine /tmp/m.json --process /tmp/pr.json --filament /tmp/f.json \
+              --out "$o" "$f" > "ergebnis/${n%.*}.log" 2>&1; rc=$?
+            g=$(mktemp -d); unzip -q -o "$o" -d "$g" 2>/dev/null || true
+            gc=$(find "$g" -name '*.gcode' | head -1)
+            if [ -n "$gc" ]; then
+              obj=$(grep -c '^EXCLUDE_OBJECT_DEFINE\|^; start printing object' "$gc" || true)
+              sch=$(grep -c '^; CHANGE_LAYER' "$gc" || true)
+              stz=$(grep -c '^; FEATURE: Support' "$gc" || true)
+              fil=$(grep -m1 -o 'filament used \[mm\] = [0-9.]*' "$gc" | grep -o '[0-9.]*$' || true)
+              cp "$gc" "ergebnis/${n%.*}.gcode"
+            else obj=-; sch=-; stz=-; fil=-; fi
+            echo "| $n | $rc | $obj | $sch | $stz | $fil | $(tail -2 "ergebnis/${n%.*}.log" | tr '\n|' ' /' | cut -c1-120) |"
+          done
+          } | tee ergebnis/probe.md
+          cat ergebnis/probe.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: probe-ergebnis
+          path: ergebnis/
+          retention-days: 14
