@@ -28,8 +28,11 @@ Herunterladen, nur als Ergebnis der Bau-Läufe unter *Actions* (90 Tage).
   ```
 
   Profile werden wie in Bambu Studio aufgelöst (`inherits`, `include`), dann zu einer Gesamteinstellung
-  zusammengesetzt (`PresetBundle::construct_full_config`). Platte 1 bzw. alle Objekte, eine STL wird mittig aufs Bett
-  gestellt (mehrere Objekte: automatisch angeordnet). Ausgabe `.gcode` oder `.gcode.3mf`, noch ohne Vorschaubilder.
+  zusammengesetzt (`PresetBundle::construct_full_config`). Bambu-3MF mit Platten: Lage aus der Datei, nur Teile auf
+  Platte 1 (nach Lage, wie Bambu Studio; der 3MF-Leser füllt `objects_and_instances` nicht). Sonst (STL, 3MF ohne
+  Platte): ein Objekt mittig, mehrere automatisch angeordnet wie das Original-CLI (`get_instance_arrange_poly`,
+  `update_arrange_params`, `get_shrink_bedpts`, `arrange`; nicht `arrange_objects`, das jedes Teil als „passt nicht“
+  verwirft, weil `UNARRANGED` = `BIN_ID_UNFIT` = −1). Ausgabe `.gcode` oder `.gcode.3mf`, noch ohne Vorschaubilder.
   Exitcode ≠ 0 bei Fehler (2 Parameter, 3 Profil, 4 Modell, 5 Bett, 6 Prüfung, 7 Slicen, 8 Export).
 - Der Job `vergleich` vergleicht den G-Code des Probe-Slice von `pi` und `schlank` mit `voll`
   (`skripte/vergleich.py`, Ergebnis `vergleich.md` als Artefakt und in der Laufzusammenfassung).
@@ -38,6 +41,9 @@ Herunterladen, nur als Ergebnis der Bau-Läufe unter *Actions* (90 Tage).
   `-DOMC_ENABLE_SSE2` (Bibliothek OpenMeshCraft). Bambu Studio schaltet SSE2 dort selbst nur für Apple ab; der Filter
   ergibt dieselbe Einstellung.
 - Welche Version gebaut wurde (Tag und Commit), steht in jedem Lauf in `quelle.txt`.
+- `probe-3mf.yml` slict fertige Modelle eines Ordners mit dem `schlank`-Programm eines Bau-Laufs (`skripte/probe.py`:
+  Exitcode, Objekte und Lage, Schichten, Stützen, Filament; Läufe in `<ordner>/einstellungen.json`). Probefälle für
+  printpi T85 in `probe/t85/` (erzeugt mit `probe/t85/mach.py`).
 - `skripte/messen.sh` misst Programmgröße, Profilgröße und den Arbeitsspeicher bei einem Probe-Slice.
 
 Dieses Repo enthält nur Bau- und Messskripte. Bambu Studio ist eine Marke von Bambu Lab; dieses Projekt gehört nicht

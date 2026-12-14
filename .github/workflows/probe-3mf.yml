@@ -1,5 +1,6 @@
 # Probe: fertige 3MF-Dateien (z. B. aus printpi T85 „Modell anpassen“) mit dem schlanken Slicer slicen
-# und auswerten (Exitcode, Objekte, Schichten, Stützen, Filament). Kein Neubau, nimmt programm-schlank eines Bau-Laufs.
+# und auswerten (skripte/probe.py: Exitcode, Objekte und ihre Lage, Schichten, Stützen, Filament). Kein Neubau,
+# nimmt programm-schlank eines Bau-Laufs.
 # Start: gh workflow run probe-3mf.yml -f lauf=<run-id> -f ordner=probe/t85
 name: probe-3mf
 
@@ -43,29 +44,9 @@ jobs:
         env:
           ORDNER: ${{ inputs.ordner }}
         run: |
-          set +e   # jeden Fall slicen, auch wenn einer scheitert
-          mkdir -p ergebnis
-          BIN=/tmp/p/printpi-slicer/printpi-slicer; P=/tmp/p/printpi-slicer/resources/profiles/BBL
-          {
-          echo "| Datei | Exit | Objekte (EXCLUDE) | Schichten | Stützen-Zeilen | Filament mm | Log (Ende) |"
-          echo "|---|---|---|---|---|---|---|"
-          for f in "$ORDNER"/*.3mf "$ORDNER"/*.stl; do
-            [ -e "$f" ] || continue
-            n=$(basename "$f"); o="ergebnis/${n%.*}.gcode.3mf"
-            "$BIN" --profile-dir "$P" --machine /tmp/m.json --process /tmp/pr.json --filament /tmp/f.json \
-              --out "$o" "$f" > "ergebnis/${n%.*}.log" 2>&1; rc=$?
-            g=$(mktemp -d); unzip -q -o "$o" -d "$g" 2>/dev/null || true
-            gc=$(find "$g" -name '*.gcode' | head -1)
-            if [ -n "$gc" ]; then
-              obj=$(grep -c '^EXCLUDE_OBJECT_DEFINE\|^; start printing object' "$gc" || true)
-              sch=$(grep -c '^; CHANGE_LAYER' "$gc" || true)
-              stz=$(grep -c '^; FEATURE: Support' "$gc" || true)
-              fil=$(grep -m1 -o 'filament used \[mm\] = [0-9.]*' "$gc" | grep -o '[0-9.]*$' || true)
-              cp "$gc" "ergebnis/${n%.*}.gcode"
-            else obj=-; sch=-; stz=-; fil=-; fi
-            echo "| $n | $rc | $obj | $sch | $stz | $fil | $(tail -2 "ergebnis/${n%.*}.log" | tr '\n|' ' /' | cut -c1-120) |"
-          done
-          } | tee ergebnis/probe.md
+          # Läufe aus $ORDNER/einstellungen.json (Prozess-Abweichungen je Lauf), Lage-Soll aus erwartet.json
+          python3 -I skripte/probe.py /tmp/p/printpi-slicer/printpi-slicer /tmp/p/printpi-slicer/resources/profiles/BBL \
+            /tmp/m.json /tmp/pr.json /tmp/f.json "$ORDNER" ergebnis
           cat ergebnis/probe.md >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         if: always()
