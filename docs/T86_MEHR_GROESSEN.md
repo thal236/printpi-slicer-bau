@@ -91,7 +91,7 @@ Neues Feld `modus`. Fehlt es, gilt: alle Düsen gleich groß → `je_filament`, 
 | `modus` | Wann | Bambu-Einstellung | Patch 0001 nötig |
 |---|---|---|---|
 | `je_filament` | gleiche Größe, Filament → genau eine Düse | `filament_map_mode = Nozzle Manual`, `filament_nozzle_map` = Platz | nein |
-| `auto_spuelen` | gleiche Größe, Bambu verteilt mit wenig Spülen | `filament_map_mode = Auto For Flush` | nein |
+| `auto_spuelen` (oder `auto`) | gleiche Größe, Bambu verteilt mit wenig Spülen | `filament_map_mode = Auto For Flush` | nein |
 | `mehrdurchmesser` | verschiedene Größen | `Manual` + `multi_nozzle_diameter_mode = 1` (Teil 3) | ja (H2C) |
 
 Beispiel 1 – vier Farben, je Farbe eine eigene 0,4-Düse (links + Lager 1–3), Zuordnung der Reihe nach:
@@ -118,7 +118,8 @@ printpi-slicer --profile-dir …/BBL --machine "Bambu Lab H2C 0.4 nozzle" --proc
 Beispiel 2 – feste Zuordnung: `"filamente": [3, 1, 2, 0]` (Filament 1 auf Platz 3 usw.). Zwei Filamente auf
 demselben Platz sind erlaubt (Hinweis auf stderr: dort wird gespült).
 
-Beispiel 3 – automatisch: `{"modus": "auto_spuelen", "duesen": [...]}` ohne `filamente`.
+Beispiel 3 – automatisch: `{"modus": "auto_spuelen", "duesen": [...]}` ohne `filamente` (`"filamente": null` gilt
+wie weggelassen; `"modus": "auto"` wie `auto_spuelen`, so sendet es printpi). Die linke Düse muss im Plan stehen.
 
 Felder (zusätzlich zu Teil 3):
 
@@ -126,12 +127,16 @@ Felder (zusätzlich zu Teil 3):
 |---|---|---|---|
 | `modus` | optional (Standard bei gleicher Größe) | Pflicht | optional (Standard bei verschiedenen Größen) |
 | `duesen[]` | alle gleich groß, Größe = Druckerprofil (`printer_variant`) | wie `je_filament` | wie bisher |
-| `filamente[]` | optional: je `--filament` der Platz; **fehlt es: der Reihe nach je Filament eine eigene Düse** (sortiert: links 0, dann rechts 1, 2 …) | **nicht erlaubt** | Pflicht |
+| `filamente[]` | optional: je `--filament` der Platz; **fehlt es (oder `null`): der Reihe nach je Filament eine eigene Düse** (sortiert: links 0, dann rechts 1, 2 …) | **nicht erlaubt** (`null` geht) | Pflicht |
 | `teile[]`, `zuordnung[]`, `schichthoehe` | wie bisher | wie bisher | wie bisher |
 | `feinbereich` | nicht erlaubt | nicht erlaubt | wie bisher |
 
-Fehlt links im Plan, trägt printpi das Profil-Hotend (Profilgröße, Standard) als eingebaut ein: bei `je_filament`
-unbenutzt, bei `auto_spuelen` darf Bambu es nutzen.
+Fehlt links im Plan, trägt printpi bei `je_filament` das Profil-Hotend (Profilgröße, Standard) als eingebaut, aber
+unbenutzt ein. Bei `auto_spuelen` muss links im Plan stehen (Bambu darf dorthin verteilen).
+Ganze Zahlen (`platz`, `filament`, `objekt`, `teil`) werden vorab auf Typ und Bereich geprüft. Der Plan gilt nur für
+Drucker mit Düsenlager (`extruder_max_nozzle_count` > 1 auf einer Seite, H2C); beim H2D gibt es einen Fehler.
+Bei `auto_spuelen` übernimmt printpi Bambus Zuordnung nach dem Slicen (`filament_map`/`_volume_map`/`_nozzle_map`),
+damit `filament_maps` in `slice_info.config` zu `group_id` passt.
 
 Was ins Projekt bzw. 3MF geschrieben wird (`je_filament` / `auto_spuelen`):
 
@@ -157,7 +162,9 @@ Fehler (Exitcode 6, Text beginnt mit „Düsenplan:“):
 | `filamente` hat falsche Länge | „"filamente" hat 3 Einträge, es gibt aber 4 --filament“ |
 | Düsengröße ≠ Druckerprofil | „Düsen 0.6 mm, das Druckerprofil ist für 0.4 mm. Passendes Profil wählen …“ |
 | mehr als 6 Plätze rechts / Platz > 6 | „rechts sind höchstens 6 Düse(n) möglich“ / „rechts hat das Profil nur 6 Plätze“ |
-| verschiedene Größen mit `je_filament`/`auto_spuelen` | „Modus je_filament braucht Düsen gleicher Größe …“ (Exit 2) |
+| verschiedene Größen mit `je_filament`/`auto_spuelen` | „Modus je_filament geht nur mit Düsen gleicher Größe, der Plan hat 0.4, 0.6 mm. Für verschiedene Größen "modus": "mehrdurchmesser" senden …“ (Exit 2) |
+| `auto_spuelen` ohne linke Düse | „im Modus auto_spuelen die linke Düse … mit angeben …“ (Exit 2) |
+| Drucker ohne Düsenlager (H2D) | „Druckerprofil "…" hat kein Düsenlager …“ |
 | `filamente` bei `auto_spuelen` | „im Modus auto_spuelen kein "filamente" angeben …“ (Exit 2) |
 | `mehrdurchmesser` ohne Regelsatz | wie bisher, mit Hinweis auf `je_filament` |
 
@@ -326,7 +333,8 @@ Bewusst **nicht** gepatcht: die Engine selbst (Schichtraster, Zusammenfassen, Gr
 den Weg für „mehrere Durchmesser an einem Extruder“ schon vorgesehen (`ToolOrdering.cpp` 2573–2577: „An extruder
 with several nozzles contributes all of them, and the exact nozzle is picked by the nozzle-level manual grouping
 path“). Sperre 2 und 3 löst die CLI, indem sie die Daten vollständig liefert. `bauen.sh` wendet nur `patches/*.patch`
-an, der Unterordner bleibt bei `bau.yml`/Releases außen vor.
+an, der Unterordner bleibt bei `bau.yml`/Releases außen vor: im Release endet `mehrdurchmesser` am H2C mit klarer
+Meldung, gleiche Größe (`je_filament`/`auto_spuelen`) geht ohne Patch und ist im Release.
 
 ### `printpi-slicer --duesen <plan.json>` (Code `schlank/duesen.cpp`, Aufruf in `printpi-slicer.cpp`)
 

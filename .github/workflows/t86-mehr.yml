@@ -9,13 +9,17 @@
 #   G4   je_filament, links + Lager 1–3, Filament 1–4 der Reihe nach
 #   G4X  je_filament, Zuordnung umgekehrt [3, 2, 1, 0]
 #   G4R  je_filament, nur Lager 1–4
-#   G4A  auto_spuelen (Bambu "Auto For Flush")
+#   G4A  auto_spuelen (Bambu "Auto For Flush"), filament_maps muss zu group_id passen
+#   G3L  je_filament, Lücke im Lager (rechts Platz 1 und 3)
+#   G4T  je_filament, Düse geteilt [0, 1, 1, 2]
 #   NG1  5 Filamente auf 4 Düsen – Fehler erwartet
 #   NG2  0,6-Düsen mit 0,4-Profil – Fehler erwartet
 # Auswertung (skripte/t86_mehr_auswerten.py): T-/Düsenwechsel, angekündigte Durchmesser, Linienbreiten und
 # Schichthöhen je Werkzeug, Fehlermeldungen, slice_info.config. Bericht als Artefakt t86-mehr-bericht.
+# Bei ABWEICHUNG/UNERWARTET/kein G-Code endet der Lauf rot (Exit 1 der Auswertung).
+# G4, G4X, G4A und NG1 laufen zusätzlich in bau.yml (Variante schlank) gegen das Release-Paket ohne Patches.
 # Start nur von Hand (kostet Actions-Minuten, ubuntu-24.04-arm; mit Abhängigkeits-Cache ca. 1–2 h, ohne deutlich mehr):
-#   gh workflow run t86-mehr.yml --ref claude/t86-mehr-groessen -f tag=v02.09.02.65
+#   gh workflow run t86-mehr.yml --ref <zweig> -f tag=v02.09.02.65
 name: t86-mehr
 
 on:
@@ -83,7 +87,7 @@ jobs:
           "$BIN" --version
           grep -a -c 'printpi-duesen-gleich-v1' "$BIN"
 
-      - name: Slicen (Fälle M3, M3F, M2, N1, N2, G4, G4X, G4R, G4A, NG1, NG2)
+      - name: Slicen (Fälle M3, M3F, M2, N1, N2, G4, G4X, G4R, G4A, G3L, G4T, NG1, NG2)
         run: |
           set -uo pipefail
           BIN=$(find bs/build -maxdepth 4 -type f -perm -u+x -name 'printpi-slicer' | head -1)
@@ -93,7 +97,7 @@ jobs:
           # N1: Ressourcen ohne H2C-Regelsatz (Originaldatei aus dem Bambu-Commit)
           mkdir -p /tmp/res-ohne/info && cp -r bs/resources/. /tmp/res-ohne/
           git -C bs show HEAD:resources/info/multi_nozzle_rules.json > /tmp/res-ohne/info/multi_nozzle_rules.json
-          for f in M3 M3F M2 N1 N2 G4 G4X G4R G4A NG1 NG2; do
+          for f in M3 M3F M2 N1 N2 G4 G4X G4R G4A G3L G4T NG1 NG2; do
             mapfile -t FIL < "t86/$f/filamente.txt"
             ARGS=()
             for x in "${FIL[@]}"; do ARGS+=(--filament "$x"); done
@@ -113,8 +117,12 @@ jobs:
       - name: Auswerten
         if: always()
         run: |
+          # Exit 1 bei ABWEICHUNG/UNERWARTET/kein G-Code – Bericht trotzdem in die Zusammenfassung
+          set +e
           python3 -I skripte/t86_mehr_auswerten.py t86 t86/t86_mehr_bericht.md
+          RC=$?
           cat t86/t86_mehr_bericht.md >> "$GITHUB_STEP_SUMMARY"
+          exit $RC
 
       - name: Bericht hochladen
         if: always()
