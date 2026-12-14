@@ -1,0 +1,35 @@
+printpi T86 (mehr Düsengrößen am H2C): Durchmesser eines Filaments über filament_map
+
+nozzle_diameter_for_filament() nimmt ohne filament_diameter_map nozzle_diameter[Filament-Nummer - 1].
+nozzle_diameter hat aber einen Wert je Extruder. Bei Filament 3 auf Extruder 1 (H2C links) kam so der
+Durchmesser von "Extruder 3" (get_at fällt auf den letzten Wert zurück) – falsche Linienbreiten,
+Brücken und Schichtgrenzen. Mit dieser Änderung wird über filament_map auf den Extruder abgebildet.
+Mit gesetzter filament_diameter_map (Mehrdurchmesser-Modus, printpi-slicer --duesen) gilt weiter
+diese; die Änderung betrifft nur den Rückfall.
+
+Herkunft: Idee und Logik aus OrcaSlicer PR #14125 "H2D X2D Multi Nozzle Size Printing Support"
+(Autor LixNix, Squash-Commit 7d44b60ae4042b4de8c3844eb9dd2671c2d2d873, 08.10.2026), dort
+nozzle_diameter_for_filament(const PrintConfig&, int, bool) in PrintConfig.cpp. An die Bambu-Funktion
+angepasst. Lizenz AGPL-3.0 (OrcaSlicer, Bambu Studio und printpi).
+---
+diff --git a/src/libslic3r/PrintConfig.cpp b/src/libslic3r/PrintConfig.cpp
+index 07bca05..08a503c 100644
+--- a/src/libslic3r/PrintConfig.cpp
++++ b/src/libslic3r/PrintConfig.cpp
+@@ -632,8 +632,15 @@ float nozzle_diameter_for_filament(const ConfigBase &config, unsigned int filame
+         }
+     }
+ 
+-    const size_t nozzle_idx = (filament_id == 0) ? 0 : filament_id - 1;
++    size_t nozzle_idx = (filament_id == 0) ? 0 : filament_id - 1;
+     if (const auto *nozzles = config.option<ConfigOptionFloats>("nozzle_diameter")) {
++        // printpi T86, nach OrcaSlicer PR #14125 (LixNix, Commit 7d44b60a, AGPL-3.0): nozzle_diameter ist je
++        // Extruder, nicht je Filament. Bei mehreren Extrudern über filament_map (1-basiert) auf den Extruder
++        // des Filaments abbilden, sonst stimmt der Durchmesser nur, wenn Filament-Nummer = Extruder-Nummer.
++        if (filament_id != 0 && nozzles->values.size() > 1)
++            if (const auto *fmap = config.option<ConfigOptionInts>("filament_map"))
++                if (filament_id - 1 < fmap->values.size() && fmap->values[filament_id - 1] >= 1)
++                    nozzle_idx = size_t(fmap->values[filament_id - 1] - 1);
+         if (!nozzles->values.empty())
+             return float(nozzles->get_at(nozzle_idx));
+     }

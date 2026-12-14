@@ -7,6 +7,7 @@
 #   slic3r/Utils/Http.cpp, slic3r/Utils/BBLUtil.cpp, nanosvg-Implementierung; dazu curl und OpenSSL (MD5, AES).
 add_executable(printpi-slicer
     printpi-slicer.cpp
+    duesen.cpp
     nanosvg-impl.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../slic3r/Utils/Http.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../slic3r/Utils/BBLUtil.cpp

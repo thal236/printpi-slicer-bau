@@ -8,6 +8,8 @@
 //
 // Version 1: Platte 1 bzw. alle Objekte, Modell mittig aufs Bett, slicen, G-Code bzw. .gcode.3mf schreiben.
 // Keine Vorschaubilder.
+// --duesen <plan.json> (T86, Versuch): mehrere Düsengrößen am H2C (links + Lager rechts), siehe duesen.hpp und
+// docs/T86_MEHR_GROESSEN.md. Ohne --duesen verhält sich das Programm wie bisher.
 
 #include "libslic3r/libslic3r.h"
 #include "libslic3r/Config.hpp"
@@ -25,6 +27,8 @@
 #include "libslic3r/Log.hpp"
 
 #include "nlohmann/json.hpp"
+
+#include "duesen.hpp"
 
 #include <boost/filesystem.hpp>
 #include <boost/algorithm/string.hpp>
@@ -72,6 +76,8 @@ void hilfe()
         "  --process NAME      Prozessprofil\n"
         "  --filament NAME     Filamentprofil, mehrfach möglich (Filament 1, 2, ...)\n"
         "  --out DATEI         Ziel: .gcode oder .gcode.3mf\n"
+        "  --duesen DATEI      Düsenplan (JSON, T86-Versuch): Düsen je Platz mit Durchmesser/Typ, Filament -> Düse,\n"
+        "                      optional Teile aus eigenen Dateien (dann kein Modell nötig), Schichthöhe, Feinbereich\n"
         "  --log N             Protokollstufe 0..5 (Standard 1 = nur Fehler)\n"
         "  --help              diese Hilfe\n"
         "\n"
@@ -382,7 +388,7 @@ void schreibe_3mf(const std::string &ziel, const std::string &gcode, Model &mode
 
 int lauf(int argc, char **argv)
 {
-    std::string              profil_dir, resources, maschine, prozess, ziel, eingabe;
+    std::string              profil_dir, resources, maschine, prozess, ziel, eingabe, duesen_datei;
     std::vector<std::string> filamente;
     int                      log_stufe = 1;
 
@@ -400,16 +406,28 @@ int lauf(int argc, char **argv)
         else if (a == "--filament") filamente.push_back(wert("--filament"));
         else if (a == "--out") ziel = wert("--out");
         else if (a == "--log") log_stufe = std::stoi(wert("--log"));
+        else if (a == "--duesen") duesen_datei = wert("--duesen");
         else if (!a.empty() && a[0] == '-') throw Fehler(E_PARAM, "Unbekannte Option: " + a);
         else if (eingabe.empty()) eingabe = a;
         else throw Fehler(E_PARAM, "Version 1 nimmt nur eine Modelldatei: " + a);
     }
-    if (profil_dir.empty() || maschine.empty() || prozess.empty() || filamente.empty() || ziel.empty() || eingabe.empty()) {
+    std::optional<printpi::DuesenPlan> plan;
+    if (!duesen_datei.empty()) {
+        try {
+            plan = printpi::lese_duesenplan(duesen_datei);
+        } catch (const std::exception &e) {
+            throw Fehler(E_PARAM, e.what());
+        }
+    }
+    const bool teile_aus_plan = plan && !plan->teile.empty();
+    if (profil_dir.empty() || maschine.empty() || prozess.empty() || filamente.empty() || ziel.empty() ||
+        (eingabe.empty() && !teile_aus_plan)) {
         hilfe();
         throw Fehler(E_PARAM, "Pflichtangaben fehlen (--profile-dir, --machine, --process, --filament, --out, Modell)");
     }
+    if (teile_aus_plan && !eingabe.empty()) throw Fehler(E_PARAM, "Modell entweder als Datei oder als \"teile\" im Düsenplan, nicht beides");
     if (!fs::is_directory(profil_dir)) throw Fehler(E_PARAM, "Profilordner fehlt: " + profil_dir);
-    if (!fs::is_regular_file(eingabe)) throw Fehler(E_PARAM, "Modelldatei fehlt: " + eingabe);
+    if (!teile_aus_plan && !fs::is_regular_file(eingabe)) throw Fehler(E_PARAM, "Modelldatei fehlt: " + eingabe);
     std::string klein_ziel = boost::algorithm::to_lower_copy(ziel);
     bool        als_3mf    = boost::algorithm::ends_with(klein_ziel, ".3mf");
     if (!als_3mf && !boost::algorithm::ends_with(klein_ziel, ".gcode"))
@@ -444,7 +462,13 @@ int lauf(int argc, char **argv)
     try {
         cfg = PresetBundle::construct_full_config(drucker, prozess_p, bundle.project_config, filament_p, true, std::nullopt, std::nullopt);
         cfg.normalize_fdm();
-        ergaenze_extruder(cfg, filament_p.size());
+        if (plan) {
+            printpi::pruefe_gegen_drucker(*plan, cfg, filament_p.size());
+            printpi::wende_duesenplan_an(*plan, cfg, filament_p.size());
+        } else
+            ergaenze_extruder(cfg, filament_p.size());
+    } catch (const std::invalid_argument &e) {
+        throw Fehler(E_PRUEFUNG, e.what());
     } catch (const std::exception &e) {
         throw Fehler(E_PROFIL, std::string("Einstellungen nicht kombinierbar: ") + e.what());
     }
@@ -452,10 +476,20 @@ int lauf(int argc, char **argv)
     for (auto &f : filament_p) boost::nowide::cerr << " | " << f.name;
     boost::nowide::cerr << std::endl;
 
+    if (plan) boost::nowide::cerr << printpi::plan_text(*plan, cfg);
+
     // Modell
     bool  platzieren = true;
-    Model model      = lade_modell(eingabe, platzieren);
+    Model model;
+    try {
+        model = teile_aus_plan ? printpi::lade_teile(*plan) : lade_modell(eingabe, platzieren);
+        if (plan) printpi::ordne_teile_zu(*plan, model);
+    } catch (const std::invalid_argument &e) {
+        throw Fehler(E_MODELL, e.what());
+    }
     if (platzieren) platziere(model, cfg);
+    if (plan)
+        for (const std::string &m : printpi::setze_feinbereich(*plan, model)) boost::nowide::cerr << m << std::endl;
 
     {
         Pointfs bett = cfg.option<ConfigOptionPoints>("printable_area")->values;
