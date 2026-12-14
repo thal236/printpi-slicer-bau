@@ -169,3 +169,144 @@ ist nur am Drucker prüfbar.
 
 > Hinweis zum Issue bambulab/BambuStudio#8051: konnte in der Sitzung nicht gelesen werden (keine API-Freigabe). Die
 > Aussage „links ≠ rechts geht, eine weitere Lagergröße geht, eine zweite nicht“ passt zu Punkt 3.
+
+## Teil 3 – Patch-Satz und CLI
+
+### Patches (`patches/t86-mehr/`, nur im Workflow `t86-mehr.yml` angewandt)
+
+| Patch | Datei | Änderung | Herkunft |
+|---|---|---|---|
+| `0001-h2c-mehrdurchmesser-regeln.patch` | `resources/info/multi_nozzle_rules.json` | Eintrag „Bambu Lab H2C“ = Werte des H2D (0,2/0,4/0,6/0,8: Rückzug 0,4/0,8/1,4/3,0, Wände, Deckschichten, Turm-Linienbreite …). Schaltet Sperre 1 frei. | eigene Änderung |
+| `0002-durchmesser-ueber-filament-map.patch` | `src/libslic3r/PrintConfig.cpp` `nozzle_diameter_for_filament` | Rückfall ohne `filament_diameter_map`: Durchmesser über `filament_map` (Extruder des Filaments) statt Filament-Nummer | OrcaSlicer PR #14125 (LixNix, `7d44b60a`), AGPL-3.0, Herkunft im Patch-Kopf |
+
+Bewusst **nicht** gepatcht: die Engine selbst (Schichtraster, Zusammenfassen, Gruppierung, G-Code, 3MF). Bambu hat
+den Weg für „mehrere Durchmesser an einem Extruder“ schon vorgesehen (`ToolOrdering.cpp` 2573–2577: „An extruder
+with several nozzles contributes all of them, and the exact nozzle is picked by the nozzle-level manual grouping
+path“). Sperre 2 und 3 löst die CLI, indem sie die Daten vollständig liefert. `bauen.sh` wendet nur `patches/*.patch`
+an, der Unterordner bleibt bei `bau.yml`/Releases außen vor.
+
+### `printpi-slicer --duesen <plan.json>` (Code `schlank/duesen.cpp`, Aufruf in `printpi-slicer.cpp`)
+
+Ohne `--duesen` ändert sich nichts. Mit `--duesen`:
+
+```json
+{
+  "duesen": [
+    {"seite": "links",  "platz": 0, "durchmesser": 0.4, "typ": "Standard"},
+    {"seite": "rechts", "platz": 1, "durchmesser": 0.2, "typ": "Standard"},
+    {"seite": "rechts", "platz": 2, "durchmesser": 0.6, "typ": "High Flow"}
+  ],
+  "filamente": [0, 1, 2],
+  "teile": [
+    {"datei": "sockel.stl",  "filament": 1},
+    {"datei": "wuerfel.stl", "filament": 3},
+    {"datei": "schrift.stl", "filament": 2}
+  ],
+  "teile_einzeln": false,
+  "zuordnung": [{"objekt": 1, "teil": 2, "filament": 3}],
+  "schichthoehe": 0.20,
+  "feinbereich": 0.08
+}
+```
+
+| Feld | Bedeutung |
+|---|---|
+| `duesen[]` | eingebaute Düsen. `seite` links/rechts (oder 1/2). `platz` = physischer Platz in Bambus Liste: links 0, rechts 1–6 (fehlt er: links 0, rechts der nächste freie). `durchmesser` 0.2/0.4/0.6/0.8. `typ` Standard, High Flow, TPU High Flow, TPU285, E3D High Flow. Fehlt links, wird das Profil-Hotend (z. B. 0,4 Standard) als vorhanden, aber unbenutzt eingetragen. |
+| `filamente[]` | je `--filament` (gleiche Reihenfolge) der **Platz** der Düse, die es druckt. Mehrere Filamente dürfen sich eine Düse teilen. |
+| `teile[]` | optional: Modell aus mehreren Dateien, je Teil ein Filament. Ohne `teile_einzeln` wird daraus **ein** Objekt aus Teilen (Lage zueinander wie in den Dateien, z. B. Schrift auf dem Würfel); mit `teile_einzeln: true` einzelne Objekte. Dann keine Modelldatei auf der Kommandozeile. Pfade relativ zur Plan-Datei. |
+| `zuordnung[]` | optional, für ein geladenes Modell (z. B. 3MF mit Teilen): Objekt/Teil (1-basiert) → Filament. |
+| `schichthoehe` | optional, überschreibt `layer_height` des Prozesses (Bezugshöhe für die 0,4-Bezugsdüse). |
+| `feinbereich` | optional: diese Schichthöhe nur im Z-Bereich der Teile, die die **feinste** Düse druckt (Höhenbereich im Modell, `layer_config_ranges`). |
+
+Was die CLI daraus macht (alles Bambu-Schlüssel, keine neuen):
+
+- `extruder_nozzle_count` = Düsen je Seite, `extruder_nozzle_volume_type`, `extruder_nozzle_diameter`,
+  `extruder_nozzle_slot` je Platz (flach, links zuerst) → Durchmesser je Platz „maßgeblich“; `extruder_nozzle_stats`
+  passend.
+- `nozzle_diameter[e]` = kleinste Düse der Seite, `nozzle_volume_type[e]` = Typ der Seite (gemischt → Hybrid).
+- `multi_nozzle_diameter_mode = 1`, `filament_map_mode = Manual`, je Filament `filament_map` (Seite),
+  `filament_volume_map` (Typ), `filament_diameter_map` (Durchmesser), `filament_nozzle_map` (Platz, nur Auskunft:
+  bei „Manual“ wählt Bambus Gruppierung auf der Seite eine Düse mit passendem Durchmesser und Typ – bei zwei gleichen
+  Düsen also evtl. die andere).
+- Teile: `extruder` je Volumen. Prüfungen mit klaren Fehlern (Exit 2 Plan, 6 Drucker): Plätze je Seite gegen
+  `extruder_max_nozzle_count`, Anzahl `filamente` = Anzahl `--filament`, Regelsatz vorhanden (sonst Hinweis auf
+  Patch 0001).
+- Auf stderr ein Plan mit **erwarteten** Schichthöhen je Düse (Raster = Prozesshöhe / (Bezugsdüse/0,2), Band je
+  Düse im Fenster 0,2–0,7 × d). Die echten Werte zeigt erst der G-Code.
+
+**Schichthöhe:** Mit dem Modus gilt ein gemeinsames Raster an der feinsten möglichen Düse (0,2): Prozess 0,20 mm →
+Raster 0,10 mm. Die 0,2-Düse druckt 0,10, die 0,4-Düse 2 × 0,10 = 0,20, die 0,6-Düse 3 × 0,10 = 0,30 mm in einem Zug.
+Das ist besser als eine gemeinsame Höhe für alle (die grobe Düse muss nicht in Feinschichten drucken). Der
+`feinbereich` legt zusätzlich nur im Z-Bereich des Feinteils eine eigene Höhe fest; außerhalb bleibt die
+Prozesshöhe. Bambu verlangt mit Reinigungsturm, dass solche Höhen ganzzahlige Vielfache des Rasters sind
+(`Print.cpp` ~1607–1625), sonst Fehler bei der Prüfung.
+
+**Wechsel-G-Code und Spülen:** unverändert aus dem H2C-Profil (`… template change_filament_gcode.json`), das schon je
+Düse arbeitet (`H[next_hotend]`, `nozzle_diameter_at_nozzle_id[next_nozzle_id]`, 0,2-Sonderfall beim Spülen).
+Spülmengen aus Bambus Tabellen je Extruder/Typ; Turm je Düse (`set_per_nozzle_tower_params`).
+
+**3MF:** `slice_info.config` bekommt je benutzter Düse `<nozzle id extruder_id nozzle_diameter volume_type/>`, je
+Filament `group_id`/`nozzle_diameter`/`volume_type`, `multi_nozzle_diameter_mode=1` und `filament_maps`. Damit kennt der
+Drucker die Zuordnung – sofern die Firmware diese Felder für den H2C liest (offen, s. Risiken).
+
+### Lokal geprüft (Sitzung 14.12.2026)
+
+- Beide Patches lassen sich auf `v02.09.02.65` anwenden (`patch -p1 --dry-run`, `git apply --check`); JSON gültig,
+  H2C-Eintrag = H2D-Eintrag.
+- `schlank/duesen.cpp`, `schlank/printpi-slicer.cpp` und das gepatchte `PrintConfig.cpp` kompilieren
+  (`g++ -std=c++17 -fsyntax-only` gegen die Bambu-Header, System-Boost 1.83/OCCT). **Nicht gelinkt, nicht gelaufen** –
+  libslic3r mit allen Abhängigkeiten zu bauen dauert Stunden; das macht der Workflow.
+- `t86_mehr_vorbereiten.py` erzeugt Modelle/Pläne; `t86_mehr_auswerten.py` mit künstlichem G-Code geprüft
+  (Wechsel, H-Werte, M620.10, Breiten, Schichten, `slice_info.config`, erwartete Fehler).
+- `actionlint` und `yamllint` für `t86-mehr.yml` ohne Befund.
+
+## Teil 4 – Workflow `t86-mehr.yml`
+
+Nur `workflow_dispatch`, **nicht gestartet**. Baut `schlank` mit Patches (Abhängigkeits-Cache wie `bau.yml`), dann:
+
+| Fall | Einstellung | Erwartung |
+|---|---|---|
+| M3 | links 0,4 (Sockel), Lager Platz 1 = 0,2 (Schrift), Platz 2 = 0,6 (Würfel), Prozess 0,20 | Exit 0; drei Werkzeuge; M620.10 kündigt 0,2/0,4/0,6 an; Linien ≈ 0,21 / 0,42 / 0,63; Schichten 0,1 / 0,2 / 0,3 |
+| M3F | wie M3, Prozess 0,28, Feinbereich 0,07 im Schrift-Bereich | Schrift-Schichten 0,07; sonst Raster 0,14 |
+| M2 | links 0,4 (Sockel + Schrift), Lager 0,6 (Würfel) | Gegenprobe zwei Größen |
+| N1 | wie M3 ohne Patch 0001 (`--resources` mit Originaldatei) | Exit 6 „keinen Mehrdurchmesser-Regelsatz“ |
+| N2 | 7 Düsen rechts | Exit 6 „höchstens 6 Düse(n)“ |
+
+Bericht: Artefakt `t86-mehr-bericht` (`t86_mehr_bericht.md`, Protokolle, `.gcode.3mf`) und Laufzusammenfassung.
+Start: `gh workflow run t86-mehr.yml --ref claude/t86-mehr-groessen -f tag=v02.09.02.65`.
+
+## Teil 5 – Offene Risiken
+
+1. **Firmware nimmt die Datei evtl. nicht an.** Bambu hat den Modus für den H2C nicht freigegeben. Ob die
+   H2C-Firmware `multi_nozzle_diameter_mode=1`, mehrere `<nozzle>` mit verschiedenen Durchmessern an Extruder 2 und
+   `nozzle_diameters` (ein Wert je Extruder, bei zwei Größen im Lager nur der letzte) akzeptiert, ob sie die Düsen im
+   Lager gegen die Datei prüft („Düse passt nicht“) oder abbricht, steht nicht im Quellcode (Firmware geschlossen).
+2. **Platznummern.** `platz` folgt Bambus flacher Liste (links 0, rechts 1–6) und landet als `H…` im G-Code. Ob das
+   die physische Nummerierung des Vortek-Lagers ist, zeigt erst ein Abgleich mit dem gemeldeten Druckerzustand
+   (Sync in Studio / MQTT `extruder`-Infos) – vorher nicht drucken.
+3. **Regelwerte vom H2D.** Rückzug, Wände, Turm-Linienbreite je Durchmesser sind vom H2D übernommen (decken sich mit
+   den H2C-Profilwerten), aber für den H2C mit Lager nicht von Bambu abgestimmt.
+4. **Kalibrierung je Düse.** Fluss und Druckausgleich (K) sind je Filament + Durchmesser + Typ gespeichert. Jede
+   Lagerdüse braucht eigene Werte; Mehrdurchmesser-Kalibrierung nur, wenn der Drucker
+   `SupportMultiDiameterCalibration` meldet (`CalibUtils.cpp` 2043). Sonst je Durchmesser einzeln kalibrieren.
+5. **Pressure Advance je Düse.** Der Slicer schreibt K je Filament; ob die Firmware beim Düsenwechsel im Lager den
+   K-Wert der neuen Düse lädt, ist offen.
+6. **Volumenstrom 0,2.** PLA @ 0,2: 2 mm³/s – Schrift und Spülen sehr langsam; je Schicht mit Schrift ein
+   Düsenwechsel (Aufheizen/Abkühlen im Lager, `hotend_cooling_rate_on_rack`) → deutlich längere Druckzeit.
+7. **Zusammengefasste Schichten** (0,6 druckt 3 Raster-Schichten in einem Zug) sind beim H2D erprobt, beim H2C nicht.
+8. **Variabler Feinbereich** und Reinigungsturm: nur ganzzahlige Vielfache des Rasters; sonst Prüf-Fehler.
+9. **Bambu-Updates:** Bambu kann den H2C jederzeit selbst freischalten oder die Struktur ändern. `neue-version.yml`
+   sollte prüfen, ob `multi_nozzle_rules.json` den H2C enthält (dann entfällt Patch 0001) und ob die Patches noch
+   passen.
+
+## Nur der Probedruck klärt (nach Freigabe des Nutzers, H2C)
+
+- Startet der H2C die Datei, wechselt er zu Platz 1/2 (`H1`, `H2`) und sind das die erwarteten Lagerplätze?
+- Prüft er die Durchmesser der Lagerdüsen gegen die Datei (Meldung, Abbruch)?
+- Spülen/Abstreifen beim Wechsel 0,2 ↔ 0,6, Luftdruck-/Verstopfungserkennung mit 0,2.
+- Druckbild: 0,2-Schrift auf 0,6-Körper, zusammengefasste 0,30-mm-Schichten, Haftung zwischen den Teilen.
+- Druckzeit und Turmmenge gegen die Schätzung.
+- Übernimmt er Kalibrierwerte (K, Fluss) je Lagerdüse?
+
+Reihenfolge: zuerst M2 (zwei Größen, links ≠ rechts – der von Bambu teilweise unterstützte Fall), dann M3. Jeder Druck
+nur nach Freigabe.
