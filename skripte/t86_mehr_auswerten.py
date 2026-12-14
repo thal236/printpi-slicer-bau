@@ -6,6 +6,9 @@ Aufruf: t86_mehr_auswerten.py <fall-ordner> <bericht.md>
 Erwartet je Fall <ordner>/<fall>/ mit plan.json, exitcode.txt, slice.log und ggf. aus.gcode.3mf.
 Wertet aus: Exitcode, Fehler/Warnungen, Werkzeug- und Düsenwechsel (T…/H…, M620 … H…), angekündigte
 Durchmesser (M620.10 … H…), Linienbreiten und Schichthöhen je Werkzeug, Kopf in slice_info.config.
+Gleiche Größe (Plan mit "modus"): group_id je Filament gegen den Plan, filament_maps (Extruder je Filament)
+gegen group_id (Platz 0 = links = 1, Lager = rechts = 2).
+Exit 1, wenn ein Fall ABWEICHUNG, UNERWARTET oder keinen G-Code hat (bau.yml sperrt dann das Release).
 Nur Text auswerten, nichts ausführen (Eingaben sind nicht vertrauenswürdig).
 """
 import json
@@ -16,7 +19,7 @@ import zipfile
 from collections import Counter, defaultdict
 
 ordner, bericht = sys.argv[1], sys.argv[2]
-ERWARTET_FEHLER = {'N1': 'Mehrdurchmesser-Regelsatz', 'N2': 'höchstens', 'NG1': 'zu viele Filamente',
+ERWARTET_FEHLER = {'N1': 'Mehrdurchmesser-Regelsatz', 'N2': 'Plätze', 'NG1': 'zu viele Filamente',
                    'NG2': 'Druckerprofil ist für'}
 
 
@@ -103,6 +106,7 @@ def kurz(counter, n=6):
 zeilen = ['# T86 mehr Größen – Slice-Bericht', '',
           'Nur Slicen, kein Druck. Erwartungen und Hintergrund: `docs/T86_MEHR_GROESSEN.md`.', '']
 urteil = []
+schlecht = []  # Fälle mit ABWEICHUNG/UNERWARTET/kein G-Code -> Exit 1
 for fall in sorted(d for d in os.listdir(ordner) if os.path.isdir(os.path.join(ordner, d))):
     p = os.path.join(ordner, fall)
     if not os.path.isfile(os.path.join(p, 'plan.json')):
@@ -127,9 +131,12 @@ for fall in sorted(d for d in os.listdir(ordner) if os.path.isdir(os.path.join(o
     if fall in ERWARTET_FEHLER:
         ok = code not in ('0', '?') and ERWARTET_FEHLER[fall] in log
         urteil.append(f'{fall}: ' + ('Fehler wie erwartet' if ok else 'UNERWARTET'))
+        if not ok:
+            schlecht.append(fall)
         continue
     if not gcode:
-        urteil.append(f'{fall}: kein G-Code')
+        urteil.append(f'{fall}: kein G-Code (Exit {code})')
+        schlecht.append(fall)
         zeilen += ['Kein G-Code.', '']
         continue
     t_folge, h_folge, m620_h, ankuendigung, breiten, schichten = auswerten(gcode)
@@ -157,14 +164,26 @@ for fall in sorted(d for d in os.listdir(ordner) if os.path.isdir(os.path.join(o
             gruppen[int(mi.group(1))] = mg.group(1)
     if 'modus' in plan:
         ist = [gruppen.get(i + 1, '?') for i in range(len(erwartet or gruppen))]
+        # filament_maps (Extruder je Filament, 1 = links, 2 = rechts) muss zu group_id passen
+        fmaps = (werte.get('filament_maps') or '').split()
+        maps_ok = len(fmaps) >= len(ist) and bool(ist)
+        for i, g in enumerate(ist):
+            seiten = {1 if x.strip() == '0' else 2 for x in g.split(',') if x.strip().isdigit()}
+            if len(seiten) != 1 or i >= len(fmaps) or fmaps[i] != str(seiten.pop()):
+                maps_ok = False
+        maps_text = f'filament_maps {fmaps} ' + ('passt' if maps_ok else 'ABWEICHUNG')
         if erwartet is not None:
             ok = ist == [str(x) for x in erwartet]
             urteil.append(f'{fall}: Exit {code}, group_id je Filament {ist}, Plan {erwartet} -> '
-                          + ('passt' if ok else 'ABWEICHUNG') + f', {wechsel} Wechsel')
+                          + ('passt' if ok else 'ABWEICHUNG') + f', {maps_text}, {wechsel} Wechsel')
         else:
+            ok = bool(ist) and '?' not in ist
             eigene = len(set(ist)) == len(ist)
             urteil.append(f'{fall}: Exit {code}, Bambu wählte group_id {ist} ('
-                          + ('je Filament eigene Düse' if eigene else 'Düsen geteilt') + f'), {wechsel} Wechsel')
+                          + ('je Filament eigene Düse' if eigene else 'Düsen geteilt') + ')'
+                          + ('' if ok else ' UNERWARTET') + f', {maps_text}, {wechsel} Wechsel')
+        if not ok or not maps_ok or code != '0':
+            schlecht.append(fall)
         continue
     # Kurzurteil: alle Größen benutzt und angekündigt?
     benutzt = {platz_d.get(filamente[w]) for w in breiten if w < len(filamente)}
@@ -177,3 +196,6 @@ zeilen[4:4] = ['## Kurzurteil', ''] + [f'- {u}' for u in urteil] + ['']
 with open(bericht, 'w', encoding='utf-8') as h:
     h.write('\n'.join(zeilen) + '\n')
 print('\n'.join(urteil))
+if schlecht:
+    print('NICHT IN ORDNUNG:', ', '.join(schlecht))
+    sys.exit(1)

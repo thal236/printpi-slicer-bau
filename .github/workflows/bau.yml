@@ -97,6 +97,38 @@ jobs:
           bash skripte/messen.sh "${{ matrix.variante }}" "${{ steps.v.outputs.tag }}"
           cat ergebnis/messung.md >> "$GITHUB_STEP_SUMMARY" || true
 
+      # T86 gleiche Größe (--duesen) mit dem Release-Programm: Paket wie im Release (paket2), Bambu ungepatcht.
+      # G4 (je Filament eigene Düse), G4X (umgekehrt), G4A (auto, filament_maps), NG1 (Fehlerfall).
+      # group_id je Filament muss zum Plan passen; sonst Exit 1 -> Job rot -> kein Release.
+      - name: T86 gleiche Größe prüfen (Release-Paket)
+        if: matrix.variante == 'schlank'
+        run: |
+          set -euo pipefail
+          rm -rf /tmp/t86paket && mkdir -p /tmp/t86paket && tar -C /tmp/t86paket -xJf /tmp/paket2.tar.xz
+          BIN=/tmp/t86paket/printpi-slicer/printpi-slicer
+          P=/tmp/t86paket/printpi-slicer/resources/profiles/BBL
+          "$BIN" --version
+          "$BIN" --version | grep -q 'printpi-duesen-gleich-v1'
+          F=ergebnis/t86
+          python3 -I skripte/t86_mehr_vorbereiten.py "$F" G4 G4X G4A NG1
+          for f in G4 G4X G4A NG1; do
+            mapfile -t FIL < "$F/$f/filamente.txt"
+            ARGS=()
+            for x in "${FIL[@]}"; do ARGS+=(--filament "$x"); done
+            set +e
+            timeout 900 "$BIN" --profile-dir "$P" --machine "Bambu Lab H2C 0.4 nozzle" --process "0.20mm Standard @BBL H2C" \
+              "${ARGS[@]}" --duesen "$F/$f/plan.json" --out "$F/$f/aus.gcode.3mf" > "$F/$f/slice.log" 2>&1
+            echo $? > "$F/$f/exitcode.txt"
+            set -e
+            echo "== Fall $f: Exit $(cat "$F/$f/exitcode.txt")"
+            grep -E "FEHLER|Warnung|Düsenplan|Platz|Filament|Fertig" "$F/$f/slice.log" | head -20 || true
+          done
+          set +e
+          python3 -I skripte/t86_mehr_auswerten.py "$F" "$F/bericht.md"
+          RC=$?
+          cat "$F/bericht.md" >> "$GITHUB_STEP_SUMMARY"
+          exit $RC
+
       - name: Ergebnis hochladen
         if: always()
         uses: actions/upload-artifact@v4
