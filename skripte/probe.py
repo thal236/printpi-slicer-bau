@@ -18,7 +18,7 @@ import tempfile
 import zipfile
 from pathlib import Path
 
-ZAHL = r"(-?\d+(?:\.\d+)?)"
+ZAHL = r"(-?(?:\d+(?:\.\d*)?|\.\d+))"            # Bambu schreibt E.05124 (ohne 0)
 
 
 def auswerten(gcode: Path) -> dict:
