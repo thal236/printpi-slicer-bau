@@ -16,7 +16,8 @@ import zipfile
 from collections import Counter, defaultdict
 
 ordner, bericht = sys.argv[1], sys.argv[2]
-ERWARTET_FEHLER = {'N1': 'Mehrdurchmesser-Regelsatz', 'N2': 'höchstens'}
+ERWARTET_FEHLER = {'N1': 'Mehrdurchmesser-Regelsatz', 'N2': 'höchstens', 'NG1': 'zu viele Filamente',
+                   'NG2': 'Druckerprofil ist für'}
 
 
 def lies(p, n=None):
@@ -111,11 +112,12 @@ for fall in sorted(d for d in os.listdir(ordner) if os.path.isdir(os.path.join(o
     log = lies(os.path.join(p, 'slice.log'))
     gcode, info = gcode_und_info(os.path.join(p, 'aus.gcode.3mf'))
     platz_d = {d['platz']: d['durchmesser'] for d in plan.get('duesen', [])}
-    zeilen += [f'## Fall {fall}', '',
+    erwartet = json.loads(lies(os.path.join(p, 'erwartet.json')) or '{}').get('filament_platz')
+    zeilen += [f'## Fall {fall}', '', f"Modus: {plan.get('modus', 'ohne Angabe')}",
                'Düsen: ' + ', '.join(f"Platz {d['platz']} {d['seite']} {d['durchmesser']} {d.get('typ', 'Standard')}"
                                      for d in plan.get('duesen', [])),
                'Filament → Platz: ' + ', '.join(f'F{i + 1}→{pl} ({platz_d.get(pl, "?")} mm)'
-                                                for i, pl in enumerate(plan.get('filamente', []))),
+                                                for i, pl in enumerate(plan.get('filamente') or erwartet or [])),
                f"Schichthöhe: {plan.get('schichthoehe', 'Profil')}, Feinbereich: {plan.get('feinbereich', 'aus')}",
                '', f'**Exitcode: {code}**', '']
     meldungen = [z for z in log.splitlines()
@@ -138,7 +140,7 @@ for fall in sorted(d for d in os.listdir(ordner) if os.path.isdir(os.path.join(o
                f'- angekündigte Durchmesser M620.10 H…: {kurz(ankuendigung)}', '',
                '| Werkzeug (Filament) | Düse laut Plan | Linienbreiten (Anzahl Züge) | Schichthöhen (Anzahl Züge) |',
                '|---|---|---|---|']
-    filamente = plan.get('filamente', [])
+    filamente = plan.get('filamente') or erwartet or []
     for w in sorted(set(breiten) | set(schichten)):
         d = platz_d.get(filamente[w], '?') if w < len(filamente) else '?'
         zeilen.append(f'| T{w} (F{w + 1}) | {d} mm | {kurz(breiten[w])} | {kurz(schichten[w])} |')
@@ -147,6 +149,23 @@ for fall in sorted(d for d in os.listdir(ordner) if os.path.isdir(os.path.join(o
     zeilen += [f'- `<nozzle {d.strip()}/>`' for d in duesen]
     zeilen += [f'- `<filament {f.strip()[:160]}/>`' for f in fil]
     zeilen.append('')
+    # Gleich-Größe-Fälle: Filament -> Düse (group_id) aus slice_info.config gegen den Plan
+    gruppen = {}
+    for f in fil:
+        mi, mg = re.search(r'\bid="(\d+)"', f), re.search(r'group_id="([^"]*)"', f)
+        if mi and mg:
+            gruppen[int(mi.group(1))] = mg.group(1)
+    if 'modus' in plan:
+        ist = [gruppen.get(i + 1, '?') for i in range(len(erwartet or gruppen))]
+        if erwartet is not None:
+            ok = ist == [str(x) for x in erwartet]
+            urteil.append(f'{fall}: Exit {code}, group_id je Filament {ist}, Plan {erwartet} -> '
+                          + ('passt' if ok else 'ABWEICHUNG') + f', {wechsel} Wechsel')
+        else:
+            eigene = len(set(ist)) == len(ist)
+            urteil.append(f'{fall}: Exit {code}, Bambu wählte group_id {ist} ('
+                          + ('je Filament eigene Düse' if eigene else 'Düsen geteilt') + f'), {wechsel} Wechsel')
+        continue
     # Kurzurteil: alle Größen benutzt und angekündigt?
     benutzt = {platz_d.get(filamente[w]) for w in breiten if w < len(filamente)}
     angekuendigt = {float(k) for k in ankuendigung}

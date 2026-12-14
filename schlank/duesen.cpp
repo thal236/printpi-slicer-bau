@@ -1,7 +1,12 @@
-// printpi-slicer – Düsenplan (T86): mehrere Düsengrößen am H2C (links + Lager rechts) in einem Druck.
-// Lizenz: AGPL-3.0 (wie Bambu Studio). Schnittstelle: docs/T86_MEHR_GROESSEN.md
+// printpi-slicer – Düsenplan (T86): Düsen am H2C (links + Lager rechts) je Platz belegen.
+// Lizenz: AGPL-3.0 (wie Bambu Studio). Schnittstelle: docs/T86_MEHR_GROESSEN.md (Abschnitt „Gleiche Größe“)
 //
-// Weg: Bambu Studio 02.09.02.65 kennt eine Düsenliste je Platz (extruder_nozzle_count/_volume_type/_diameter/_slot)
+// Gleiche Größe (Modus je_filament / auto_spuelen, Hauptfall): Düsenliste je Platz füllen und
+// filament_map_mode = "Nozzle Manual" mit filament_nozzle_map = Düsenindex (= Platz) bzw. "Auto For Flush".
+// Das geht in Bambu 02.09.02.65 ohne Mehrdurchmesser-Modus (Print.cpp resolve_manual_nozzle_map,
+// ToolOrdering.cpp get_recommended_filament_maps Zweig fmmNozzleManual), also ohne Regelsatz/Patch 0001.
+//
+// Mehrere Größen (Modus mehrdurchmesser): Bambu Studio 02.09.02.65 kennt eine Düsenliste je Platz (extruder_nozzle_count/_volume_type/_diameter/_slot)
 // und den Mehrdurchmesser-Modus (multi_nozzle_diameter_mode, filament_diameter_map). Die Bambu-CLI füllt beim H2C
 // nur Anzahl und Typ je Platz, nicht den Durchmesser; dann gilt ein Durchmesser je Extruder. Hier wird die Liste
 // vollständig gefüllt, damit jede Düse ihren eigenen Durchmesser hat (has_authoritative_per_slot_nozzle_diameters).
@@ -32,6 +37,21 @@ namespace {
 [[noreturn]] void fehler(const std::string &text) { throw std::invalid_argument("Düsenplan: " + text); }
 
 bool gleich(double a, double b) { return std::abs(a - b) < 1e-3; }
+
+Modus modus_aus_text(const std::string &text)
+{
+    if (text == "je_filament") return Modus::JeFilament;
+    if (text == "auto_spuelen") return Modus::AutoSpuelen;
+    if (text == "mehrdurchmesser") return Modus::Mehrdurchmesser;
+    fehler("unbekannter \"modus\": \"" + text + "\" (erlaubt: je_filament, auto_spuelen, mehrdurchmesser)");
+}
+
+std::string seite_text(int seite) { return seite == 0 ? "links" : "rechts"; }
+
+bool alle_gleich_gross(const std::vector<Duese> &duesen)
+{
+    return std::all_of(duesen.begin(), duesen.end(), [&](const Duese &d) { return gleich(d.durchmesser, duesen.front().durchmesser); });
+}
 
 const std::vector<double> &erlaubte_durchmesser()
 {
@@ -90,6 +110,16 @@ int filament_des_teils(const ModelObject &o, const ModelVolume &v)
 
 } // namespace
 
+const char *modus_text(Modus m)
+{
+    switch (m) {
+    case Modus::JeFilament: return "je_filament";
+    case Modus::AutoSpuelen: return "auto_spuelen";
+    case Modus::Mehrdurchmesser: return "mehrdurchmesser";
+    }
+    return "?";
+}
+
 DuesenPlan lese_duesenplan(const std::string &pfad)
 {
     nlohmann::json j;
@@ -137,10 +167,26 @@ DuesenPlan lese_duesenplan(const std::string &pfad)
         std::sort(plan.duesen.begin(), plan.duesen.end(),
                   [](const Duese &a, const Duese &b) { return a.seite != b.seite ? a.seite < b.seite : a.platz < b.platz; });
 
+        // ---- Modus ----
+        // Ohne Angabe: eine Größe -> je_filament, mehrere Größen -> mehrdurchmesser (wie bisher).
+        if (j.contains("modus")) {
+            if (!j["modus"].is_string()) fehler("\"modus\" muss ein Text sein");
+            plan.modus = modus_aus_text(j["modus"].get<std::string>());
+        } else
+            plan.modus = alle_gleich_gross(plan.duesen) ? Modus::JeFilament : Modus::Mehrdurchmesser;
+        if (plan.modus != Modus::Mehrdurchmesser && !alle_gleich_gross(plan.duesen))
+            fehler(std::string("Modus ") + modus_text(plan.modus) +
+                   " braucht Düsen gleicher Größe; verschiedene Größen nur mit \"modus\": \"mehrdurchmesser\"");
+
         // ---- Filament -> Platz ----
-        if (!j.contains("filamente") || !j["filamente"].is_array() || j["filamente"].empty())
+        const bool hat_filamente = j.contains("filamente");
+        if (plan.modus == Modus::AutoSpuelen && hat_filamente)
+            fehler("im Modus auto_spuelen kein \"filamente\" angeben – Bambu wählt die Düsen selbst (wenig Spülen)");
+        if (plan.modus == Modus::Mehrdurchmesser && (!hat_filamente || !j["filamente"].is_array() || j["filamente"].empty()))
             fehler("\"filamente\" fehlt (je Filament der Platz der Düse, z. B. [0, 1, 2])");
-        for (const auto &e : j["filamente"]) {
+        if (hat_filamente && (!j["filamente"].is_array() || j["filamente"].empty()))
+            fehler("\"filamente\" muss eine nicht leere Liste sein (oder weglassen: je Filament der Reihe nach eine eigene Düse)");
+        for (const auto &e : hat_filamente ? j["filamente"] : nlohmann::json::array()) {
             int platz = -1;
             if (e.is_number_integer()) platz = e.get<int>();
             else if (e.is_object() && e.contains("platz") && e["platz"].is_number_integer()) platz = e["platz"].get<int>();
@@ -161,8 +207,7 @@ DuesenPlan lese_duesenplan(const std::string &pfad)
                 if (p.is_relative() && !fs::exists(p)) p = basis / p;
                 t.datei    = p.string();
                 t.filament = e.value("filament", 1);
-                if (t.filament < 1 || size_t(t.filament) > plan.filament_platz.size())
-                    fehler("Teil " + t.datei + ": Filament " + std::to_string(t.filament) + " gibt es nicht");
+                if (t.filament < 1) fehler("Teil " + t.datei + ": Filament beginnt bei 1");
                 plan.teile.push_back(t);
             }
             plan.teile_einzeln = j.value("teile_einzeln", false);
@@ -174,8 +219,7 @@ DuesenPlan lese_duesenplan(const std::string &pfad)
                 z.objekt   = e.value("objekt", 1);
                 z.teil     = e.value("teil", 1);
                 z.filament = e.value("filament", 1);
-                if (z.filament < 1 || size_t(z.filament) > plan.filament_platz.size())
-                    fehler("Zuordnung: Filament " + std::to_string(z.filament) + " gibt es nicht");
+                if (z.filament < 1) fehler("Zuordnung: Filament beginnt bei 1");
                 plan.zuordnung.push_back(z);
             }
         }
@@ -185,13 +229,15 @@ DuesenPlan lese_duesenplan(const std::string &pfad)
         plan.feinbereich  = j.value("feinbereich", 0.0);
         if (plan.schichthoehe < 0. || plan.schichthoehe > 1. || plan.feinbereich < 0. || plan.feinbereich > 1.)
             fehler("\"schichthoehe\"/\"feinbereich\" in mm (0 < h <= 1)");
+        if (plan.feinbereich > 0. && plan.modus != Modus::Mehrdurchmesser)
+            fehler("\"feinbereich\" nur bei mehreren Größen (modus mehrdurchmesser); bei gleicher Größe \"schichthoehe\" nutzen");
     } catch (const nlohmann::json::exception &e) {
         fehler(std::string("falscher Wertetyp (") + e.what() + ")");
     }
     return plan;
 }
 
-void pruefe_gegen_drucker(const DuesenPlan &plan, const DynamicPrintConfig &cfg, size_t filamente)
+void pruefe_gegen_drucker(DuesenPlan &plan, const DynamicPrintConfig &cfg, size_t filamente)
 {
     const auto *nd = cfg.option<ConfigOptionFloatsNullable>("nozzle_diameter");
     if (nd == nullptr || nd->values.size() != 2)
@@ -208,30 +254,68 @@ void pruefe_gegen_drucker(const DuesenPlan &plan, const DynamicPrintConfig &cfg,
                     fehler("rechts hat das Profil nur " + std::to_string(max_s) + " Plätze (Platz " + std::to_string(d.platz) + ")");
             }
         if (anzahl > max_s)
-            fehler(std::string(s == 0 ? "links" : "rechts") + " sind höchstens " + std::to_string(max_s) + " Düse(n) möglich");
+            fehler(seite_text(s) + " sind höchstens " + std::to_string(max_s) + " Düse(n) möglich");
     }
-    if (plan.filament_platz.size() != filamente)
-        fehler("\"filamente\" hat " + std::to_string(plan.filament_platz.size()) + " Einträge, es gibt aber " +
-               std::to_string(filamente) + " --filament");
-    if (!supports_multi_nozzle_diameter_mode(cfg))
-        fehler("Druckermodell \"" + cfg.opt_string("printer_model") +
-               "\" hat keinen Mehrdurchmesser-Regelsatz (resources/info/multi_nozzle_rules.json). "
-               "Für den H2C nur mit Patch patches/t86-mehr/0001 gebaut.");
+    if (plan.modus == Modus::Mehrdurchmesser) {
+        if (plan.filament_platz.size() != filamente)
+            fehler("\"filamente\" hat " + std::to_string(plan.filament_platz.size()) + " Einträge, es gibt aber " +
+                   std::to_string(filamente) + " --filament");
+        if (!supports_multi_nozzle_diameter_mode(cfg))
+            fehler("Druckermodell \"" + cfg.opt_string("printer_model") +
+                   "\" hat keinen Mehrdurchmesser-Regelsatz (resources/info/multi_nozzle_rules.json). "
+                   "Für den H2C nur mit Patch patches/t86-mehr/0001 gebaut. Bei gleich großen Düsen "
+                   "\"modus\": \"je_filament\" nutzen (ohne Patch).");
+    } else {
+        // Ohne Mehrdurchmesser-Modus nutzt Bambu nur Düsen mit dem Druckdurchmesser des Profils
+        // (ToolOrdering.cpp 1986–1993: andere Düsen werden installed = false).
+        const double profil = primary_nozzle_diameter(cfg);
+        if (profil > 0. && !gleich(plan.duesen.front().durchmesser, profil))
+            fehler("Düsen " + format_diameter_to_str(plan.duesen.front().durchmesser) + " mm, das Druckerprofil ist für " +
+                   format_diameter_to_str(profil) + " mm. Passendes Profil wählen (z. B. --machine \"Bambu Lab H2C " +
+                   format_diameter_to_str(plan.duesen.front().durchmesser) + " nozzle\")");
+        if (plan.modus == Modus::JeFilament) {
+            if (plan.filament_platz.empty()) {
+                // Der Reihe nach: Filament 1 -> erste Düse der Liste (links zuerst), Filament 2 -> zweite …
+                if (filamente > plan.duesen.size()) {
+                    int l = 0, r = 0;
+                    for (const Duese &d : plan.duesen) (d.seite == 0 ? l : r)++;
+                    fehler("zu viele Filamente für eigene Düsen: " + std::to_string(filamente) + " --filament, aber nur " +
+                           std::to_string(plan.duesen.size()) + " Düse(n) (links " + std::to_string(l) + ", rechts " +
+                           std::to_string(r) + "). Mehr Düsen eintragen, \"filamente\" angeben (Düsen teilen, dann wird "
+                           "gespült) oder \"modus\": \"auto_spuelen\"");
+                }
+                for (size_t i = 0; i < filamente; ++i) plan.filament_platz.push_back(plan.duesen[i].platz);
+            } else if (plan.filament_platz.size() != filamente)
+                fehler("\"filamente\" hat " + std::to_string(plan.filament_platz.size()) + " Einträge, es gibt aber " +
+                       std::to_string(filamente) + " --filament");
+        }
+    }
+    for (const Teil &t : plan.teile)
+        if (size_t(t.filament) > filamente)
+            fehler("Teil " + t.datei + ": Filament " + std::to_string(t.filament) + " gibt es nicht (" + std::to_string(filamente) +
+                   " --filament)");
+    for (const Zuordnung &z : plan.zuordnung)
+        if (size_t(z.filament) > filamente)
+            fehler("Zuordnung: Filament " + std::to_string(z.filament) + " gibt es nicht (" + std::to_string(filamente) + " --filament)");
 }
 
 void wende_duesenplan_an(const DuesenPlan &plan, DynamicPrintConfig &cfg, size_t filamente)
 {
+    const bool mehr = plan.modus == Modus::Mehrdurchmesser;
     auto &nd = cfg.option<ConfigOptionFloatsNullable>("nozzle_diameter", true)->values;
     std::vector<Duese> duesen = plan.duesen;
-    // Links ist immer ein Hotend eingebaut. Fehlt es im Plan, gilt der Profildurchmesser (unbenutzt).
+    // Links ist immer ein Hotend eingebaut. Fehlt es im Plan, gilt der Profildurchmesser (Typ Standard).
+    // je_filament: unbenutzt; auto_spuelen: Bambus Gruppierung darf es nutzen.
     if (std::none_of(duesen.begin(), duesen.end(), [](const Duese &d) { return d.seite == 0; })) {
         Duese l;
         l.seite = 0; l.platz = 0;
         l.durchmesser = primary_nozzle_diameter(cfg) > 0 ? primary_nozzle_diameter(cfg) : (nd.empty() ? 0.4 : nd.front());
+        if (!mehr) l.durchmesser = plan.duesen.front().durchmesser;
         duesen.insert(duesen.begin(), l);
     }
 
     // Düsenliste je Platz (flach, links zuerst) – Bambus Struktur, aus der build_nozzle_list_from_extruder_nozzles liest.
+    // Mit extruder_nozzle_slot gilt: Index in der Düsenliste = Platz = group_id (MultiNozzleUtils.cpp 36–98).
     std::vector<int>    anzahl(2, 0), plaetze;
     std::vector<int>    typen;
     std::vector<double> durchmesser;
@@ -250,7 +334,7 @@ void wende_duesenplan_an(const DuesenPlan &plan, DynamicPrintConfig &cfg, size_t
     if (print_config_def.has("extruder_nozzle_stats"))
         cfg.option<ConfigOptionStrings>("extruder_nozzle_stats", true)->values = save_extruder_nozzle_stats_to_string(statistik);
 
-    // Je Extruder: Durchmesser = kleinste Düse der Seite (bestimmt Schichtgrenzen je Extruder), Typ einheitlich oder Hybrid.
+    // Je Extruder: Durchmesser = kleinste Düse der Seite (bei gleicher Größe = Profilwert), Typ einheitlich oder Hybrid.
     nd.resize(2, nd.empty() ? 0.4 : nd.front());
     auto &nvt = cfg.option<ConfigOptionEnumsGeneric>("nozzle_volume_type", true)->values;
     nvt.resize(2, int(nvtStandard));
@@ -266,24 +350,36 @@ void wende_duesenplan_an(const DuesenPlan &plan, DynamicPrintConfig &cfg, size_t
         if (!seitentypen.empty()) nvt[s] = seitentypen.size() == 1 ? *seitentypen.begin() : int(nvtHybrid);
     }
 
-    // Mehrdurchmesser-Modus und Zuordnung Filament -> Seite / Durchmesser / Typ / Platz.
-    cfg.set_key_value("multi_nozzle_diameter_mode", new ConfigOptionBool(true));
-    cfg.option<ConfigOptionEnum<FilamentMapMode>>("filament_map_mode", true)->value = fmmManual;
+    cfg.set_key_value("multi_nozzle_diameter_mode", new ConfigOptionBool(mehr));
     auto &fmap = cfg.option<ConfigOptionInts>("filament_map", true)->values;
     auto &vmap = cfg.option<ConfigOptionInts>("filament_volume_map", true)->values;
-    auto &dmap = cfg.option<ConfigOptionStrings>("filament_diameter_map", true)->values;
     auto &nmap = cfg.option<ConfigOptionInts>("filament_nozzle_map", true)->values;
+    auto &dmap = cfg.option<ConfigOptionStrings>("filament_diameter_map", true)->values;
     fmap.assign(filamente, 1);
     vmap.assign(filamente, int(nvtStandard));
-    dmap.assign(filamente, std::string());
     nmap.assign(filamente, 0);
-    for (size_t i = 0; i < filamente && i < plan.filament_platz.size(); ++i) {
-        const Duese *d = duese_auf_platz(duesen, plan.filament_platz[i]);
-        if (!d) fehler("Filament " + std::to_string(i + 1) + ": keine Düse auf Platz " + std::to_string(plan.filament_platz[i]));
-        fmap[i] = d->seite + 1;
-        vmap[i] = int(d->typ);
-        dmap[i] = format_diameter_to_str(d->durchmesser);
-        nmap[i] = d->platz; // nur Auskunft: bei fmmManual wählt Bambus Gruppierung die Düse passender Größe/Typ auf der Seite
+    // Durchmesser je Filament: im Mehrdurchmesser-Modus die Auswahl, sonst überall die eine Größe (dann liest
+    // nozzle_diameter_for_filament nicht nozzle_diameter[Filament-Nummer], PrintConfig.cpp 621–641).
+    dmap.assign(filamente, format_diameter_to_str(plan.duesen.front().durchmesser));
+
+    if (plan.modus == Modus::AutoSpuelen) {
+        // Bambus Gruppierung (FilamentGroup::calc_filament_group_for_flush) verteilt die Filamente auf die Düsen
+        // der Liste und schreibt filament_map/_volume_map/_nozzle_map nach dem Slicen zurück.
+        cfg.option<ConfigOptionEnum<FilamentMapMode>>("filament_map_mode", true)->value = fmmAutoForFlush;
+        vmap.assign(filamente, int(nvtHybrid));
+    } else {
+        // je_filament: "Nozzle Manual", filament_nozzle_map = Index in der Düsenliste (= Platz). Seite und Typ müssen
+        // zur Düse passen, sonst deutet Print::resolve_manual_nozzle_map die Werte als alte Gruppen-Schlüssel um.
+        // mehrdurchmesser: "Manual" wie bisher, Düse wählt Bambu nach Seite/Durchmesser/Typ.
+        cfg.option<ConfigOptionEnum<FilamentMapMode>>("filament_map_mode", true)->value = mehr ? fmmManual : fmmNozzleManual;
+        for (size_t i = 0; i < filamente && i < plan.filament_platz.size(); ++i) {
+            const Duese *d = duese_auf_platz(duesen, plan.filament_platz[i]);
+            if (!d) fehler("Filament " + std::to_string(i + 1) + ": keine Düse auf Platz " + std::to_string(plan.filament_platz[i]));
+            fmap[i] = d->seite + 1;
+            vmap[i] = int(d->typ);
+            dmap[i] = format_diameter_to_str(d->durchmesser);
+            nmap[i] = d->platz;
+        }
     }
 
     if (plan.schichthoehe > 0.) cfg.set_key_value("layer_height", new ConfigOptionFloat(plan.schichthoehe));
@@ -324,7 +420,7 @@ Model lade_teile(const DuesenPlan &plan)
     return model;
 }
 
-void ordne_teile_zu(const DuesenPlan &plan, Model &model)
+void ordne_teile_zu(const DuesenPlan &plan, Model &model, size_t filamente)
 {
     for (const Zuordnung &z : plan.zuordnung) {
         if (z.objekt < 1 || size_t(z.objekt) > model.objects.size())
@@ -334,14 +430,14 @@ void ordne_teile_zu(const DuesenPlan &plan, Model &model)
             fehler("Zuordnung: Objekt " + std::to_string(z.objekt) + " hat kein Teil " + std::to_string(z.teil));
         o->volumes[z.teil - 1]->config.set("extruder", z.filament);
     }
-    // Jedes benutzte Filament muss eine Düse haben (Filament-Nummer im Bereich).
+    // Jedes benutzte Filament muss es geben (und außer bei auto_spuelen eine Düse haben).
+    const size_t bekannt = plan.modus == Modus::AutoSpuelen ? filamente : std::min(filamente, plan.filament_platz.size());
     for (const ModelObject *o : model.objects)
         for (const ModelVolume *v : o->volumes) {
             if (!v->is_model_part()) continue;
             int f = filament_des_teils(*o, *v);
-            if (size_t(f) > plan.filament_platz.size())
-                fehler("Objekt \"" + o->name + "\" nutzt Filament " + std::to_string(f) + ", \"filamente\" kennt nur " +
-                       std::to_string(plan.filament_platz.size()));
+            if (size_t(f) > bekannt)
+                fehler("Objekt \"" + o->name + "\" nutzt Filament " + std::to_string(f) + ", es gibt nur " + std::to_string(bekannt));
         }
 }
 
@@ -392,7 +488,7 @@ std::vector<std::string> setze_feinbereich(const DuesenPlan &plan, Model &model)
 std::string plan_text(const DuesenPlan &plan, const DynamicPrintConfig &cfg)
 {
     std::ostringstream t;
-    t << "Düsenplan (Mehrdurchmesser-Modus):\n";
+    t << "Düsenplan (Modus " << modus_text(plan.modus) << "):\n";
     for (const Duese &d : plan.duesen)
         t << "  Platz " << d.platz << " " << (d.seite == 0 ? "links " : "rechts") << " " << format_diameter_to_str(d.durchmesser)
           << " mm " << typ_text(d.typ) << "\n";
@@ -406,6 +502,20 @@ std::string plan_text(const DuesenPlan &plan, const DynamicPrintConfig &cfg)
         }
         t << "\n";
     }
+    if (plan.modus == Modus::AutoSpuelen)
+        t << "  Filamente -> Düsen: Bambus Gruppierung (Auto For Flush, wenig Spülen); Ergebnis in slice_info.config (group_id)\n";
+    if (plan.modus == Modus::JeFilament) {
+        std::map<int, std::vector<size_t>> je_platz;
+        for (size_t i = 0; i < plan.filament_platz.size(); ++i) je_platz[plan.filament_platz[i]].push_back(i + 1);
+        for (const auto &[platz, fil] : je_platz)
+            if (fil.size() > 1) {
+                t << "  Hinweis: Platz " << platz << " teilen sich Filament";
+                for (size_t f : fil) t << " " << f;
+                t << " (dort wird gespült)\n";
+            }
+        return t.str();
+    }
+    if (plan.modus != Modus::Mehrdurchmesser) return t.str();
     // Erwartung nach Bambus Regeln (PrintConfig.cpp layer_grid_*, AdaptiveLayerMerge.cpp adaptive_layer_band_size);
     // die echten Höhen zeigt erst der G-Code.
     const double primaer = primary_nozzle_diameter(cfg);

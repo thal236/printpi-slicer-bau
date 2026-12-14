@@ -1,6 +1,8 @@
 # T86 – Mehr als zwei Düsengrößen am H2C (links + Lager rechts)
 
-Stand 14.12.2026. **Nur Quellcode-Analyse, Patches und ein vorbereiteter Workflow – kein Druck, kein Lauf gestartet.**
+Stand 14.12.2026. **Nur Quellcode-Analyse, Patches und ein vorbereiteter Workflow – kein Druck.**
+Neu (Zweig `claude/t86-gleiche-groesse`): Abschnitt **„Gleiche Größe“** – je Filament eigene Düse ohne
+Mehrdurchmesser-Modus, Merktext `printpi-duesen-gleich-v1`.
 Auftrag: mcp-bambu `docs/ENTSCHEIDUNGEN.md` „T86 Erweiterung (Nutzer 14.12.2026)“: am H2C links + mehrere
 verschiedene Größen im rechten Lager (bis 6 Köpfe) in **einem** Druck. Ergänzt `docs/T86_DUESEN.md` (Zweig
 `claude/t86-duesen`, Fall A–C, nur zwei Größen); dessen Dateien sind hier nicht geändert.
@@ -33,6 +35,147 @@ Quellen (nur gelesen):
 - **Weg für printpi** (Patch-Satz `patches/t86-mehr/`): H2C-Regelsatz eintragen (Werte wie H2D), Durchmesser-Fallback
   über `filament_map` (aus Orca), und `printpi-slicer --duesen <json>` füllt die Düsenliste je Platz mit Durchmesser
   und Typ, setzt den Modus und die Zuordnung Filament → Düse. Kein Umbau der Engine.
+
+## Gleiche Größe – je Filament eigene Düse (Hauptfall, ohne Mehrdurchmesser-Modus)
+
+Nutzerentscheidung 14.12.2026: Am H2C (links festes Hotend, rechts Vortek-Lager Plätze 1–6) soll die Düsenwahl auch
+mit **mehreren gleich großen Düsen** gehen, am besten **je Filament eine eigene Düse** (weniger Spülen). Das darf
+nicht vom Mehrdurchmesser-Modus (`multi_nozzle_diameter_mode`, `multi_nozzle_rules.json`, Patch 0001) abhängen.
+
+### Quellcode-Befund (Bambu Studio 02.09.02.65, Commit `7aff212e`)
+
+Kurz: **Geht ohne Mehrdurchmesser-Modus.** Bambu hat dafür den Modus `filament_map_mode = "Nozzle Manual"`
+(`fmmNozzleManual`, laut Kommentar „nur H2C“): `filament_nozzle_map` ist dann je Filament der **Index in der
+Düsenliste**, und die Engine nimmt genau diese Düse.
+
+| Stelle | Was dort passiert |
+|---|---|
+| `src/libslic3r/PrintConfig.hpp` 393–399, `PrintConfig.cpp` 1122–1127 | Modi: `Auto For Flush`, `Auto For Match`, `Manual`, `Nozzle Manual`, `Default` |
+| `src/libslic3r/MultiNozzleUtils.cpp` 36–98 `build_nozzle_list_from_extruder_nozzles` | Düsenliste aus `extruder_nozzle_count/_volume_type/_diameter/_slot`. Mit `extruder_nozzle_slot` gilt **Index = Platz = `group_id`**, leere Plätze werden Platzhalter (`installed = false`). Gilt für alle Maschinen, ohne Modus-Abfrage. |
+| `src/libslic3r/GCode/ToolOrdering.cpp` 1923–1932 | Die Gruppierung nimmt diese Liste „for ALL machine types“. |
+| `ToolOrdering.cpp` 1986–1993 | **Ohne** Mehrdurchmesser-Modus wird jede Düse mit Durchmesser ≠ `printer_variant` abgeschaltet. Gleiche Größe = Profilgröße → alle Düsen bleiben nutzbar. (Folge: links ≠ rechts geht ohne Modus **nicht**.) |
+| `src/libslic3r/Print.cpp` 3314–3337 `resolve_manual_nozzle_map` | Bei `Nozzle Manual` am Mehrdüsen-Drucker (H2C) wird `filament_nozzle_map` aufgelöst – **außer** im Mehrdurchmesser-Modus an Einzel-Extrudern. Aufruf vor der Gruppierung (`ToolOrdering.cpp` 3636–3638). |
+| `MultiNozzleUtils.cpp` 101–176 `resolve_manual_nozzle_map_to_index` | Ist jeder Wert schon ein gültiger Index (im Bereich, Düse eingebaut, **Extruder = `filament_map`−1**, Typ passt zu `filament_volume_map`), bleibt die Liste **unverändert**. Sonst gilt sie als alter „Gruppen-Schlüssel“: gleicher Schlüssel = gleiche Düse, neuer Schlüssel = erste freie passende Düse. Darum setzt printpi Seite und Typ immer passend zur Düse. |
+| `ToolOrdering.cpp` 2662–2731 `get_recommended_filament_maps`, Zweig `fmmNozzleManual` | Beim H2C (kein `handle_hotend_as_extruder`, also nicht „Einzel-Extruder“) der `else`-Zweig 2712–2726: **`ret[fil] = filament_nozzle_map[fil]`** – Index geprüft (im Bereich, eingebaut), Durchmesser nur im Mehrdurchmesser-Modus. Mehrere Filamente auf einer Düse sind erlaubt (dann wird dort gespült). |
+| `ToolOrdering.cpp` 2007–2018 | Kommentar: „Non-multi-diameter fmmNozzleManual (CLI / calibration) uses explicit nozzle maps.“ |
+| `ToolOrdering.cpp` 2737–2763, `FilamentGroup.cpp` 1469–1484 | `Auto For Flush` am H2C: `FilamentGroup::calc_filament_group` → `calc_min_flush_group` verteilt die Filamente nach Spülkosten auf die Düsen der Liste. Keine feste Zusage „je Filament eine Düse“, aber bei genug Düsen ist das die spülärmste Lösung. |
+| `Print.cpp` 1308–1323 `is_dynamic_group_reorder` | Zuordnung je Schicht wechselt nur mit `enable_filament_dynamic_map` (Standard aus, H2C-Profil setzt es nicht). |
+| `ToolOrdering.cpp` 3700–3717, `Print.cpp` 3233–3254 | Nach der Gruppierung werden `filament_map`, `filament_volume_map`, `filament_nozzle_map` aus dem Ergebnis zurückgeschrieben (bei `Nozzle Manual` gleich der Eingabe). |
+| `src/BambuStudio.cpp` 7757–7811 | Die Bambu-CLI erlaubt `Nozzle Manual` nur mit `filament_volume_map`, `filament_nozzle_map`, `extruder_nozzle_count`, `extruder_nozzle_volume_type`, `filament_map` – dieselben Schlüssel setzt printpi. |
+
+**3MF.** `Print::export_gcode` hängt das Gruppierungsergebnis an (`Print.cpp` 2856). `PlateData::parse_filament_info`
+(`Format/bbs_3mf.cpp` 876–908) schreibt daraus je Filament die Düsen; in `Metadata/slice_info.config`
+(`bbs_3mf.cpp` 9284–9325) steht dann:
+
+```xml
+<filament id="1" ... group_id="0" nozzle_diameter="0.4" volume_type="Standard" .../>
+<filament id="2" ... group_id="1" nozzle_diameter="0.4" volume_type="Standard" .../>
+<nozzle id="0" extruder_id="1" nozzle_diameter="0.4" volume_type="Standard"/>
+<nozzle id="1" extruder_id="2" nozzle_diameter="0.4" volume_type="Standard"/>
+```
+
+`group_id` = Platz aus dem Plan (= `id` der `<nozzle>`-Zeile), `extruder_id` 1 = links, 2 = rechts.
+`multi_nozzle_diameter_mode` steht auf 0, `nozzle_diameters` je Extruder auf der einen Größe.
+
+**`nozzle_mapping` steht nicht in `slice_info.config`.** In Bambu Studio entsteht es erst beim Druckstart: die GUI
+fragt den Drucker per MQTT `get_auto_nozzle_mapping` (`slic3r/GUI/DeviceCore/DevMappingNozzle.cpp` 84–281, V1 schickt
+je logischer Düse `id` = `group_id`, `ext`, `dia`, `vol`), der Drucker antwortet mit `mapping` (je Filament die
+physische Düse), das geht als `print.nozzle_mapping` in den Druckbefehl (`SelectMachine.cpp` 3795–3801). Lagerdüsen
+meldet der Drucker in V0 als `pos = Platz + 0x10`. printpi übernimmt `nozzle_mapping` aus der Datei – also aus
+`group_id` je Filament. Ob der H2C dafür die logische Nummer (= Platz im Plan) so nimmt, ist nur am Gerät prüfbar.
+
+### Schnittstelle `printpi-slicer --duesen plan.json`
+
+Neues Feld `modus`. Fehlt es, gilt: alle Düsen gleich groß → `je_filament`, sonst `mehrdurchmesser` (wie bisher).
+
+| `modus` | Wann | Bambu-Einstellung | Patch 0001 nötig |
+|---|---|---|---|
+| `je_filament` | gleiche Größe, Filament → genau eine Düse | `filament_map_mode = Nozzle Manual`, `filament_nozzle_map` = Platz | nein |
+| `auto_spuelen` | gleiche Größe, Bambu verteilt mit wenig Spülen | `filament_map_mode = Auto For Flush` | nein |
+| `mehrdurchmesser` | verschiedene Größen | `Manual` + `multi_nozzle_diameter_mode = 1` (Teil 3) | ja (H2C) |
+
+Beispiel 1 – vier Farben, je Farbe eine eigene 0,4-Düse (links + Lager 1–3), Zuordnung der Reihe nach:
+
+```json
+{
+  "modus": "je_filament",
+  "duesen": [
+    {"seite": "links",  "platz": 0, "durchmesser": 0.4},
+    {"seite": "rechts", "platz": 1, "durchmesser": 0.4},
+    {"seite": "rechts", "platz": 2, "durchmesser": 0.4},
+    {"seite": "rechts", "platz": 3, "durchmesser": 0.4, "typ": "High Flow"}
+  ]
+}
+```
+
+```
+printpi-slicer --profile-dir …/BBL --machine "Bambu Lab H2C 0.4 nozzle" --process "0.20mm Standard @BBL H2C" \
+  --filament "Bambu PLA Basic @BBL H2C" (4×) --duesen plan.json --out aus.gcode.3mf modell.3mf
+```
+
+→ Filament 1 → Platz 0, 2 → 1, 3 → 2, 4 → 3.
+
+Beispiel 2 – feste Zuordnung: `"filamente": [3, 1, 2, 0]` (Filament 1 auf Platz 3 usw.). Zwei Filamente auf
+demselben Platz sind erlaubt (Hinweis auf stderr: dort wird gespült).
+
+Beispiel 3 – automatisch: `{"modus": "auto_spuelen", "duesen": [...]}` ohne `filamente`.
+
+Felder (zusätzlich zu Teil 3):
+
+| Feld | `je_filament` | `auto_spuelen` | `mehrdurchmesser` |
+|---|---|---|---|
+| `modus` | optional (Standard bei gleicher Größe) | Pflicht | optional (Standard bei verschiedenen Größen) |
+| `duesen[]` | alle gleich groß, Größe = Druckerprofil (`printer_variant`) | wie `je_filament` | wie bisher |
+| `filamente[]` | optional: je `--filament` der Platz; **fehlt es: der Reihe nach je Filament eine eigene Düse** (sortiert: links 0, dann rechts 1, 2 …) | **nicht erlaubt** | Pflicht |
+| `teile[]`, `zuordnung[]`, `schichthoehe` | wie bisher | wie bisher | wie bisher |
+| `feinbereich` | nicht erlaubt | nicht erlaubt | wie bisher |
+
+Fehlt links im Plan, trägt printpi das Profil-Hotend (Profilgröße, Standard) als eingebaut ein: bei `je_filament`
+unbenutzt, bei `auto_spuelen` darf Bambu es nutzen.
+
+Was ins Projekt bzw. 3MF geschrieben wird (`je_filament` / `auto_spuelen`):
+
+| Schlüssel | Wert |
+|---|---|
+| `extruder_nozzle_count` | Düsen je Seite, z. B. `[1, 3]` |
+| `extruder_nozzle_slot`, `extruder_nozzle_volume_type`, `extruder_nozzle_diameter` | je Düse (links zuerst): Platz, Typ, Durchmesser |
+| `extruder_nozzle_stats` | Anzahl je Typ und Seite |
+| `nozzle_volume_type` | je Seite (gemischt → Hybrid) |
+| `multi_nozzle_diameter_mode` | `0` |
+| `filament_map_mode` | `Nozzle Manual` bzw. `Auto For Flush` |
+| `filament_map` | Seite je Filament (1 links, 2 rechts); bei `auto_spuelen` Bambus Ergebnis |
+| `filament_volume_map` | Typ der Düse je Filament; bei `auto_spuelen` Bambus Ergebnis |
+| `filament_nozzle_map` | Platz je Filament; bei `auto_spuelen` Bambus Ergebnis |
+| `filament_diameter_map` | die eine Größe je Filament |
+| `slice_info.config` | je Filament `group_id` (= Platz), je benutzter Düse `<nozzle id extruder_id nozzle_diameter volume_type/>` |
+
+Fehler (Exitcode 6, Text beginnt mit „Düsenplan:“):
+
+| Fall | Meldung (Anfang) |
+|---|---|
+| mehr Filamente als Düsen, `filamente` fehlt | „zu viele Filamente für eigene Düsen: 5 --filament, aber nur 4 Düse(n) (links 1, rechts 3) …“ |
+| `filamente` hat falsche Länge | „"filamente" hat 3 Einträge, es gibt aber 4 --filament“ |
+| Düsengröße ≠ Druckerprofil | „Düsen 0.6 mm, das Druckerprofil ist für 0.4 mm. Passendes Profil wählen …“ |
+| mehr als 6 Plätze rechts / Platz > 6 | „rechts sind höchstens 6 Düse(n) möglich“ / „rechts hat das Profil nur 6 Plätze“ |
+| verschiedene Größen mit `je_filament`/`auto_spuelen` | „Modus je_filament braucht Düsen gleicher Größe …“ (Exit 2) |
+| `filamente` bei `auto_spuelen` | „im Modus auto_spuelen kein "filamente" angeben …“ (Exit 2) |
+| `mehrdurchmesser` ohne Regelsatz | wie bisher, mit Hinweis auf `je_filament` |
+
+### Merktext (Fähigkeit ablesen ohne Start)
+
+Fest im Programm: **`printpi-duesen-gleich-v1`** (Konstante `printpi::MERKTEXT_DUESEN_GLEICH` in `schlank/duesen.hpp`).
+Er steht im Programmtext (`grep -a printpi-duesen-gleich-v1 printpi-slicer`), in `--help` (letzte Zeile
+„Fähigkeiten: …“) und in `--version` (Zeile „Faehigkeiten: printpi-duesen-v1 printpi-duesen-gleich-v1“).
+`printpi-duesen-v1` = `--duesen` mit Mehrdurchmesser-Modus (Stand Teil 3). Ändert sich die Schnittstelle
+inkompatibel, kommt ein neuer Merktext (`…-v2`).
+
+### Nur am echten H2C prüfbar
+
+- Nimmt die Firmware `group_id` bzw. das daraus abgeleitete `nozzle_mapping` als Lagerplatz (Platz 1 = erster
+  Vortek-Platz)? Oder braucht sie die Antwort von `get_auto_nozzle_mapping`?
+- Prüft der Drucker Größe/Typ der Lagerdüsen gegen die Datei, und was passiert bei Abweichung?
+- Wird beim Wechsel auf eine Düse, die vorher nur ein Filament hatte, wirklich nicht gespült (nur Vorheizen)?
+- Druckzeit mit Düsenwechseln im Lager (Aufheizen/Abkühlen, `hotend_cooling_rate_on_rack`).
 
 ## Teil 1 – Orca-Änderungen
 
@@ -273,7 +416,9 @@ Nur `workflow_dispatch`, **nicht gestartet**. Baut `schlank` mit Patches (Abhän
 | N2 | 7 Düsen rechts | Exit 6 „höchstens 6 Düse(n)“ |
 
 Bericht: Artefakt `t86-mehr-bericht` (`t86_mehr_bericht.md`, Protokolle, `.gcode.3mf`) und Laufzusammenfassung.
-Start: `gh workflow run t86-mehr.yml --ref claude/t86-mehr-groessen -f tag=v02.09.02.65`.
+Dazu die Gleich-Größe-Fälle G4, G4X, G4R, G4A (Erwartung: `group_id` je Filament = Plan) und NG1, NG2 (Fehler), alle
+mit Ressourcen **ohne** Patch 0001. Vorher prüft ein Schritt den Merktext im Programm.
+Start: `gh workflow run t86-mehr.yml --ref claude/t86-gleiche-groesse -f tag=v02.09.02.65`.
 
 ## Teil 5 – Offene Risiken
 

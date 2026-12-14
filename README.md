@@ -48,6 +48,9 @@ zu Bambu Lab.
 - **T86 mehr Düsengrößen am H2C** (links + Lager rechts, z. B. 0,4 / 0,2 / 0,6 in einem Druck):
   `printpi-slicer --duesen <plan.json>`, Patch-Satz `patches/t86-mehr/`, Workflow `t86-mehr.yml` (nur von Hand).
   Befunde, Schnittstelle und Risiken: `docs/T86_MEHR_GROESSEN.md`. Kein Druck ohne Freigabe.
+- **T86 gleiche Größe** (je Filament eine eigene Düse, mehrere gleich große Düsen am H2C): `--duesen` mit
+  `"modus": "je_filament"` oder `"auto_spuelen"`, ohne Patch. Merktext im Programm: `printpi-duesen-gleich-v1`
+  (`printpi-slicer --version`). Abschnitt „Gleiche Größe“ in `docs/T86_MEHR_GROESSEN.md`.
 
 ## Versionen und Aktualität
 
