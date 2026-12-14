@@ -331,6 +331,14 @@ void pruefe_gegen_drucker(DuesenPlan &plan, const DynamicPrintConfig &cfg, size_
                    "Für den H2C nur mit Patch patches/t86-mehr/0001 gebaut. Bei gleich großen Düsen "
                    "\"modus\": \"je_filament\" nutzen (ohne Patch).");
     } else {
+        // Vorerst nur Typ Standard: construct_full_config wählt die Profilvarianten (Filament, Prozess) schon mit
+        // nozzle_volume_type = Standard, der Plan setzt den Typ erst danach (PrintConfig.cpp ~10220). High Flow, TPU …
+        // würden still mit Standard-Werten slicen. Darum lieber abweisen (Exit 6).
+        for (const Duese &d : plan.duesen)
+            if (d.typ != nvtStandard)
+                fehler("Düsentyp \"" + typ_text(d.typ) + "\" (" + seite_text(d.seite) + ", Platz " + std::to_string(d.platz) +
+                       ") geht im Modus " + modus_text(plan.modus) + " noch nicht – die Profilwerte wären die für Standard. "
+                       "Vorerst nur Düsentyp Standard eintragen");
         // Ohne Mehrdurchmesser-Modus nutzt Bambu nur Düsen mit dem Druckdurchmesser des Profils
         // (ToolOrdering.cpp 1986–1993: andere Düsen werden installed = false).
         const double profil = primary_nozzle_diameter(cfg);
@@ -432,7 +440,10 @@ void wende_duesenplan_an(const DuesenPlan &plan, DynamicPrintConfig &cfg, size_t
         // Bambus Gruppierung (FilamentGroup::calc_filament_group_for_flush) verteilt die Filamente auf die Düsen
         // der Liste und schreibt filament_map/_volume_map/_nozzle_map nach dem Slicen zurück.
         cfg.set_key_value("filament_map_mode", new ConfigOptionEnum<FilamentMapMode>(fmmAutoForFlush));
-        vmap.assign(filamente, int(nvtHybrid));
+        // Typ je Filament: alle Düsen Standard -> Standard (Hybrid ergäbe je Filament „unsupported NozzleVolumeType=2“).
+        const bool alle_standard =
+            std::all_of(duesen.begin(), duesen.end(), [](const Duese &d) { return d.typ == nvtStandard; });
+        vmap.assign(filamente, int(alle_standard ? nvtStandard : nvtHybrid));
     } else {
         // je_filament: "Nozzle Manual", filament_nozzle_map = Index in der Düsenliste (= Platz). Seite und Typ müssen
         // zur Düse passen, sonst deutet Print::resolve_manual_nozzle_map die Werte als alte Gruppen-Schlüssel um.

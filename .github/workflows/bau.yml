@@ -98,7 +98,9 @@ jobs:
           cat ergebnis/messung.md >> "$GITHUB_STEP_SUMMARY" || true
 
       # T86 gleiche Größe (--duesen) mit dem Release-Programm: Paket wie im Release (paket2), Bambu ungepatcht.
-      # G4 (je Filament eigene Düse), G4X (umgekehrt), G4A (auto, filament_maps), NG1 (Fehlerfall).
+      # G4 (je Filament eigene Düse), G4X (umgekehrt), G4R (nur Lager), G4A (auto, filament_maps), G3L (Lücke im Lager),
+      # G4T (Düse geteilt); Fehlerfälle mit Exit 6: NG1 (zu viele Filamente), NG2 (0,6-Düsen mit 0,4-Profil),
+      # NG3/NG4 (Düsentyp High Flow bei je_filament/auto_spuelen – vorerst nur Standard). Keiner braucht einen Patch.
       # group_id je Filament muss zum Plan passen; sonst Exit 1 -> Job rot -> kein Release.
       - name: T86 gleiche Größe prüfen (Release-Paket)
         if: matrix.variante == 'schlank'
@@ -110,8 +112,9 @@ jobs:
           "$BIN" --version
           "$BIN" --version | grep -q 'printpi-duesen-gleich-v1'
           F=ergebnis/t86
-          python3 -I skripte/t86_mehr_vorbereiten.py "$F" G4 G4X G4A NG1
-          for f in G4 G4X G4A NG1; do
+          FAELLE="G4 G4X G4R G4A G3L G4T NG1 NG2 NG3 NG4"
+          python3 -I skripte/t86_mehr_vorbereiten.py "$F" $FAELLE
+          for f in $FAELLE; do
             mapfile -t FIL < "$F/$f/filamente.txt"
             ARGS=()
             for x in "${FIL[@]}"; do ARGS+=(--filament "$x"); done

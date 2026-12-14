@@ -20,8 +20,11 @@ from collections import Counter, defaultdict
 
 ordner, bericht = sys.argv[1], sys.argv[2]
 ERWARTET_FEHLER = {'N1': 'Mehrdurchmesser-Regelsatz', 'N2': 'Plätze', 'NG1': 'zu viele Filamente',
-                   'NG2': 'Druckerprofil ist für'}
+                   'NG2': 'Druckerprofil ist für', 'NG3': 'Düsentyp "High Flow" (rechts, Platz 3) geht im Modus je_filament',
+                   'NG4': 'Düsentyp "High Flow" (rechts, Platz 2) geht im Modus auto_spuelen'}
 
+# Fälle, die die Düsenplan-Prüfung mit Exit 6 abweisen muss
+EXIT_6 = {'NG1', 'NG2', 'NG3', 'NG4'}
 
 def lies(p, n=None):
     try:
@@ -130,6 +133,8 @@ for fall in sorted(d for d in os.listdir(ordner) if os.path.isdir(os.path.join(o
         zeilen += ['```'] + meldungen[:60] + ['```', '']
     if fall in ERWARTET_FEHLER:
         ok = code not in ('0', '?') and ERWARTET_FEHLER[fall] in log
+        if fall in EXIT_6 and code != '6':
+            ok = False
         urteil.append(f'{fall}: ' + ('Fehler wie erwartet' if ok else 'UNERWARTET'))
         if not ok:
             schlecht.append(fall)

@@ -14,10 +14,12 @@
 #   G4T  je_filament, Düse geteilt [0, 1, 1, 2]
 #   NG1  5 Filamente auf 4 Düsen – Fehler erwartet
 #   NG2  0,6-Düsen mit 0,4-Profil – Fehler erwartet
+#   NG3  je_filament mit High-Flow-Düse – Fehler erwartet (vorerst nur Standard)
+#   NG4  auto_spuelen mit High-Flow-Düse – Fehler erwartet
 # Auswertung (skripte/t86_mehr_auswerten.py): T-/Düsenwechsel, angekündigte Durchmesser, Linienbreiten und
 # Schichthöhen je Werkzeug, Fehlermeldungen, slice_info.config. Bericht als Artefakt t86-mehr-bericht.
 # Bei ABWEICHUNG/UNERWARTET/kein G-Code endet der Lauf rot (Exit 1 der Auswertung).
-# G4, G4X, G4A und NG1 laufen zusätzlich in bau.yml (Variante schlank) gegen das Release-Paket ohne Patches.
+# Alle G- und NG-Fälle laufen zusätzlich in bau.yml (Variante schlank) gegen das Release-Paket ohne Patches.
 # Start nur von Hand (kostet Actions-Minuten, ubuntu-24.04-arm; mit Abhängigkeits-Cache ca. 1–2 h, ohne deutlich mehr):
 #   gh workflow run t86-mehr.yml --ref <zweig> -f tag=v02.09.02.65
 name: t86-mehr
@@ -87,7 +89,7 @@ jobs:
           "$BIN" --version
           grep -a -c 'printpi-duesen-gleich-v1' "$BIN"
 
-      - name: Slicen (Fälle M3, M3F, M2, N1, N2, G4, G4X, G4R, G4A, G3L, G4T, NG1, NG2)
+      - name: Slicen (Fälle M3, M3F, M2, N1, N2, G4, G4X, G4R, G4A, G3L, G4T, NG1, NG2, NG3, NG4)
         run: |
           set -uo pipefail
           BIN=$(find bs/build -maxdepth 4 -type f -perm -u+x -name 'printpi-slicer' | head -1)
@@ -97,7 +99,7 @@ jobs:
           # N1: Ressourcen ohne H2C-Regelsatz (Originaldatei aus dem Bambu-Commit)
           mkdir -p /tmp/res-ohne/info && cp -r bs/resources/. /tmp/res-ohne/
           git -C bs show HEAD:resources/info/multi_nozzle_rules.json > /tmp/res-ohne/info/multi_nozzle_rules.json
-          for f in M3 M3F M2 N1 N2 G4 G4X G4R G4A G3L G4T NG1 NG2; do
+          for f in M3 M3F M2 N1 N2 G4 G4X G4R G4A G3L G4T NG1 NG2 NG3 NG4; do
             mapfile -t FIL < "t86/$f/filamente.txt"
             ARGS=()
             for x in "${FIL[@]}"; do ARGS+=(--filament "$x"); done
