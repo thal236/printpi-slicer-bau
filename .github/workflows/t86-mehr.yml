@@ -5,6 +5,13 @@
 #   M2   Gegenprobe 2 Größen (links 0,4, Lager 0,6)
 #   N1   wie M3 ohne H2C-Regelsatz (Patch 0001 zurückgenommen) – Fehler erwartet
 #   N2   7 Düsen rechts – Fehler erwartet
+# Gleiche Größe (alle 0,4, Ressourcen OHNE Patch 0001 – zeigt, dass kein Regelsatz nötig ist):
+#   G4   je_filament, links + Lager 1–3, Filament 1–4 der Reihe nach
+#   G4X  je_filament, Zuordnung umgekehrt [3, 2, 1, 0]
+#   G4R  je_filament, nur Lager 1–4
+#   G4A  auto_spuelen (Bambu "Auto For Flush")
+#   NG1  5 Filamente auf 4 Düsen – Fehler erwartet
+#   NG2  0,6-Düsen mit 0,4-Profil – Fehler erwartet
 # Auswertung (skripte/t86_mehr_auswerten.py): T-/Düsenwechsel, angekündigte Durchmesser, Linienbreiten und
 # Schichthöhen je Werkzeug, Fehlermeldungen, slice_info.config. Bericht als Artefakt t86-mehr-bericht.
 # Start nur von Hand (kostet Actions-Minuten, ubuntu-24.04-arm; mit Abhängigkeits-Cache ca. 1–2 h, ohne deutlich mehr):
@@ -68,7 +75,15 @@ jobs:
       - name: printpi-slicer bauen (schlank, mit Patches)
         run: bash skripte/bauen.sh schlank
 
-      - name: Slicen (Fälle M3, M3F, M2, N1, N2)
+      - name: Merktext prüfen
+        run: |
+          set -euo pipefail
+          BIN=$(find bs/build -maxdepth 4 -type f -perm -u+x -name 'printpi-slicer' | head -1)
+          [ -n "$BIN" ] || { echo "printpi-slicer nicht gebaut"; exit 1; }
+          "$BIN" --version
+          grep -a -c 'printpi-duesen-gleich-v1' "$BIN"
+
+      - name: Slicen (Fälle M3, M3F, M2, N1, N2, G4, G4X, G4R, G4A, NG1, NG2)
         run: |
           set -uo pipefail
           BIN=$(find bs/build -maxdepth 4 -type f -perm -u+x -name 'printpi-slicer' | head -1)
@@ -78,19 +93,19 @@ jobs:
           # N1: Ressourcen ohne H2C-Regelsatz (Originaldatei aus dem Bambu-Commit)
           mkdir -p /tmp/res-ohne/info && cp -r bs/resources/. /tmp/res-ohne/
           git -C bs show HEAD:resources/info/multi_nozzle_rules.json > /tmp/res-ohne/info/multi_nozzle_rules.json
-          for f in M3 M3F M2 N1 N2; do
+          for f in M3 M3F M2 N1 N2 G4 G4X G4R G4A NG1 NG2; do
             mapfile -t FIL < "t86/$f/filamente.txt"
             ARGS=()
             for x in "${FIL[@]}"; do ARGS+=(--filament "$x"); done
             RES=bs/resources
-            [ "$f" = N1 ] && RES=/tmp/res-ohne
+            case "$f" in N1|G*|NG*) RES=/tmp/res-ohne ;; esac
             echo "== Fall $f"
             /usr/bin/time -v timeout 900 "$BIN" --profile-dir "$P" --resources "$RES" \
               --machine "Bambu Lab H2C 0.4 nozzle" --process "0.20mm Standard @BBL H2C" "${ARGS[@]}" \
               --duesen "t86/$f/plan.json" --out "t86/$f/aus.gcode.3mf" --log 2 > "t86/$f/slice.log" 2>&1
             echo $? > "t86/$f/exitcode.txt"
             echo "Exitcode: $(cat "t86/$f/exitcode.txt")"
-            grep -E "FEHLER|Warnung|Düsenplan|erwartet|Feinbereich|Fertig|Maximum resident|Elapsed" "t86/$f/slice.log" | head -30
+            grep -E "FEHLER|Warnung|Hinweis|Düsenplan|Filament|erwartet|Feinbereich|Fertig|Maximum resident|Elapsed" "t86/$f/slice.log" | head -30
           done
           # Kein Abbruch bei Slice-Fehlern: die Auswertung soll alle Fälle zeigen.
           exit 0

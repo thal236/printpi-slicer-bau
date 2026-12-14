@@ -14,6 +14,13 @@ Fälle (je Ordner <fall>/plan.json; Filamente in der Reihenfolge der --filament-
   M2   Gegenprobe 2 Größen: links 0,4 (Sockel + Schrift) / Lager 0,6 (Würfel)
   N1   wie M3, aber ohne H2C-Regelsatz (Workflow übergibt --resources ohne Patch 0001) -> Fehler erwartet
   N2   wie M3, 7 Düsen rechts -> Fehler erwartet
+Gleiche Größe (alle 0,4, ohne Mehrdurchmesser-Modus; der Workflow nimmt die Ressourcen OHNE Patch 0001):
+  G4   je_filament, 4 Filamente, links + Lager 1–3, "filamente" weggelassen -> F1..F4 auf Platz 0, 1, 2, 3
+  G4X  je_filament, "filamente": [3, 2, 1, 0] (umgekehrt) -> genaue Platzwahl prüfen
+  G4R  je_filament, nur Lager 1–4 (links unbenutzt) -> F1..F4 auf Platz 1..4
+  G4A  auto_spuelen, gleiche Düsen -> Bambu verteilt (Erwartung: je Filament eine Düse, nicht fest)
+  NG1  je_filament, 5 Filamente, 4 Düsen -> Fehler „zu viele Filamente“
+  NG2  je_filament, Düsen 0,6 mit 0,4-Profil -> Fehler „Druckerprofil ist für“
 """
 import json
 import os
@@ -69,6 +76,16 @@ teile = [{'datei': '../sockel.stl', 'filament': 1},
 drei = [{'seite': 'links', 'platz': 0, 'durchmesser': 0.4, 'typ': 'Standard'},
         {'seite': 'rechts', 'platz': 1, 'durchmesser': 0.2, 'typ': 'Standard'},
         {'seite': 'rechts', 'platz': 2, 'durchmesser': 0.6, 'typ': 'Standard'}]
+# Vierter Teil für die Gleich-Größe-Fälle: Klotz auf der Sockelecke
+schreibe_stl('klotz.stl', quader(10.5, 10.5, 1.2, 14.5, 14.5, 6.2))
+teile4 = [{'datei': '../sockel.stl', 'filament': 1},
+          {'datei': '../wuerfel.stl', 'filament': 2},
+          {'datei': '../schrift.stl', 'filament': 3},
+          {'datei': '../klotz.stl', 'filament': 4}]
+gleich = [{'seite': 'links', 'platz': 0, 'durchmesser': 0.4}] + \
+         [{'seite': 'rechts', 'platz': p, 'durchmesser': 0.4} for p in (1, 2, 3)]
+lager4 = [{'seite': 'rechts', 'platz': p, 'durchmesser': 0.4} for p in (1, 2, 3, 4)]
+teile5 = teile4 + [{'datei': '../klotz.stl', 'filament': 5}]
 faelle = {
     'M3': {'duesen': drei, 'filamente': [0, 1, 2], 'teile': teile},
     'M3F': {'duesen': drei, 'filamente': [0, 1, 2], 'teile': teile, 'schichthoehe': 0.28, 'feinbereich': 0.07},
@@ -76,7 +93,17 @@ faelle = {
     'N1': {'duesen': drei, 'filamente': [0, 1, 2], 'teile': teile},
     'N2': {'duesen': [drei[0]] + [{'seite': 'rechts', 'platz': p, 'durchmesser': 0.4} for p in range(1, 8)],
            'filamente': [0, 1, 2], 'teile': teile},
+    'G4': {'modus': 'je_filament', 'duesen': gleich, 'teile': teile4},
+    'G4X': {'modus': 'je_filament', 'duesen': gleich, 'filamente': [3, 2, 1, 0], 'teile': teile4},
+    'G4R': {'modus': 'je_filament', 'duesen': lager4, 'teile': teile4},
+    'G4A': {'modus': 'auto_spuelen', 'duesen': gleich, 'teile': teile4},
+    'NG1': {'modus': 'je_filament', 'duesen': gleich, 'teile': teile5},
+    'NG2': {'modus': 'je_filament', 'duesen': [dict(d, durchmesser=0.6) for d in gleich], 'teile': teile4},
 }
+# Anzahl --filament je Fall, wenn "filamente" fehlt (Gleich-Größe-Fälle)
+ANZAHL = {'G4': 4, 'G4R': 4, 'G4A': 4, 'NG1': 5, 'NG2': 4}
+# Erwarteter Platz (= group_id in slice_info.config) je Filament; None = Bambu entscheidet
+ERWARTET = {'G4': [0, 1, 2, 3], 'G4X': [3, 2, 1, 0], 'G4R': [1, 2, 3, 4], 'G4A': None}
 # Filamentprofil je Filament passend zur Düse (Volumenstrom je Durchmesser): filamente.txt, eine Zeile je --filament
 PLA = {0.2: 'Bambu PLA Basic @BBL H2C 0.2 nozzle', 0.4: 'Bambu PLA Basic @BBL H2C',
        0.6: 'Bambu PLA Basic @BBL H2C 0.6 nozzle', 0.8: 'Bambu PLA Basic @BBL H2C 0.8 nozzle'}
@@ -85,7 +112,12 @@ for fall, plan in faelle.items():
     with open(os.path.join(ziel, fall, 'plan.json'), 'w', encoding='utf-8') as h:
         json.dump(plan, h, indent=1, ensure_ascii=False)
     platz_d = {d['platz']: d['durchmesser'] for d in plan['duesen']}
+    plaetze = plan.get('filamente') or [None] * ANZAHL[fall]
     with open(os.path.join(ziel, fall, 'filamente.txt'), 'w', encoding='utf-8') as h:
-        for platz in plan['filamente']:
+        for platz in plaetze:
+            # Gleich-Größe-Fälle: Profil 0,4 (NG2 absichtlich falsch zur 0,6-Düse)
             h.write(PLA[platz_d.get(platz, 0.4)] + '\n')
+    if fall in ERWARTET:
+        with open(os.path.join(ziel, fall, 'erwartet.json'), 'w', encoding='utf-8') as h:
+            json.dump({'filament_platz': ERWARTET[fall]}, h)
 print('Modelle und Pläne in', ziel, ':', ', '.join(faelle))

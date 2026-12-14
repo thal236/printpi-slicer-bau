@@ -8,8 +8,10 @@
 //
 // Version 1: Platte 1 bzw. alle Objekte, Modell mittig aufs Bett, slicen, G-Code bzw. .gcode.3mf schreiben.
 // Keine Vorschaubilder.
-// --duesen <plan.json> (T86, Versuch): mehrere Düsengrößen am H2C (links + Lager rechts), siehe duesen.hpp und
-// docs/T86_MEHR_GROESSEN.md. Ohne --duesen verhält sich das Programm wie bisher.
+// --duesen <plan.json> (T86, Versuch): Düsen am H2C (links + Lager rechts) je Platz belegen – gleiche Größe mit
+// eigener Düse je Filament oder automatisch (wenig Spülen), mehrere Größen über den Mehrdurchmesser-Modus.
+// Siehe duesen.hpp und docs/T86_MEHR_GROESSEN.md. Ohne --duesen verhält sich das Programm wie bisher.
+// --version zeigt die Merktexte der Fähigkeiten (z. B. printpi-duesen-gleich-v1).
 
 #include "libslic3r/libslic3r.h"
 #include "libslic3r/Config.hpp"
@@ -59,6 +61,22 @@ struct Fehler : std::runtime_error {
     Fehler(int c, const std::string &m) : std::runtime_error(m), code(c) {}
 };
 
+// Merktexte der Fähigkeiten, fest im Programm (printpi sucht sie im Programmtext oder in --version/--help).
+const char *const FAEHIGKEITEN[] = {"printpi-duesen-v1", printpi::MERKTEXT_DUESEN_GLEICH};
+
+std::string faehigkeiten_text()
+{
+    std::string t;
+    for (const char *f : FAEHIGKEITEN) t += (t.empty() ? "" : " ") + std::string(f);
+    return t;
+}
+
+void version()
+{
+    std::cout << "printpi-slicer (libslic3r aus Bambu Studio)\n"
+              << "Faehigkeiten: " << faehigkeiten_text() << "\n";
+}
+
 void hilfe()
 {
     std::cout <<
@@ -77,11 +95,15 @@ void hilfe()
         "  --filament NAME     Filamentprofil, mehrfach möglich (Filament 1, 2, ...)\n"
         "  --out DATEI         Ziel: .gcode oder .gcode.3mf\n"
         "  --duesen DATEI      Düsenplan (JSON, T86-Versuch): Düsen je Platz mit Durchmesser/Typ, Filament -> Düse,\n"
-        "                      optional Teile aus eigenen Dateien (dann kein Modell nötig), Schichthöhe, Feinbereich\n"
+        "                      optional Teile aus eigenen Dateien (dann kein Modell nötig), Schichthöhe, Feinbereich.\n"
+        "                      \"modus\": je_filament (gleiche Größe, eigene Düse je Filament), auto_spuelen\n"
+        "                      (gleiche Größe, Bambu wählt mit wenig Spülen), mehrdurchmesser (mehrere Größen)\n"
         "  --log N             Protokollstufe 0..5 (Standard 1 = nur Fehler)\n"
+        "  --version           Version und Fähigkeiten (Merktexte)\n"
         "  --help              diese Hilfe\n"
         "\n"
-        "Exitcodes: 0 ok, 2 Parameter, 3 Profil, 4 Modell, 5 Bett/Platz, 6 Prüfung, 7 Slicen, 8 Export\n";
+        "Exitcodes: 0 ok, 2 Parameter, 3 Profil, 4 Modell, 5 Bett/Platz, 6 Prüfung, 7 Slicen, 8 Export\n"
+        "Fähigkeiten: " << faehigkeiten_text() << "\n";
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -399,6 +421,7 @@ int lauf(int argc, char **argv)
             return argv[++i];
         };
         if (a == "--help" || a == "-h") { hilfe(); return OK; }
+        else if (a == "--version") { version(); return OK; }
         else if (a == "--profile-dir") profil_dir = wert("--profile-dir");
         else if (a == "--resources") resources = wert("--resources");
         else if (a == "--machine") maschine = wert("--machine");
@@ -483,7 +506,7 @@ int lauf(int argc, char **argv)
     Model model;
     try {
         model = teile_aus_plan ? printpi::lade_teile(*plan) : lade_modell(eingabe, platzieren);
-        if (plan) printpi::ordne_teile_zu(*plan, model);
+        if (plan) printpi::ordne_teile_zu(*plan, model, filament_p.size());
     } catch (const std::invalid_argument &e) {
         throw Fehler(E_MODELL, e.what());
     }

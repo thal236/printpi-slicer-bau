@@ -1,4 +1,6 @@
-// printpi-slicer – Düsenplan (T86): mehrere Düsengrößen am H2C (links + Lager rechts) in einem Druck.
+// printpi-slicer – Düsenplan (T86): Düsen am H2C (links + Lager rechts) je Platz belegen.
+// Gleiche Größe: je Filament eine eigene Düse (Bambu "Nozzle Manual") oder automatisch mit wenig Spülen
+// ("Auto For Flush"), ohne Mehrdurchmesser-Modus. Mehrere Größen: Mehrdurchmesser-Modus (Patch 0001).
 // Lizenz: AGPL-3.0 (wie Bambu Studio). Beschreibung der Schnittstelle: docs/T86_MEHR_GROESSEN.md
 #pragma once
 
@@ -9,6 +11,18 @@
 #include <vector>
 
 namespace printpi {
+
+// Merktext für printpi: steht in --help und --version, damit die Fähigkeit ohne Start erkennbar ist.
+inline constexpr const char *MERKTEXT_DUESEN_GLEICH = "printpi-duesen-gleich-v1";
+
+// Wie Filamente auf Düsen kommen.
+enum class Modus {
+    JeFilament,      // "je_filament": gleiche Größe, Filament -> genau eine Düse (Platz), Bambu "Nozzle Manual"
+    AutoSpuelen,     // "auto_spuelen": gleiche Größe, Bambus Gruppierung wählt Düsen nach wenig Spülen ("Auto For Flush")
+    Mehrdurchmesser  // "mehrdurchmesser": mehrere Größen, multi_nozzle_diameter_mode (braucht Patch 0001 beim H2C)
+};
+
+const char *modus_text(Modus m);
 
 // Eine eingebaute Düse. seite: 0 = links (Extruder 1), 1 = rechts (Extruder 2, Lager).
 // platz: physischer Platz in Bambus flacher Düsenliste (links 0, rechts 1..6), = group_id im G-Code (H…).
@@ -37,8 +51,10 @@ struct Zuordnung
 
 struct DuesenPlan
 {
+    Modus                  modus = Modus::JeFilament;
     std::vector<Duese>     duesen;          // nach Seite, dann Platz sortiert
-    std::vector<int>       filament_platz;  // je Filament (1, 2, …): Platz der Düse, die es druckt
+    std::vector<int>       filament_platz;  // je Filament (1, 2, …): Platz der Düse, die es druckt (leer bei AutoSpuelen;
+                                            // bei JeFilament ohne Angabe von pruefe_gegen_drucker der Reihe nach gefüllt)
     std::vector<Teil>      teile;           // optional: Teile aus eigenen Dateien
     bool                   teile_einzeln = false; // true: jedes Teil ein eigenes Objekt; sonst ein Objekt aus Teilen
     std::vector<Zuordnung> zuordnung;       // optional: Teile eines geladenen Modells (z. B. 3MF) zuordnen
@@ -49,18 +65,19 @@ struct DuesenPlan
 // JSON lesen und prüfen. Wirft std::invalid_argument mit deutscher Meldung.
 DuesenPlan lese_duesenplan(const std::string &pfad);
 
-// Prüft den Plan gegen das Druckerprofil (Anzahl Plätze je Seite, Regelsatz für den Mehrdurchmesser-Modus).
-// Wirft std::invalid_argument.
-void pruefe_gegen_drucker(const DuesenPlan &plan, const Slic3r::DynamicPrintConfig &cfg, size_t filamente);
+// Prüft den Plan gegen das Druckerprofil (Anzahl Plätze je Seite, Durchmesser, Filamentanzahl, beim
+// Mehrdurchmesser-Modus der Regelsatz). Bei JeFilament ohne "filamente": jedes Filament bekommt der Reihe nach
+// eine eigene Düse. Wirft std::invalid_argument.
+void pruefe_gegen_drucker(DuesenPlan &plan, const Slic3r::DynamicPrintConfig &cfg, size_t filamente);
 
-// Schreibt Düsenliste je Platz, Mehrdurchmesser-Modus und Zuordnung Filament -> Seite/Durchmesser/Typ in cfg.
+// Schreibt Düsenliste je Platz, Modus und Zuordnung Filament -> Düse in cfg.
 void wende_duesenplan_an(const DuesenPlan &plan, Slic3r::DynamicPrintConfig &cfg, size_t filamente);
 
 // Lädt plan.teile als ein Objekt (Teile behalten ihre Lage zueinander) oder als einzelne Objekte.
 Slic3r::Model lade_teile(const DuesenPlan &plan);
 
 // Setzt das Filament je Teil (aus plan.teile bzw. plan.zuordnung). Wirft std::invalid_argument.
-void ordne_teile_zu(const DuesenPlan &plan, Slic3r::Model &model);
+void ordne_teile_zu(const DuesenPlan &plan, Slic3r::Model &model, size_t filamente);
 
 // plan.feinbereich: Schichthöhen-Bereich im Z-Bereich der Teile mit der feinsten Düse. Nach dem Platzieren aufrufen.
 // Gibt eine Zeile je gesetztem Bereich zurück.
