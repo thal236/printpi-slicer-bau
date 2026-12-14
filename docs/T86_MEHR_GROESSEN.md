@@ -137,6 +137,10 @@ Ganze Zahlen (`platz`, `filament`, `objekt`, `teil`) werden vorab auf Typ und Be
 Drucker mit Düsenlager (`extruder_max_nozzle_count` > 1 auf einer Seite, H2C); beim H2D gibt es einen Fehler.
 Bei `auto_spuelen` übernimmt printpi Bambus Zuordnung nach dem Slicen (`filament_map`/`_volume_map`/`_nozzle_map`),
 damit `filament_maps` in `slice_info.config` zu `group_id` passt.
+Ohne Projektdatei füllt printpi die Projektwerte je Filament auf (`filament_colour` mit festen Farben,
+`flush_volumes_matrix` je Paar 280 mm³ = `flush_volumes_vector` 140 + 140, wie Bambus
+`update_multi_material_filament_presets`). Bambu zählt die Filamente über `filament_colour`; mit nur einem Eintrag
+brach das Slicen ab. Die Spülmengen sind damit Standardwerte, nicht nach Farbe berechnet.
 
 Was ins Projekt bzw. 3MF geschrieben wird (`je_filament` / `auto_spuelen`):
 
