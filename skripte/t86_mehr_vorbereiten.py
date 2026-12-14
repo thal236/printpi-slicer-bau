@@ -23,6 +23,8 @@ Gleiche Größe (alle 0,4, ohne Mehrdurchmesser-Modus; der Workflow nimmt die Re
   G4T  je_filament, Düse geteilt: "filamente": [0, 1, 1, 2] -> Filament 2 und 3 auf Platz 1 (dort wird gespült)
   NG1  je_filament, 5 Filamente, 4 Düsen -> Fehler „zu viele Filamente“
   NG2  je_filament, Düsen 0,6 mit 0,4-Profil -> Fehler „Druckerprofil ist für“
+  NG3  je_filament, Platz 3 High Flow -> Fehler „Düsentyp“ (vorerst nur Standard)
+  NG4  auto_spuelen, Platz 2 High Flow -> Fehler „Düsentyp“ (vorerst nur Standard)
 """
 import json
 import os
@@ -106,9 +108,12 @@ faelle = {
     'G4T': {'modus': 'je_filament', 'duesen': gleich, 'filamente': [0, 1, 1, 2], 'teile': teile4},
     'NG1': {'modus': 'je_filament', 'duesen': gleich, 'teile': teile5},
     'NG2': {'modus': 'je_filament', 'duesen': [dict(d, durchmesser=0.6) for d in gleich], 'teile': teile4},
+    'NG3': {'modus': 'je_filament', 'duesen': gleich[:3] + [dict(gleich[3], typ='High Flow')], 'teile': teile4},
+    'NG4': {'modus': 'auto_spuelen', 'duesen': gleich[:2] + [dict(gleich[2], typ='High Flow'), gleich[3]],
+            'teile': teile4},
 }
 # Anzahl --filament je Fall, wenn "filamente" fehlt (Gleich-Größe-Fälle)
-ANZAHL = {'G4': 4, 'G4R': 4, 'G4A': 4, 'G3L': 3, 'NG1': 5, 'NG2': 4}
+ANZAHL = {'G4': 4, 'G4R': 4, 'G4A': 4, 'G3L': 3, 'NG1': 5, 'NG2': 4, 'NG3': 4, 'NG4': 4}
 # Erwarteter Platz (= group_id in slice_info.config) je Filament; None = Bambu entscheidet
 ERWARTET = {'G4': [0, 1, 2, 3], 'G4X': [3, 2, 1, 0], 'G4R': [1, 2, 3, 4], 'G4A': None,
             'G3L': [0, 1, 3], 'G4T': [0, 1, 1, 2]}

@@ -103,7 +103,7 @@ Beispiel 1 – vier Farben, je Farbe eine eigene 0,4-Düse (links + Lager 1–3)
     {"seite": "links",  "platz": 0, "durchmesser": 0.4},
     {"seite": "rechts", "platz": 1, "durchmesser": 0.4},
     {"seite": "rechts", "platz": 2, "durchmesser": 0.4},
-    {"seite": "rechts", "platz": 3, "durchmesser": 0.4, "typ": "High Flow"}
+    {"seite": "rechts", "platz": 3, "durchmesser": 0.4}
   ]
 }
 ```
@@ -130,6 +130,12 @@ Felder (zusätzlich zu Teil 3):
 | `filamente[]` | optional: je `--filament` der Platz; **fehlt es (oder `null`): der Reihe nach je Filament eine eigene Düse** (sortiert: links 0, dann rechts 1, 2 …) | **nicht erlaubt** (`null` geht) | Pflicht |
 | `teile[]`, `zuordnung[]`, `schichthoehe` | wie bisher | wie bisher | wie bisher |
 | `feinbereich` | nicht erlaubt | nicht erlaubt | wie bisher |
+
+**Düsentyp vorerst nur Standard** (`je_filament`, `auto_spuelen`): Bambu wählt die Profilvarianten schon beim
+Zusammenstellen der Einstellungen (`construct_full_config`) mit Typ Standard, der Plan setzt den Typ erst danach. Ein
+anderer Typ (High Flow, TPU High Flow …) würde still mit Standard-Werten slicen – printpi weist ihn ab (Exit 6,
+„Düsentyp … geht im Modus … noch nicht“; Prüffälle NG3, NG4). Bei `auto_spuelen` ist `filament_volume_map` vor dem
+Slicen Standard, wenn alle Düsen Standard sind.
 
 Fehlt links im Plan, trägt printpi bei `je_filament` das Profil-Hotend (Profilgröße, Standard) als eingebaut, aber
 unbenutzt ein. Bei `auto_spuelen` muss links im Plan stehen (Bambu darf dorthin verteilen).
