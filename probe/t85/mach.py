@@ -81,7 +81,9 @@ faelle = {
     "c_stuetzen_wuerfel": ("wuerfel.stl", {"drucker": "X1", "stuetzen": [
         {"art": "sperre", "objekt": 1, "x": 0, "y": 0, "z": 3, "groesse": {"x": 6, "y": 6, "z": 6}},
         {"art": "zwang", "objekt": 1, "x": 6, "y": 6, "z": 10, "groesse": {"x": 4, "y": 4, "z": 4}}]}),
-    "d_zwang": ("t_form.stl", {"drucker": "X1", "stuetzen": [dict(ARM_RECHTS, art="zwang")]}),
+    "d_zwang": ("t_form.stl", {"drucker": "X1", "stuetzen": [dict(ARM_RECHTS, art="zwang")]}),  # Standard nur_hier
+    "d_zwang_zusaetzlich": ("t_form.stl", {"drucker": "X1", "stuetzen": [
+        dict(ARM_RECHTS, art="zwang", modus="zusaetzlich")]}),
     "e_sperre": ("t_form.stl", {"drucker": "X1", "stuetzen": [dict(ARM_RECHTS, art="sperre")]}),
     "f_kopien_platte": ("wuerfel.stl", {"anzahl": 3, "drucker": "X1", "beschriftung": {
         "text": "{nr}", "hoehe": 6, "tiefe": 1.5, "art": "vertieft", "seite": "oben", "start": 1}}),
@@ -106,10 +108,10 @@ laeufe = [
      "erwartung": "Quader im Würfel ohne Überhang: 0 Stützen, Filament wie w_wuerfel (Quader nicht gedruckt)"},
     {"name": "t_aus", "datei": "t_form.stl", "erwartung": "T-Form, Stützen aus: 0 Stützen"},
     {"name": "t_an", "datei": "t_form.stl", "prozess": AN, "erwartung": "Stützen an: Stützen unter beiden Armen"},
-    {"name": "d_zwang", "datei": "d_zwang.3mf",
-     "erwartung": "Stützen aus im Profil, Zwang rechts (T85 schaltet am Objekt ein): Stützen > 0"},
-    {"name": "d_zwang_manuell", "datei": "d_zwang.3mf", "prozess": {"support_type": "tree(manual)"},
-     "erwartung": "nur Zwang erzeugt Stützen: > 0, weniger als t_an (nur rechter Arm)"},
+    {"name": "d_zwang_nur_hier", "datei": "d_zwang.3mf",
+     "erwartung": "Profil Stützen aus, Zwang rechts „nur hier“ (T85: enable_support + tree(manual)): nur rechter Arm"},
+    {"name": "d_zwang_zusaetzlich", "datei": "d_zwang_zusaetzlich.3mf",
+     "erwartung": "Zwang rechts „zusätzlich“ (Art aus Profil tree(auto)): beide Arme, etwa wie t_an"},
     {"name": "e_sperre_an", "datei": "e_sperre.3mf", "prozess": AN,
      "erwartung": "Stützen an, Sperre rechts: weniger als t_an (nur linker Arm)"},
     {"name": "f_kopien_platte", "datei": "f_kopien_platte.3mf",
