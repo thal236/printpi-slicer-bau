@@ -1,0 +1,114 @@
+# T86 – mehr als zwei Düsengrößen am H2C (links + Lager rechts). Nur Slicen, KEIN Druck, keine Druckerverbindung.
+# Baut printpi-slicer (schlank) mit dem Patch-Satz patches/t86-mehr/ und slict Sockel + Würfel + Schrift:
+#   M3   links 0,4 / Lager 0,2 (Schrift) / Lager 0,6 (Würfel) – 3 Größen, Prozess 0,20 mm
+#   M3F  wie M3, Prozess 0,28 mm, Feinbereich 0,07 mm nur im Z-Bereich der Schrift
+#   M2   Gegenprobe 2 Größen (links 0,4, Lager 0,6)
+#   N1   wie M3 ohne H2C-Regelsatz (Patch 0001 zurückgenommen) – Fehler erwartet
+#   N2   7 Düsen rechts – Fehler erwartet
+# Auswertung (skripte/t86_mehr_auswerten.py): T-/Düsenwechsel, angekündigte Durchmesser, Linienbreiten und
+# Schichthöhen je Werkzeug, Fehlermeldungen, slice_info.config. Bericht als Artefakt t86-mehr-bericht.
+# Start nur von Hand (kostet Actions-Minuten, ubuntu-24.04-arm; mit Abhängigkeits-Cache ca. 1–2 h, ohne deutlich mehr):
+#   gh workflow run t86-mehr.yml --ref claude/t86-mehr-groessen -f tag=v02.09.02.65
+name: t86-mehr
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Bambu-Studio-Version (Release-Tag)"
+        required: true
+        default: "v02.09.02.65"
+
+concurrency:
+  group: t86-mehr
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  bau-und-slice:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Platz schaffen
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL || true
+          df -h / ; nproc
+
+      - name: Offiziellen Quelltext holen
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          git clone --depth 1 --branch "$TAG" https://github.com/bambulab/BambuStudio.git bs
+          cd bs && git log -1 --format='%H %cs' | tee ../quelle.txt
+
+      - name: Systempakete (offizielles Skript)
+        run: cd bs && sudo ./BuildLinux.sh -u
+
+      # Gleicher Schlüssel wie bau.yml: ein vorhandener Abhängigkeits-Cache wird mitbenutzt.
+      - name: Cache Abhängigkeiten
+        uses: actions/cache@v4
+        with:
+          path: bs/deps/build/destdir
+          key: deps-${{ inputs.tag }}-arm64-${{ hashFiles('skripte/deps.sh', 'skripte/compiler-filter.sh') }}
+
+      - name: Abhängigkeiten bauen
+        run: bash skripte/deps.sh schlank
+
+      - name: Patch-Satz t86-mehr anwenden
+        run: |
+          set -euo pipefail
+          cd bs
+          for p in ../patches/t86-mehr/*.patch; do echo "Patch: $p"; patch -p1 --forward < "$p"; done
+          jq -r '.printer_models | keys[]' resources/info/multi_nozzle_rules.json
+
+      - name: printpi-slicer bauen (schlank, mit Patches)
+        run: bash skripte/bauen.sh schlank
+
+      - name: Slicen (Fälle M3, M3F, M2, N1, N2)
+        run: |
+          set -uo pipefail
+          BIN=$(find bs/build -maxdepth 4 -type f -perm -u+x -name 'printpi-slicer' | head -1)
+          [ -n "$BIN" ] || { echo "printpi-slicer nicht gebaut"; exit 1; }
+          P=bs/resources/profiles/BBL
+          python3 -I skripte/t86_mehr_vorbereiten.py t86
+          # N1: Ressourcen ohne H2C-Regelsatz (Originaldatei aus dem Bambu-Commit)
+          mkdir -p /tmp/res-ohne/info && cp -r bs/resources/. /tmp/res-ohne/
+          git -C bs show HEAD:resources/info/multi_nozzle_rules.json > /tmp/res-ohne/info/multi_nozzle_rules.json
+          for f in M3 M3F M2 N1 N2; do
+            mapfile -t FIL < "t86/$f/filamente.txt"
+            ARGS=()
+            for x in "${FIL[@]}"; do ARGS+=(--filament "$x"); done
+            RES=bs/resources
+            [ "$f" = N1 ] && RES=/tmp/res-ohne
+            echo "== Fall $f"
+            /usr/bin/time -v timeout 900 "$BIN" --profile-dir "$P" --resources "$RES" \
+              --machine "Bambu Lab H2C 0.4 nozzle" --process "0.20mm Standard @BBL H2C" "${ARGS[@]}" \
+              --duesen "t86/$f/plan.json" --out "t86/$f/aus.gcode.3mf" --log 2 > "t86/$f/slice.log" 2>&1
+            echo $? > "t86/$f/exitcode.txt"
+            echo "Exitcode: $(cat "t86/$f/exitcode.txt")"
+            grep -E "FEHLER|Warnung|Düsenplan|erwartet|Feinbereich|Fertig|Maximum resident|Elapsed" "t86/$f/slice.log" | head -30
+          done
+          # Kein Abbruch bei Slice-Fehlern: die Auswertung soll alle Fälle zeigen.
+          exit 0
+
+      - name: Auswerten
+        if: always()
+        run: |
+          python3 -I skripte/t86_mehr_auswerten.py t86 t86/t86_mehr_bericht.md
+          cat t86/t86_mehr_bericht.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Bericht hochladen
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: t86-mehr-bericht
+          path: |
+            t86/
+            quelle.txt
+            ergebnis/
+          if-no-files-found: ignore
+          retention-days: 30
