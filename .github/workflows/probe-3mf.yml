@@ -43,6 +43,7 @@ jobs:
         env:
           ORDNER: ${{ inputs.ordner }}
         run: |
+          set +e   # jeden Fall slicen, auch wenn einer scheitert
           mkdir -p ergebnis
           BIN=/tmp/p/printpi-slicer/printpi-slicer; P=/tmp/p/printpi-slicer/resources/profiles/BBL
           {
