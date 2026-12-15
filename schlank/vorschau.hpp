@@ -52,6 +52,8 @@ struct Bild {
 // Rendert die Szene. supersampling 1 = ohne Kantenglättung, 2 = 2x2 Abtastwerte je Pixel.
 // Für Pick und OhneLicht wird immer ohne Glättung gerendert (die Werte sind Kennungen, keine Farben).
 // Speicher: (breite*supersampling) * (hoehe*supersampling) * 8 Byte vorübergehend, plus das Ergebnis.
+// Kanten über 2048 Pixel oder 0 ergeben ein leeres Bild (0x0). Ecken mit NaN/Inf und Dreiecke außerhalb des Bildes
+// werden übersprungen; wirft außer std::bad_alloc nichts.
 Bild rendere(const Szene &szene, Ansicht ansicht, Modus modus, unsigned breite, unsigned hoehe, unsigned supersampling = 2);
 
 } // namespace printpi::vorschau
