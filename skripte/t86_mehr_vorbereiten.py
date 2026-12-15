@@ -23,8 +23,23 @@ Gleiche Größe (alle 0,4, ohne Mehrdurchmesser-Modus; der Workflow nimmt die Re
   G4T  je_filament, Düse geteilt: "filamente": [0, 1, 1, 2] -> Filament 2 und 3 auf Platz 1 (dort wird gespült)
   NG1  je_filament, 5 Filamente, 4 Düsen -> Fehler „zu viele Filamente“
   NG2  je_filament, Düsen 0,6 mit 0,4-Profil -> Fehler „Druckerprofil ist für“
-  NG3  je_filament, Platz 3 High Flow -> Fehler „Düsentyp“ (vorerst nur Standard)
-  NG4  auto_spuelen, Platz 2 High Flow -> Fehler „Düsentyp“ (vorerst nur Standard)
+  NG3  je_filament, rechts Typ „TPU High Flow“ (gibt es am H2C rechts nicht) -> Fehler „gibt es rechts nicht“
+  NG4  auto_spuelen, gemischte Typen (Platz 2 High Flow) -> Fehler „nur mit einem Düsentyp“
+  NG5  verschiedene Größen ohne "modus" -> Fehler „gleicher Größe“ (Mehrdurchmesser nur ausdrücklich, pp4)
+pp4 Probe-Slices (docs/PP4_BERICHT.md; Mehrdurchmesser braucht Patch 0001, im pp4-Release enthalten):
+  P1   links 0,4 / rechts 0,6 (mehrdurchmesser)
+  P2   = M3 (links 0,4, Lager 0,2 + 0,6)
+  P3   Standard + High Flow gleicher Größe (je_filament): links 0,4 Std, Lager 1 = 0,4 HF, Lager 2 = 0,4 Std
+  P3L  High Flow links, Standard rechts (je_filament)
+  P3A  alle Düsen High Flow (auto_spuelen)
+  P4   0,4 Standard links + 0,6 High Flow rechts (mehrdurchmesser)
+  P5   zwei gleiche Düsen im Lager (0,6 auf Platz 1 und 2) + 0,2 (mehrdurchmesser)
+  P6   mit Stützen und Reinigungsturm (mehrdurchmesser, Prozess mit Stützen, Teil mit Überhang)
+  U1   Nutzer-H2C: links 0,4, rechts montiert 0,4 (Vortek-Platz 6), Vortek 1–3 0,4, 4–5 0,6 (mehrdurchmesser)
+  U2   Nutzer-H2C nur 0,4-Düsen (links, 1–3, 6), 5 Filamente je eigene Düse (je_filament)
+  U3   wie U2, auto_spuelen mit Filamentweiche
+  W1   Filamentweiche, je_filament gleiche Größe (wie G4)
+  W2   Filamentweiche + mehrdurchmesser (wie P1)
 """
 import json
 import os
@@ -81,6 +96,8 @@ teile = [{'datei': '../sockel.stl', 'filament': 1},
 drei = [{'seite': 'links', 'platz': 0, 'durchmesser': 0.4, 'typ': 'Standard'},
         {'seite': 'rechts', 'platz': 1, 'durchmesser': 0.2, 'typ': 'Standard'},
         {'seite': 'rechts', 'platz': 2, 'durchmesser': 0.6, 'typ': 'Standard'}]
+# Fünfter Teil (pp4): Säule mit Arm, der frei über dem Sockel hängt (braucht Stützen)
+schreibe_stl('arm.stl', quader(-12, 10.5, 1.2, -8, 14.5, 12) + quader(-8, 10.5, 10, 8, 14.5, 12))
 # Vierter Teil für die Gleich-Größe-Fälle: Klotz auf der Sockelecke
 schreibe_stl('klotz.stl', quader(10.5, 10.5, 1.2, 14.5, 14.5, 6.2))
 teile4 = [{'datei': '../sockel.stl', 'filament': 1},
@@ -93,12 +110,47 @@ lager4 = [{'seite': 'rechts', 'platz': p, 'durchmesser': 0.4} for p in (1, 2, 3,
 teile5 = teile4 + [{'datei': '../klotz.stl', 'filament': 5}]
 teile3 = teile4[:3]
 luecke = [gleich[0], gleich[1], gleich[3]]  # links 0, rechts 1 und 3 (Platz 2 leer)
+teile2 = [{'datei': '../sockel.stl', 'filament': 1}, {'datei': '../wuerfel.stl', 'filament': 2}]
+teile3b = teile4[:3]  # Sockel F1, Würfel F2, Schrift F3
+teile_u = teile4 + [{'datei': '../arm.stl', 'filament': 5}]
+teile_p6 = [{'datei': '../sockel.stl', 'filament': 1}, {'datei': '../wuerfel.stl', 'filament': 2},
+            {'datei': '../schrift.stl', 'filament': 3}, {'datei': '../arm.stl', 'filament': 1}]
+
+
+def duese(seite, platz, d, typ='Standard'):
+    return {'seite': seite, 'platz': platz, 'durchmesser': d, 'typ': typ}
+
+
+nutzer = [duese('links', 0, 0.4)] + [duese('rechts', p, 0.4) for p in (1, 2, 3)] + \
+         [duese('rechts', p, 0.6) for p in (4, 5)] + [duese('rechts', 6, 0.4)]
+nutzer_04 = [d for d in nutzer if d['durchmesser'] == 0.4]
+mix = 'mehrdurchmesser'
 faelle = {
-    'M3': {'duesen': drei, 'filamente': [0, 1, 2], 'teile': teile},
-    'M3F': {'duesen': drei, 'filamente': [0, 1, 2], 'teile': teile, 'schichthoehe': 0.28, 'feinbereich': 0.07},
-    'M2': {'duesen': [drei[0], drei[2]], 'filamente': [0, 0, 2], 'teile': teile},
-    'N1': {'duesen': drei, 'filamente': [0, 1, 2], 'teile': teile},
-    'N2': {'duesen': [drei[0]] + [{'seite': 'rechts', 'platz': p, 'durchmesser': 0.4} for p in range(1, 8)],
+    'P1': {'modus': mix, 'duesen': [duese('links', 0, 0.4), duese('rechts', 1, 0.6)], 'filamente': [0, 1], 'teile': teile2},
+    'P3': {'modus': 'je_filament', 'duesen': [duese('links', 0, 0.4), duese('rechts', 1, 0.4, 'High Flow'),
+                                              duese('rechts', 2, 0.4)], 'filamente': [0, 1, 2], 'teile': teile3b},
+    'P3L': {'modus': 'je_filament', 'duesen': [duese('links', 0, 0.4, 'High Flow'), duese('rechts', 1, 0.4)],
+            'filamente': [0, 1], 'teile': teile2},
+    'P3A': {'modus': 'auto_spuelen', 'duesen': [duese('links', 0, 0.4, 'High Flow'), duese('rechts', 1, 0.4, 'High Flow'),
+                                                duese('rechts', 2, 0.4, 'High Flow')], 'teile': teile3b},
+    'P4': {'modus': mix, 'duesen': [duese('links', 0, 0.4), duese('rechts', 1, 0.6, 'High Flow')], 'filamente': [0, 1],
+           'teile': teile2},
+    'P5': {'modus': mix, 'duesen': [duese('links', 0, 0.4), duese('rechts', 1, 0.6), duese('rechts', 2, 0.6),
+                                    duese('rechts', 3, 0.2)], 'filamente': [0, 1, 3, 2], 'teile': teile4},
+    'P6': {'modus': mix, 'duesen': [duese('links', 0, 0.4), duese('rechts', 1, 0.6), duese('rechts', 2, 0.2)],
+           'filamente': [0, 1, 2], 'teile': teile_p6},
+    'U1': {'modus': mix, 'duesen': nutzer, 'filamente': [0, 4, 1, 5], 'teile': teile4},
+    'U2': {'modus': 'je_filament', 'duesen': nutzer_04, 'teile': teile_u},
+    'U3': {'modus': 'auto_spuelen', 'duesen': nutzer_04, 'teile': teile_u, 'filamentweiche': True},
+    'W1': {'modus': 'je_filament', 'duesen': gleich, 'teile': teile4, 'filamentweiche': True},
+    'W2': {'modus': mix, 'duesen': [duese('links', 0, 0.4), duese('rechts', 1, 0.6)], 'filamente': [0, 1], 'teile': teile2,
+           'filamentweiche': True},
+    'NG5': {'duesen': [duese('links', 0, 0.4), duese('rechts', 1, 0.6)], 'filamente': [0, 1], 'teile': teile2},
+    'M3': {'modus': mix, 'duesen': drei, 'filamente': [0, 1, 2], 'teile': teile},
+    'M3F': {'modus': mix, 'duesen': drei, 'filamente': [0, 1, 2], 'teile': teile, 'schichthoehe': 0.28, 'feinbereich': 0.07},
+    'M2': {'modus': mix, 'duesen': [drei[0], drei[2]], 'filamente': [0, 0, 2], 'teile': teile},
+    'N1': {'modus': mix, 'duesen': drei, 'filamente': [0, 1, 2], 'teile': teile},
+    'N2': {'modus': mix, 'duesen': [drei[0]] + [{'seite': 'rechts', 'platz': p, 'durchmesser': 0.4} for p in range(1, 8)],
            'filamente': [0, 1, 2], 'teile': teile},
     'G4': {'modus': 'je_filament', 'duesen': gleich, 'teile': teile4},
     'G4X': {'modus': 'je_filament', 'duesen': gleich, 'filamente': [3, 2, 1, 0], 'teile': teile4},
@@ -108,15 +160,20 @@ faelle = {
     'G4T': {'modus': 'je_filament', 'duesen': gleich, 'filamente': [0, 1, 1, 2], 'teile': teile4},
     'NG1': {'modus': 'je_filament', 'duesen': gleich, 'teile': teile5},
     'NG2': {'modus': 'je_filament', 'duesen': [dict(d, durchmesser=0.6) for d in gleich], 'teile': teile4},
-    'NG3': {'modus': 'je_filament', 'duesen': gleich[:3] + [dict(gleich[3], typ='High Flow')], 'teile': teile4},
+    'NG3': {'modus': 'je_filament', 'duesen': gleich[:3] + [dict(gleich[3], typ='TPU High Flow')], 'teile': teile4},
     'NG4': {'modus': 'auto_spuelen', 'duesen': gleich[:2] + [dict(gleich[2], typ='High Flow'), gleich[3]],
             'teile': teile4},
 }
 # Anzahl --filament je Fall, wenn "filamente" fehlt (Gleich-Größe-Fälle)
-ANZAHL = {'G4': 4, 'G4R': 4, 'G4A': 4, 'G3L': 3, 'NG1': 5, 'NG2': 4, 'NG3': 4, 'NG4': 4}
+ANZAHL = {'G4': 4, 'G4R': 4, 'G4A': 4, 'G3L': 3, 'NG1': 5, 'NG2': 4, 'NG3': 4, 'NG4': 4, 'P3A': 3, 'U2': 5, 'U3': 5,
+          'W1': 4}
 # Erwarteter Platz (= group_id in slice_info.config) je Filament; None = Bambu entscheidet
 ERWARTET = {'G4': [0, 1, 2, 3], 'G4X': [3, 2, 1, 0], 'G4R': [1, 2, 3, 4], 'G4A': None,
-            'G3L': [0, 1, 3], 'G4T': [0, 1, 1, 2]}
+            'G3L': [0, 1, 3], 'G4T': [0, 1, 1, 2],
+            'P3': [0, 1, 2], 'P3L': [0, 1], 'P3A': None, 'U2': [0, 1, 2, 3, 6], 'U3': None, 'W1': [0, 1, 2, 3]}
+# Prozess mit Stützen (P6): wird im Workflow mit profil_flach.py aufgelöst (prozess.json -> prozess_flach.json)
+PROZESS = {'P6': {'type': 'process', 'name': 'printpi pp4 Stuetzen H2C', 'inherits': '0.20mm Standard @BBL H2C',
+                  'enable_support': '1', 'support_type': 'normal(auto)'}}
 # Filamentprofil je Filament passend zur Düse (Volumenstrom je Durchmesser): filamente.txt, eine Zeile je --filament
 PLA = {0.2: 'Bambu PLA Basic @BBL H2C 0.2 nozzle', 0.4: 'Bambu PLA Basic @BBL H2C',
        0.6: 'Bambu PLA Basic @BBL H2C 0.6 nozzle', 0.8: 'Bambu PLA Basic @BBL H2C 0.8 nozzle'}
@@ -134,6 +191,9 @@ for fall, plan in faelle.items():
         for platz in plaetze:
             # Gleich-Größe-Fälle: Profil 0,4 (NG2 absichtlich falsch zur 0,6-Düse)
             h.write(PLA[platz_d.get(platz, 0.4)] + '\n')
+    if fall in PROZESS:
+        with open(os.path.join(ziel, fall, 'prozess.json'), 'w', encoding='utf-8') as h:
+            json.dump(PROZESS[fall], h, indent=1, ensure_ascii=False)
     if fall in ERWARTET:
         with open(os.path.join(ziel, fall, 'erwartet.json'), 'w', encoding='utf-8') as h:
             json.dump({'filament_platz': ERWARTET[fall]}, h)

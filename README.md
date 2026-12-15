@@ -57,16 +57,20 @@ Herunterladen, nur als Ergebnis der Bau-Läufe unter *Actions* (90 Tage).
 Dieses Repo enthält nur Bau- und Messskripte. Bambu Studio ist eine Marke von Bambu Lab; dieses Projekt gehört nicht
 zu Bambu Lab.
 
-## T86 Düsen am H2C
+## T86 / pp4 Düsen am H2C
 
-- **T86 mehr Düsengrößen am H2C** (Versuch, **nicht** im Release) (links + Lager rechts, z. B. 0,4 / 0,2 / 0,6 in einem Druck):
-  `printpi-slicer --duesen <plan.json>`, Patch-Satz `patches/t86-mehr/`, Workflow `t86-mehr.yml` (nur von Hand).
-  Befunde, Schnittstelle und Risiken: `docs/T86_MEHR_GROESSEN.md`. Kein Druck ohne Freigabe. Im Release (ohne
-  Patch 0001) endet `"modus": "mehrdurchmesser"` mit klarer Meldung (Exit 6).
-- **T86 gleiche Größe** (im Release; je Filament eine eigene Düse, mehrere gleich große Düsen am H2C): `--duesen` mit
-  `"modus": "je_filament"` oder `"auto_spuelen"` (auch `"auto"`), ohne Patch. `bau.yml` prüft das mit dem
-  Release-Paket (Fälle G4, G4X, G4A, NG1); passt `group_id` nicht zum Plan, gibt es kein Release. Merktext im Programm: `printpi-duesen-gleich-v1`
-  (`printpi-slicer --version`). Abschnitt „Gleiche Größe“ in `docs/T86_MEHR_GROESSEN.md`.
+- **pp4 Düsen-Mix** (im Release, am Gerät noch zu prüfen): verschiedene Größen und Typen (Standard/High Flow) in einem
+  Druck, links ≠ rechts und mehrere Düsen im Lager: `printpi-slicer --duesen <plan.json>` mit `"modus": "mehrdurchmesser"`.
+  Braucht `patches/0001` (H2C-Regelsatz) und `0002`, seit pp4 im normalen Bau (`patches/README.md`). Typ je Düse
+  (`"typ": "High Flow"`) geht in allen Modi; `auto_spuelen` nur mit einem Typ für alle Düsen. `"filamentweiche": true`
+  = Filamentweiche (Track Switch) eingebaut und bereit. Merktext: `printpi-duesen-mix-v1`.
+  `bau.yml` slict die Probe-Fälle (P1–P6, M3, U1–U3, W1/W2, Fehlerfälle) und prüft G-Code und `slice_info.config`;
+  bei Abweichung kein Release. Bericht: `docs/PP4_BERICHT.md`.
+- **Gleiche Größe** (je Filament eine eigene Düse, mehrere gleich große Düsen am H2C): `--duesen` mit
+  `"modus": "je_filament"` (Standard, wenn `"modus"` fehlt) oder `"auto_spuelen"` (auch `"auto"`). Merktext
+  `printpi-duesen-gleich-v1`. Abschnitt „Gleiche Größe“ in `docs/T86_MEHR_GROESSEN.md`.
+- **Bisherige Drucke bleiben gleich:** `bau.yml` slict Würfel/Pilz und die Gleich-Größe-Pläne mit dem Release pp3 und
+  dem neuen Programm und vergleicht den G-Code Byte für Byte (`skripte/pp3_vergleich.py`).
 
 ## Versionen und Aktualität
 
