@@ -421,6 +421,10 @@ void ergaenze_extruder(DynamicPrintConfig &cfg, size_t filamente)
 // Nur Modellteile (keine Modifier), Farbe je Teil aus filament_colour nach Extruder-Zuordnung, gemalte
 // Mehrfarb-Flächen (mmu_segmentation_facets) je Filament wie GLVolume::simple_render.
 // Die Netze werden nicht kopiert; nur gemalte Flächen brauchen eigene Dreieckslisten.
+// Gezeichnet werden nur Instanzen, die auch gedruckt werden (is_printable: druckbar und ganz im Druckraum), wie bei
+// Bambu (is_volume_in_plate_boundingbox). Ein Teil neben dem Bett würde sonst den Bildausschnitt verzerren.
+// Pick-Kennung = inst->id().id: dieselbe Zahl schreibt store_bbs_3mf als identify_id (ohne SaveStrategy::UseLoadedId)
+// und der G-Code als Objekt-Label (get_labeled_id, use_loaded_id_for_label bleibt hier false).
 // ---------------------------------------------------------------------------------------------
 struct Vorschaubilder {
     ThumbnailData no_light, top, pick;
@@ -469,12 +473,16 @@ void rendere_vorschau(const Model &model, const DynamicPrintConfig &cfg, Thumbna
             int ext = vol->extruder_id();
             if (ext <= 0) ext = 1;
             const std::vector<indexed_triangle_set> *teile = nullptr;
+            const bool wird_gedruckt = std::any_of(obj->instances.begin(), obj->instances.end(),
+                                                   [](const ModelInstance *i) { return i->is_printable(); });
+            if (!wird_gedruckt) continue;
             if (!vol->mmu_segmentation_facets.empty() && anz_farben > 1) {
                 gemalt.emplace_back();
                 vol->mmu_segmentation_facets.get_facets(*vol, gemalt.back());
                 teile = &gemalt.back();
             }
             for (const ModelInstance *inst : obj->instances) {
+                if (!inst->is_printable()) continue;
                 const Transform3d m  = inst->get_matrix() * vol->get_matrix();
                 const uint32_t    id = uint32_t(inst->get_labeled_id()); // = identify_id in slice_info und Objekt-Label im G-Code
                 if (!teile) {
@@ -484,7 +492,7 @@ void rendere_vorschau(const Model &model, const DynamicPrintConfig &cfg, Thumbna
                 // Index 0 = ungemalt (Teil-Extruder), Index k = Filament k (zu groß -> Filament 1), wie GLVolume::simple_render
                 for (size_t k = 0; k < teile->size(); ++k) {
                     if ((*teile)[k].indices.empty()) continue;
-                    int e = (k == 0) ? ext : (k <= anz_farben ? int(k) : 1);
+                    int e = (k == 0) ? (size_t(ext) <= anz_farben ? ext : 1) : (k <= anz_farben ? int(k) : 1);
                     szene.netze.push_back(netz((*teile)[k], m, e, id));
                 }
             }

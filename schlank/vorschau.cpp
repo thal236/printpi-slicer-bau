@@ -28,6 +28,7 @@ inline double dot(const V3 &a, const V3 &b) { return a.x * b.x + a.y * b.y + a.z
 inline V3     cross(const V3 &a, const V3 &b) { return {a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x}; }
 
 constexpr double EPS = 1e-4; // BuildVolume::SceneEpsilon (= EPSILON)
+constexpr unsigned MAX_KANTE = 2048; // größte Bildkante in Pixeln (Bambu braucht 512)
 
 // Licht aus thumbnail.vs (Kameraraum)
 const V3      LICHT_OBEN{-0.4574957, 0.4574957, 0.7624929};
@@ -45,6 +46,8 @@ inline V3 welt(const double *m, const float *p)
     return {m[0] * p[0] + m[1] * p[1] + m[2] * p[2] + m[3], m[4] * p[0] + m[5] * p[1] + m[6] * p[2] + m[7],
             m[8] * p[0] + m[9] * p[1] + m[10] * p[2] + m[11]};
 }
+
+inline bool endlich(const V3 &p) { return std::isfinite(p.x) && std::isfinite(p.y) && std::isfinite(p.z); }
 
 inline double det3(const double *m)
 {
@@ -77,8 +80,10 @@ bool huelle(const Szene &s, V3 &mn, V3 &mx)
     mx = {-inf, -inf, -inf};
     bool etwas = false;
     for (const Netz &n : s.netze) {
+        if (!n.ecken) continue;
         for (size_t i = 0; i < n.anz_ecken; ++i) {
             V3 p = welt(n.matrix, n.ecken + 3 * i);
+            if (!endlich(p)) continue; // kaputte Ecke (NaN/Inf) darf den Ausschnitt nicht zerstören
             mn = {std::min(mn.x, p.x), std::min(mn.y, p.y), std::min(mn.z, p.z)};
             mx = {std::max(mx.x, p.x), std::max(mx.y, p.y), std::max(mx.z, p.z)};
             etwas = true;
@@ -115,10 +120,11 @@ Farbe lies_farbe(const std::string &text)
 Bild rendere(const Szene &szene, Ansicht ansicht, Modus modus, unsigned breite, unsigned hoehe, unsigned supersampling)
 {
     Bild bild;
+    // Größe begrenzen: schützt vor Überlauf und vor zu viel Speicher (4096² * 2² * 8 Byte wäre schon 512 MB).
+    if (breite == 0 || hoehe == 0 || breite > MAX_KANTE || hoehe > MAX_KANTE) return bild; // 0x0 = ungültig
     bild.breite = breite;
     bild.hoehe  = hoehe;
     bild.rgba.assign(size_t(breite) * hoehe * 4, 0); // durchsichtiger Hintergrund (0,0,0,0)
-    if (breite == 0 || hoehe == 0) return bild;
 
     const unsigned ss = (modus == Modus::Licht) ? std::clamp(supersampling, 1u, 4u) : 1u;
     const unsigned W = breite * ss, H = hoehe * ss;
@@ -131,7 +137,7 @@ Bild rendere(const Szene &szene, Ansicht ansicht, Modus modus, unsigned breite, 
         k.zur_kamera = {0, 0, 1};
         double bx = (szene.bett_max_x - szene.bett_min_x) + 2 * EPS;
         double by = (szene.bett_max_y - szene.bett_min_y) + 2 * EPS;
-        if (bx <= 0 || by <= 0) return bild;
+        if (!(bx > 0 && by > 0) || !std::isfinite(bx) || !std::isfinite(by)) return bild;
         k.mitte = {(szene.bett_min_x + szene.bett_max_x) / 2, (szene.bett_min_y + szene.bett_max_y) / 2, 0};
         k.zoom  = std::min(std::min(double(breite) / bx, double(hoehe) / by), 250.0) * ss; // Camera::max_zoom
     } else {
@@ -157,9 +163,10 @@ Bild rendere(const Szene &szene, Ansicht ansicht, Modus modus, unsigned breite, 
             lo_y = std::min(lo_y, dot(d, k.oben)), hi_y = std::max(hi_y, dot(d, k.oben));
         }
         double bx = (hi_x - lo_x) * 1.025, by = (hi_y - lo_y) * 1.025;
-        if (bx <= 0 || by <= 0) return bild;
+        if (!(bx > 0 && by > 0)) return bild;
         k.zoom = std::min(double(breite) / bx, double(hoehe) / by) * ss;
     }
+    if (!std::isfinite(k.zoom) || k.zoom <= 0 || !endlich(k.mitte)) return bild;
 
     // --- Puffer: 4 Byte Farbe + 4 Byte Tiefe je Abtastwert ------------------------------------------
     std::vector<uint8_t> farbe(size_t(W) * H * 4, 0);
@@ -194,6 +201,7 @@ Bild rendere(const Szene &szene, Ansicht ansicht, Modus modus, unsigned breite, 
                 continue;
             V3 p[3];
             for (int i = 0; i < 3; ++i) p[i] = welt(netz.matrix, netz.ecken + 3 * size_t(idx[i]));
+            if (!endlich(p[0]) || !endlich(p[1]) || !endlich(p[2])) continue;
 
             V3     n   = cross(p[1] - p[0], p[2] - p[0]);
             double len = std::sqrt(dot(n, n));
@@ -228,13 +236,19 @@ Bild rendere(const Szene &szene, Ansicht ansicht, Modus modus, unsigned breite, 
                 wz[i] = p[i].z;
             }
             double flaeche = (sx[1] - sx[0]) * (sy[2] - sy[0]) - (sx[2] - sx[0]) * (sy[1] - sy[0]);
-            if (flaeche == 0) continue;
-            int x0 = std::max(0, int(std::floor(std::min({sx[0], sx[1], sx[2]}))));
-            int x1 = std::min(int(W) - 1, int(std::ceil(std::max({sx[0], sx[1], sx[2]}))));
-            int y0 = std::max(0, int(std::floor(std::min({sy[0], sy[1], sy[2]}))));
-            int y1 = std::min(int(H) - 1, int(std::ceil(std::max({sy[0], sy[1], sy[2]}))));
+            if (!std::isfinite(flaeche) || flaeche == 0) continue;
+            // Erst in double auf das Bild begrenzen, dann nach int: riesige Koordinaten (Teil weit neben dem Bett)
+            // wären bei der Umwandlung sonst undefiniert.
+            const double lx = std::min({sx[0], sx[1], sx[2]}), hx = std::max({sx[0], sx[1], sx[2]});
+            const double ly = std::min({sy[0], sy[1], sy[2]}), hy = std::max({sy[0], sy[1], sy[2]});
+            if (hx < 0 || hy < 0 || lx > double(W) || ly > double(H)) continue; // ganz außerhalb des Bildes
+            const int    x0  = int(std::floor(std::max(lx, 0.0)));
+            const int    x1  = int(std::min(std::ceil(hx), double(W) - 1));
+            const int    y0  = int(std::floor(std::max(ly, 0.0)));
+            const int    y1  = int(std::min(std::ceil(hy), double(H) - 1));
             if (x0 > x1 || y0 > y1) continue;
             const double inv = 1.0 / flaeche;
+            if (!std::isfinite(inv)) continue;
 
             for (int y = y0; y <= y1; ++y) {
                 double py = y + 0.5;
