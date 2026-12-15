@@ -1,6 +1,7 @@
 // printpi-slicer – Düsenplan (T86): Düsen am H2C (links + Lager rechts) je Platz belegen.
 // Gleiche Größe: je Filament eine eigene Düse (Bambu "Nozzle Manual") oder automatisch mit wenig Spülen
-// ("Auto For Flush"), ohne Mehrdurchmesser-Modus. Mehrere Größen: Mehrdurchmesser-Modus (Patch 0001).
+// ("Auto For Flush"), ohne Mehrdurchmesser-Modus. Mehrere Größen: Mehrdurchmesser-Modus (Patch 0001), nur wenn der
+// Plan "modus": "mehrdurchmesser" sagt. Düsentypen Standard/High Flow je Düse (pp4), Filamentweiche (Track Switch).
 // Lizenz: AGPL-3.0 (wie Bambu Studio). Beschreibung der Schnittstelle: docs/T86_MEHR_GROESSEN.md
 #pragma once
 
@@ -14,6 +15,9 @@ namespace printpi {
 
 // Merktext für printpi: steht in --help und --version, damit die Fähigkeit ohne Start erkennbar ist.
 inline constexpr const char *MERKTEXT_DUESEN_GLEICH = "printpi-duesen-gleich-v1";
+// pp4: verschiedene Größen und Typen (Standard/High Flow) in einem Druck, links ≠ rechts und mehrere Düsen im Lager,
+// dazu "filamentweiche" im Plan. Ohne diesen Merktext kann der Slicer nur gleiche Größe und Typ Standard.
+inline constexpr const char *MERKTEXT_DUESEN_MIX = "printpi-duesen-mix-v1";
 
 // Wie Filamente auf Düsen kommen.
 enum class Modus {
@@ -60,6 +64,8 @@ struct DuesenPlan
     std::vector<Zuordnung> zuordnung;       // optional: Teile eines geladenen Modells (z. B. 3MF) zuordnen
     double                 schichthoehe = 0.; // 0 = aus dem Prozessprofil
     double                 feinbereich  = 0.; // > 0: diese Schichthöhe nur im Z-Bereich der Teile mit der feinsten Düse
+    bool                   filamentweiche = false; // Filamentweiche (Track Switch) eingebaut und bereit: wie Bambu Studio
+                                                   // has_filament_switcher + enable_filament_dynamic_map
 };
 
 // JSON lesen und prüfen. Wirft std::invalid_argument mit deutscher Meldung.
@@ -69,6 +75,13 @@ DuesenPlan lese_duesenplan(const std::string &pfad);
 // Mehrdurchmesser-Modus der Regelsatz). Bei JeFilament ohne "filamente": jedes Filament bekommt der Reihe nach
 // eine eigene Düse. Wirft std::invalid_argument.
 void pruefe_gegen_drucker(DuesenPlan &plan, const Slic3r::DynamicPrintConfig &cfg, size_t filamente);
+
+// Düsentyp je Seite vor PresetBundle::construct_full_config: Bambu wählt dort die Profilvarianten (Drucker, Prozess,
+// Filament) nach nozzle_volume_type/extruder_nozzle_stats und Typ je Filament. Nur nötig, wenn der Plan einen anderen
+// Typ als Standard hat (sonst bleibt alles wie bisher). Gibt true zurück, wenn projekt/seiten/typen gesetzt wurden und
+// construct_full_config damit neu aufgerufen werden muss. Nach pruefe_gegen_drucker aufrufen.
+bool setze_typen_vorab(const DuesenPlan &plan, Slic3r::DynamicPrintConfig &projekt, std::vector<int> &seiten,
+                       std::vector<int> &typen, size_t filamente);
 
 // Schreibt Düsenliste je Platz, Modus und Zuordnung Filament -> Düse in cfg.
 void wende_duesenplan_an(const DuesenPlan &plan, Slic3r::DynamicPrintConfig &cfg, size_t filamente);

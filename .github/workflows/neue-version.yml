@@ -26,6 +26,16 @@ jobs:
           set -euo pipefail
           TAG=$(gh release view -R bambulab/BambuStudio --json tagName --jq .tagName)
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          # pp4: Hat Bambu den H2C selbst im Mehrdurchmesser-Regelsatz? Dann Patch 0001 streichen (Weg a, docs/PP4_BERICHT.md).
+          for REF in "$TAG" master; do
+            if curl -fsSL "https://raw.githubusercontent.com/bambulab/BambuStudio/${REF}/resources/info/multi_nozzle_rules.json" \
+                | jq -e '.printer_models | has("Bambu Lab H2C")' > /dev/null; then
+              echo "H2C in multi_nozzle_rules.json? **ja** ($REF) – Patch 0001 streichen, Bambus Werte nehmen" >> "$GITHUB_STEP_SUMMARY"
+              echo "::warning::Bambu Studio $REF hat den H2C im Mehrdurchmesser-Regelsatz – Patch 0001 prüfen/streichen"
+            else
+              echo "H2C in multi_nozzle_rules.json? nein ($REF)" >> "$GITHUB_STEP_SUMMARY"
+            fi
+          done
           if gh release list -R "$REPO" --limit 200 --json tagName --jq '.[].tagName' | grep -q "^${TAG}-pp"; then
             echo "neu=false" >> "$GITHUB_OUTPUT"; echo "Bambu Studio $TAG: schon vorhanden" >> "$GITHUB_STEP_SUMMARY"
           else

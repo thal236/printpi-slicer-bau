@@ -10,7 +10,15 @@
 // und den Mehrdurchmesser-Modus (multi_nozzle_diameter_mode, filament_diameter_map). Die Bambu-CLI füllt beim H2C
 // nur Anzahl und Typ je Platz, nicht den Durchmesser; dann gilt ein Durchmesser je Extruder. Hier wird die Liste
 // vollständig gefüllt, damit jede Düse ihren eigenen Durchmesser hat (has_authoritative_per_slot_nozzle_diameters).
-// Für den H2C braucht der Modus zusätzlich den Regelsatz aus patches/t86-mehr/0001.
+// Für den H2C braucht der Modus zusätzlich den Regelsatz aus patches/0001 (pp4: im normalen Bau).
+// Der Modus gilt nur, wenn der Plan ausdrücklich "modus": "mehrdurchmesser" sagt; ohne "modus" gilt je_filament.
+//
+// Düsentyp (pp4): Standard und High Flow je Düse. Bambu wählt die Profilvarianten (Drucker/Prozess/Filament) schon in
+// construct_full_config nach nozzle_volume_type, extruder_nozzle_stats und Typ je Filament; setze_typen_vorab liefert
+// diese Werte vorher (nur bei Typen außer Standard, damit Standard-Pläne unverändert bleiben).
+//
+// Filamentweiche (Track Switch, pp4): "filamentweiche": true setzt wie Bambu Studio bei verbundener, bereiter Weiche
+// has_filament_switcher und enable_filament_dynamic_map (Plater.cpp: beide = is_fila_switch_ready()).
 
 #include "duesen.hpp"
 
@@ -212,19 +220,19 @@ DuesenPlan lese_duesenplan(const std::string &pfad)
                   [](const Duese &a, const Duese &b) { return a.seite != b.seite ? a.seite < b.seite : a.platz < b.platz; });
 
         // ---- Modus ----
-        // Ohne Angabe: eine Größe -> je_filament, mehrere Größen -> mehrdurchmesser (wie bisher).
-        if (j.contains("modus")) {
+        // Ohne Angabe: je_filament. Mehrdurchmesser nur ausdrücklich (pp4), damit bisherige Pläne unverändert bleiben.
+        if (j.contains("modus") && !j["modus"].is_null()) {
             if (!j["modus"].is_string()) fehler("\"modus\" muss ein Text sein");
             plan.modus = modus_aus_text(j["modus"].get<std::string>());
         } else
-            plan.modus = alle_gleich_gross(plan.duesen) ? Modus::JeFilament : Modus::Mehrdurchmesser;
+            plan.modus = Modus::JeFilament;
         if (plan.modus != Modus::Mehrdurchmesser && !alle_gleich_gross(plan.duesen)) {
             std::set<std::string> groessen;
             for (const Duese &d : plan.duesen) groessen.insert(format_diameter_to_str(d.durchmesser));
             std::string liste;
             for (const std::string &g : groessen) liste += (liste.empty() ? "" : ", ") + g;
             fehler(std::string("Modus ") + modus_text(plan.modus) + " geht nur mit Düsen gleicher Größe, der Plan hat " + liste +
-                   " mm. Für verschiedene Größen \"modus\": \"mehrdurchmesser\" senden (beim H2C nur mit Patch 0001 gebaut)");
+                   " mm. Für verschiedene Größen \"modus\": \"mehrdurchmesser\" senden");
         }
         if (plan.modus == Modus::AutoSpuelen &&
             std::none_of(plan.duesen.begin(), plan.duesen.end(), [](const Duese &d) { return d.seite == 0; }))
@@ -288,6 +296,12 @@ DuesenPlan lese_duesenplan(const std::string &pfad)
             fehler("\"schichthoehe\"/\"feinbereich\" in mm (0 < h <= 1)");
         if (plan.feinbereich > 0. && plan.modus != Modus::Mehrdurchmesser)
             fehler("\"feinbereich\" nur bei mehreren Größen (modus mehrdurchmesser); bei gleicher Größe \"schichthoehe\" nutzen");
+
+        // ---- Filamentweiche ----
+        if (j.contains("filamentweiche") && !j["filamentweiche"].is_null()) {
+            if (!j["filamentweiche"].is_boolean()) fehler("\"filamentweiche\" muss true oder false sein");
+            plan.filamentweiche = j["filamentweiche"].get<bool>();
+        }
     } catch (const nlohmann::json::exception &e) {
         fehler(std::string("falscher Wertetyp (") + e.what() + ")");
     }
@@ -321,6 +335,20 @@ void pruefe_gegen_drucker(DuesenPlan &plan, const DynamicPrintConfig &cfg, size_
         if (anzahl > max_s)
             fehler(seite_text(s) + " sind höchstens " + std::to_string(max_s) + " Düse(n) möglich");
     }
+    // Düsentyp je Seite: nur, was das Druckerprofil als Variante kennt (H2C: links Standard/High Flow/E3D High Flow,
+    // rechts Standard/High Flow; extruder_variant_list). Sonst würde Bambu still die erste Variante nehmen.
+    if (const auto *varianten = cfg.option<ConfigOptionStrings>("extruder_variant_list"))
+        for (const Duese &d : plan.duesen) {
+            if (size_t(d.seite) >= varianten->values.size()) continue;
+            const std::string liste = varianten->values[d.seite];
+            bool gefunden = false;
+            std::stringstream ss(liste);
+            for (std::string v; std::getline(ss, v, ',');)
+                if (v == "Direct Drive " + typ_text(d.typ) || v == "Bowden " + typ_text(d.typ)) gefunden = true;
+            if (!gefunden)
+                fehler("Düsentyp \"" + typ_text(d.typ) + "\" gibt es " + seite_text(d.seite) + " nicht (Platz " + std::to_string(d.platz) +
+                       "; Profil kennt dort: " + liste + ")");
+        }
     if (plan.modus == Modus::Mehrdurchmesser) {
         if (plan.filament_platz.size() != filamente)
             fehler("\"filamente\" hat " + std::to_string(plan.filament_platz.size()) + " Einträge, es gibt aber " +
@@ -328,17 +356,16 @@ void pruefe_gegen_drucker(DuesenPlan &plan, const DynamicPrintConfig &cfg, size_
         if (!supports_multi_nozzle_diameter_mode(cfg))
             fehler("Druckermodell \"" + cfg.opt_string("printer_model") +
                    "\" hat keinen Mehrdurchmesser-Regelsatz (resources/info/multi_nozzle_rules.json). "
-                   "Für den H2C nur mit Patch patches/t86-mehr/0001 gebaut. Bei gleich großen Düsen "
+                   "Für den H2C nur mit Patch patches/0001 gebaut. Bei gleich großen Düsen "
                    "\"modus\": \"je_filament\" nutzen (ohne Patch).");
     } else {
-        // Vorerst nur Typ Standard: construct_full_config wählt die Profilvarianten (Filament, Prozess) schon mit
-        // nozzle_volume_type = Standard, der Plan setzt den Typ erst danach (PrintConfig.cpp ~10220). High Flow, TPU …
-        // würden still mit Standard-Werten slicen. Darum lieber abweisen (Exit 6).
-        for (const Duese &d : plan.duesen)
-            if (d.typ != nvtStandard)
-                fehler("Düsentyp \"" + typ_text(d.typ) + "\" (" + seite_text(d.seite) + ", Platz " + std::to_string(d.platz) +
-                       ") geht im Modus " + modus_text(plan.modus) + " noch nicht – die Profilwerte wären die für Standard. "
-                       "Vorerst nur Düsentyp Standard eintragen");
+        // auto_spuelen: Bambu wählt die Seite je Filament erst beim Slicen; die Profilvariante je Filament steht aber
+        // schon vorher fest (setze_typen_vorab). Darum dort nur ein Typ für alle Düsen.
+        if (plan.modus == Modus::AutoSpuelen)
+            for (const Duese &d : plan.duesen)
+                if (d.typ != plan.duesen.front().typ)
+                    fehler("Modus auto_spuelen geht nur mit einem Düsentyp für alle Düsen (Plan: \"" + typ_text(plan.duesen.front().typ) +
+                           "\" und \"" + typ_text(d.typ) + "\"). Gemischte Typen mit \"modus\": \"je_filament\" oder \"mehrdurchmesser\"");
         // Ohne Mehrdurchmesser-Modus nutzt Bambu nur Düsen mit dem Druckdurchmesser des Profils
         // (ToolOrdering.cpp 1986–1993: andere Düsen werden installed = false).
         const double profil = primary_nozzle_diameter(cfg);
@@ -370,6 +397,39 @@ void pruefe_gegen_drucker(DuesenPlan &plan, const DynamicPrintConfig &cfg, size_
     for (const Zuordnung &z : plan.zuordnung)
         if (size_t(z.filament) > filamente)
             fehler("Zuordnung: Filament " + std::to_string(z.filament) + " gibt es nicht (" + std::to_string(filamente) + " --filament)");
+}
+
+bool setze_typen_vorab(const DuesenPlan &plan, DynamicPrintConfig &projekt, std::vector<int> &seiten, std::vector<int> &typen,
+                       size_t filamente)
+{
+    if (std::all_of(plan.duesen.begin(), plan.duesen.end(), [](const Duese &d) { return d.typ == nvtStandard; })) return false;
+    // Typen je Seite wie in wende_duesenplan_an (fehlt links im Plan, ist dort ein Standard-Hotend eingebaut).
+    std::vector<std::map<NozzleVolumeType, int>> statistik(2);
+    std::vector<std::set<int>>                   seitentypen(2);
+    for (const Duese &d : plan.duesen) {
+        ++statistik[d.seite][d.typ];
+        seitentypen[d.seite].insert(int(d.typ));
+    }
+    if (seitentypen[0].empty()) {
+        ++statistik[0][nvtStandard];
+        seitentypen[0].insert(int(nvtStandard));
+    }
+    std::vector<int> nvt(2, int(nvtStandard));
+    for (int s = 0; s < 2; ++s)
+        if (!seitentypen[s].empty()) nvt[s] = seitentypen[s].size() == 1 ? *seitentypen[s].begin() : int(nvtHybrid);
+    projekt.option<ConfigOptionEnumsGeneric>("nozzle_volume_type", true)->values = nvt;
+    if (print_config_def.has("extruder_nozzle_stats"))
+        projekt.option<ConfigOptionStrings>("extruder_nozzle_stats", true)->values = save_extruder_nozzle_stats_to_string(statistik);
+    // Seite und Typ je Filament: daraus wählt construct_full_config die Filament-Variante.
+    seiten.assign(filamente, 1);
+    typen.assign(filamente, int(plan.duesen.front().typ)); // auto_spuelen: ein Typ für alle Düsen (pruefe_gegen_drucker)
+    if (plan.modus != Modus::AutoSpuelen)
+        for (size_t i = 0; i < filamente && i < plan.filament_platz.size(); ++i)
+            if (const Duese *d = duese_auf_platz(plan.duesen, plan.filament_platz[i])) {
+                seiten[i] = d->seite + 1;
+                typen[i]  = int(d->typ);
+            }
+    return true;
 }
 
 void wende_duesenplan_an(const DuesenPlan &plan, DynamicPrintConfig &cfg, size_t filamente)
@@ -440,10 +500,9 @@ void wende_duesenplan_an(const DuesenPlan &plan, DynamicPrintConfig &cfg, size_t
         // Bambus Gruppierung (FilamentGroup::calc_filament_group_for_flush) verteilt die Filamente auf die Düsen
         // der Liste und schreibt filament_map/_volume_map/_nozzle_map nach dem Slicen zurück.
         cfg.set_key_value("filament_map_mode", new ConfigOptionEnum<FilamentMapMode>(fmmAutoForFlush));
-        // Typ je Filament: alle Düsen Standard -> Standard (Hybrid ergäbe je Filament „unsupported NozzleVolumeType=2“).
-        const bool alle_standard =
-            std::all_of(duesen.begin(), duesen.end(), [](const Duese &d) { return d.typ == nvtStandard; });
-        vmap.assign(filamente, int(alle_standard ? nvtStandard : nvtHybrid));
+        // Typ je Filament: der eine Typ aller Düsen (pruefe_gegen_drucker; Hybrid ergäbe je Filament
+        // „unsupported NozzleVolumeType=2“).
+        vmap.assign(filamente, int(duesen.front().typ));
     } else {
         // je_filament: "Nozzle Manual", filament_nozzle_map = Index in der Düsenliste (= Platz). Seite und Typ müssen
         // zur Düse passen, sonst deutet Print::resolve_manual_nozzle_map die Werte als alte Gruppen-Schlüssel um.
@@ -460,6 +519,15 @@ void wende_duesenplan_an(const DuesenPlan &plan, DynamicPrintConfig &cfg, size_t
     }
 
     if (plan.schichthoehe > 0.) cfg.set_key_value("layer_height", new ConfigOptionFloat(plan.schichthoehe));
+
+    // Filamentweiche: wie Bambu Studio, wenn der verbundene Drucker die Weiche eingebaut und bereit meldet
+    // (Plater.cpp: has_filament_switcher = enable_filament_dynamic_map = is_fila_switch_ready()). Wirkung in
+    // libslic3r: keine AMS-Grenze je Seite beim Gruppieren (ToolOrdering.cpp), dynamische Düsenzuordnung bei
+    // auto_spuelen (Print::is_dynamic_group_reorder, nicht im Mehrdurchmesser-Modus), Turm-/PETG-Sonderwege.
+    if (plan.filamentweiche) {
+        cfg.set_key_value("has_filament_switcher", new ConfigOptionBool(true));
+        cfg.set_key_value("enable_filament_dynamic_map", new ConfigOptionBool(true));
+    }
 }
 
 Model lade_teile(const DuesenPlan &plan)
@@ -581,6 +649,17 @@ std::string plan_text(const DuesenPlan &plan, const DynamicPrintConfig &cfg)
     }
     if (plan.modus == Modus::AutoSpuelen)
         t << "  Filamente -> Düsen: Bambus Gruppierung (Auto For Flush, wenig Spülen); Ergebnis in slice_info.config (group_id)\n";
+    if (plan.filamentweiche) t << "  Filamentweiche: ja (has_filament_switcher, enable_filament_dynamic_map)\n";
+    // Diagnose: womit libslic3r rechnet (Profilvarianten nach Typ)
+    auto ints = [&cfg](const char *k) {
+        std::string r;
+        if (const auto *o = cfg.option(k)) r = o->serialize();
+        return r;
+    };
+    t << "  Werte: nozzle_volume_type=" << ints("nozzle_volume_type") << " extruder_nozzle_stats=" << ints("extruder_nozzle_stats")
+      << " filament_map=" << ints("filament_map") << " filament_volume_map=" << ints("filament_volume_map")
+      << " filament_nozzle_map=" << ints("filament_nozzle_map") << " filament_extruder_variant=" << ints("filament_extruder_variant")
+      << " print_extruder_variant=" << ints("print_extruder_variant") << "\n";
     if (plan.modus == Modus::JeFilament) {
         std::map<int, std::vector<size_t>> je_platz;
         for (size_t i = 0; i < plan.filament_platz.size(); ++i) je_platz[plan.filament_platz[i]].push_back(i + 1);

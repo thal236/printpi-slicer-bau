@@ -1,5 +1,9 @@
 # T86 – Mehr als zwei Düsengrößen am H2C (links + Lager rechts)
 
+> **Stand pp4 (15.12.2026):** Patches 0001/0002 liegen jetzt in `patches/` und sind im normalen Bau (`pi`, `schlank`).
+> Der Workflow `t86-mehr.yml` ist entfallen; alle Fälle laufen in `bau.yml` (Schritt „Düsenfälle prüfen“). Mehrdurchmesser
+> nur noch mit ausdrücklichem `"modus": "mehrdurchmesser"`. Bericht: `docs/PP4_BERICHT.md`.
+
 Stand 14.12.2026. **Nur Quellcode-Analyse, Patches und ein vorbereiteter Workflow – kein Druck.**
 Neu (Zweig `claude/t86-gleiche-groesse`): Abschnitt **„Gleiche Größe“** – je Filament eigene Düse ohne
 Mehrdurchmesser-Modus, Merktext `printpi-duesen-gleich-v1`.

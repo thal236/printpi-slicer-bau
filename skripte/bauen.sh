@@ -1,15 +1,16 @@
 #!/usr/bin/env bash
 # Bambu Studio bauen. voll: Original, unverändert (Referenz). pi: gleicher Code, für den Pi 4 (Cortex-A72) übersetzt.
 # Ohne Fensteroberfläche geht es nicht: das Kommandozeilenprogramm nutzt GUI-Klassen (PartPlate, Camera, GLCanvas …).
-# Öffentliche Patches aus patches/*.patch werden bei pi angewandt (patches/ruhend/ wird nicht angewandt).
-# schlank: eigenes Programm printpi-slicer (schlank/), linkt nur libslic3r; Bambus Quelltext bleibt unverändert,
-#          nur src/CMakeLists.txt bekommt eine Zeile add_subdirectory(printpi-slicer).
+# Öffentliche Patches aus patches/*.patch werden bei pi und schlank angewandt (pp4: 0001 H2C-Mehrdurchmesser-Regelsatz,
+# 0002 Durchmesser über filament_map); voll bleibt das unveränderte Original (Referenz). patches/ruhend/ nie.
+# schlank: eigenes Programm printpi-slicer (schlank/), linkt nur libslic3r; dazu src/CMakeLists.txt mit einer Zeile
+#          add_subdirectory(printpi-slicer).
 set -euo pipefail
 V="$1"
 mkdir -p ergebnis
 eval "$(bash skripte/filter-an.sh)"
 cd bs
-if [ "$V" = pi ]; then
+if [ "$V" = pi ] || [ "$V" = schlank ]; then
   for p in ../patches/*.patch; do [ -e "$p" ] || continue; echo "Patch: $p"; patch -p1 --forward < "$p"; done
 fi
 ARGS="-DCMAKE_BUILD_TYPE=Release -DBBL_RELEASE_TO_PUBLIC=1 -DBBL_INTERNAL_TESTING=0 -DSLIC3R_STATIC=1 -DSLIC3R_GTK=3"

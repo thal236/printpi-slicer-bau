@@ -9,10 +9,11 @@
 // Version 1: Platte 1 bzw. alle Objekte, Modell mittig aufs Bett, slicen, G-Code bzw. .gcode.3mf schreiben.
 // In die .gcode.3mf kommen Vorschaubilder aus dem eigenen Software-Renderer (vorschau.cpp, ohne OpenGL);
 // abschaltbar mit --ohne-vorschau.
-// --duesen <plan.json> (T86, Versuch): Düsen am H2C (links + Lager rechts) je Platz belegen – gleiche Größe mit
-// eigener Düse je Filament oder automatisch (wenig Spülen), mehrere Größen über den Mehrdurchmesser-Modus.
-// Siehe duesen.hpp und docs/T86_MEHR_GROESSEN.md. Ohne --duesen verhält sich das Programm wie bisher.
-// --version zeigt die Merktexte der Fähigkeiten (z. B. printpi-duesen-gleich-v1).
+// --duesen <plan.json>: Düsen am H2C (links + Lager rechts) je Platz belegen – gleiche Größe mit eigener Düse je
+// Filament oder automatisch (wenig Spülen); pp4: mehrere Größen ("modus": "mehrdurchmesser", Patch 0001), Typen
+// Standard/High Flow je Düse, Filamentweiche. Siehe duesen.hpp, docs/T86_MEHR_GROESSEN.md, docs/PP4_BERICHT.md.
+// Ohne --duesen verhält sich das Programm wie bisher.
+// --version zeigt die Merktexte der Fähigkeiten (z. B. printpi-duesen-gleich-v1, printpi-duesen-mix-v1).
 
 #include "libslic3r/libslic3r.h"
 #include "libslic3r/Config.hpp"
@@ -65,7 +66,7 @@ struct Fehler : std::runtime_error {
 };
 
 // Merktexte der Fähigkeiten, fest im Programm (printpi sucht sie im Programmtext oder in --version/--help).
-const char *const FAEHIGKEITEN[] = {"printpi-duesen-v1", printpi::MERKTEXT_DUESEN_GLEICH};
+const char *const FAEHIGKEITEN[] = {"printpi-duesen-v1", printpi::MERKTEXT_DUESEN_GLEICH, printpi::MERKTEXT_DUESEN_MIX};
 
 std::string faehigkeiten_text()
 {
@@ -98,10 +99,11 @@ void hilfe()
         "  --filament NAME     Filamentprofil, mehrfach möglich (Filament 1, 2, ...)\n"
         "  --out DATEI         Ziel: .gcode oder .gcode.3mf\n"
         "  --ohne-vorschau     keine Vorschaubilder in die .gcode.3mf schreiben\n"
-        "  --duesen DATEI      Düsenplan (JSON, T86-Versuch): Düsen je Platz mit Durchmesser/Typ, Filament -> Düse,\n"
-        "                      optional Teile aus eigenen Dateien (dann kein Modell nötig), Schichthöhe, Feinbereich.\n"
-        "                      \"modus\": je_filament (gleiche Größe, eigene Düse je Filament), auto_spuelen\n"
-        "                      (gleiche Größe, Bambu wählt mit wenig Spülen), mehrdurchmesser (mehrere Größen)\n"
+        "  --duesen DATEI      Düsenplan (JSON): Düsen je Platz mit Durchmesser/Typ (Standard, High Flow), Filament ->\n"
+        "                      Düse, optional Teile aus eigenen Dateien (dann kein Modell nötig), Schichthöhe, Feinbereich.\n"
+        "                      \"modus\": je_filament (Standard; gleiche Größe, eigene Düse je Filament), auto_spuelen\n"
+        "                      (gleiche Größe, Bambu wählt mit wenig Spülen), mehrdurchmesser (mehrere Größen, nur\n"
+        "                      ausdrücklich). \"filamentweiche\": true = Track Switch eingebaut und bereit\n"
         "  --log N             Protokollstufe 0..5 (Standard 1 = nur Fehler)\n"
         "  --version           Version und Fähigkeiten (Merktexte)\n"
         "  --help              diese Hilfe\n"
@@ -654,6 +656,13 @@ int lauf(int argc, char **argv)
         // Nur Fehler aus dem Düsenplan (std::invalid_argument) sind Exit 6, alles andere bleibt Exit 3.
         try {
             printpi::pruefe_gegen_drucker(*plan, cfg, filament_p.size());
+            // Typen außer Standard: Profilvarianten neu wählen lassen (Typ je Seite und je Filament vorab).
+            DynamicPrintConfig projekt = bundle.project_config;
+            std::vector<int>   seiten, typen;
+            if (printpi::setze_typen_vorab(*plan, projekt, seiten, typen, filament_p.size())) {
+                cfg = PresetBundle::construct_full_config(drucker, prozess_p, projekt, filament_p, true, seiten, typen);
+                cfg.normalize_fdm();
+            }
             printpi::wende_duesenplan_an(*plan, cfg, filament_p.size());
         } catch (const std::invalid_argument &e) {
             throw Fehler(E_PRUEFUNG, e.what());
