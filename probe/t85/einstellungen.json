@@ -1,0 +1,65 @@
+{
+ "laeufe": [
+  {
+   "name": "wuerfel_stl",
+   "datei": "wuerfel.stl",
+   "erwartung": "Bezug: Würfel 20 mm, 0 Stützen"
+  },
+  {
+   "name": "w_wuerfel",
+   "datei": "w_wuerfel.3mf",
+   "erwartung": "wie wuerfel_stl (Filament ±1 %), Lage aus Platte 1"
+  },
+  {
+   "name": "b_erhaben_gedreht",
+   "datei": "b_erhaben_gedreht.3mf",
+   "erwartung": "ok, 30 mm hoch + Schrift"
+  },
+  {
+   "name": "c_stuetzen_wuerfel",
+   "datei": "c_stuetzen_wuerfel.3mf",
+   "erwartung": "Quader im Würfel ohne Überhang: 0 Stützen, Filament wie w_wuerfel (Quader nicht gedruckt)"
+  },
+  {
+   "name": "t_aus",
+   "datei": "t_form.stl",
+   "erwartung": "T-Form, Stützen aus: 0 Stützen"
+  },
+  {
+   "name": "t_an",
+   "datei": "t_form.stl",
+   "prozess": {
+    "enable_support": "1"
+   },
+   "erwartung": "Stützen an: Stützen unter beiden Armen"
+  },
+  {
+   "name": "d_zwang_nur_hier",
+   "datei": "d_zwang.3mf",
+   "erwartung": "Profil Stützen aus, Zwang rechts „nur hier“ (T85: enable_support + tree(manual)): nur rechter Arm"
+  },
+  {
+   "name": "d_zwang_zusaetzlich",
+   "datei": "d_zwang_zusaetzlich.3mf",
+   "erwartung": "Zwang rechts „zusätzlich“ (Art aus Profil tree(auto)): beide Arme, etwa wie t_an"
+  },
+  {
+   "name": "e_sperre_an",
+   "datei": "e_sperre.3mf",
+   "prozess": {
+    "enable_support": "1"
+   },
+   "erwartung": "Stützen an, Sperre rechts: weniger als t_an (nur linker Arm)"
+  },
+  {
+   "name": "f_kopien_platte",
+   "datei": "f_kopien_platte.3mf",
+   "erwartung": "3 Objekte, Lage wie in der Datei (kein Neu-Anordnen)"
+  },
+  {
+   "name": "g_drei_ohne_platte",
+   "datei": "g_drei_ohne_platte.3mf",
+   "erwartung": "3 Würfel ohne Platte, alle an derselben Stelle: Slicer ordnet an, 3 Objekte, Exit 0"
+  }
+ ]
+}

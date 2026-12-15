@@ -1,0 +1,56 @@
+# Probe: fertige 3MF-Dateien (z. B. aus printpi T85 „Modell anpassen“) mit dem schlanken Slicer slicen
+# und auswerten (skripte/probe.py: Exitcode, Objekte und ihre Lage, Schichten, Stützen, Filament). Kein Neubau,
+# nimmt programm-schlank eines Bau-Laufs.
+# Start: gh workflow run probe-3mf.yml -f lauf=<run-id> -f ordner=probe/t85
+name: probe-3mf
+
+on:
+  workflow_dispatch:
+    inputs:
+      lauf:
+        description: "Run-ID des Bau-Laufs mit dem Artefakt programm-schlank"
+        required: true
+      ordner:
+        description: "Ordner im Repo mit den .3mf/.stl-Dateien"
+        required: true
+        default: "probe/t85"
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  probe:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: programm-schlank
+          run-id: ${{ inputs.lauf }}
+          github-token: ${{ github.token }}
+          path: programm
+      - name: Auspacken und Profile flach
+        run: |
+          mkdir -p /tmp/p
+          tar -C /tmp/p -xJf "$(find programm -name paket2.tar.xz | head -1)"
+          P=/tmp/p/printpi-slicer/resources/profiles/BBL
+          python3 -I skripte/profil_flach.py "$P" machine "Bambu Lab X1 Carbon 0.4 nozzle.json" /tmp/m.json
+          python3 -I skripte/profil_flach.py "$P" process "0.20mm Standard @BBL X1C.json" /tmp/pr.json
+          python3 -I skripte/profil_flach.py "$P" filament "Bambu PLA Basic @BBL X1C.json" /tmp/f.json
+          ldd /tmp/p/printpi-slicer/printpi-slicer | grep 'not found' || echo "alle Bibliotheken gefunden"
+      - name: Slicen und auswerten
+        env:
+          ORDNER: ${{ inputs.ordner }}
+        run: |
+          # Läufe aus $ORDNER/einstellungen.json (Prozess-Abweichungen je Lauf), Lage-Soll aus erwartet.json
+          python3 -I skripte/probe.py /tmp/p/printpi-slicer/printpi-slicer /tmp/p/printpi-slicer/resources/profiles/BBL \
+            /tmp/m.json /tmp/pr.json /tmp/f.json "$ORDNER" ergebnis
+          cat ergebnis/probe.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: probe-ergebnis
+          path: ergebnis/
+          retention-days: 14

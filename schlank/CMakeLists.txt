@@ -8,6 +8,7 @@
 add_executable(printpi-slicer
     printpi-slicer.cpp
     vorschau.cpp
+    duesen.cpp
     nanosvg-impl.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../slic3r/Utils/Http.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../slic3r/Utils/BBLUtil.cpp
