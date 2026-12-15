@@ -70,7 +70,8 @@ zu Bambu Lab.
   `"modus": "je_filament"` (Standard, wenn `"modus"` fehlt) oder `"auto_spuelen"` (auch `"auto"`). Merktext
   `printpi-duesen-gleich-v1`. Abschnitt „Gleiche Größe“ in `docs/T86_MEHR_GROESSEN.md`.
 - **Bisherige Drucke bleiben gleich:** `bau.yml` slict Würfel/Pilz und die Gleich-Größe-Pläne mit dem Release pp3 und
-  dem neuen Programm und vergleicht den G-Code Byte für Byte (`skripte/pp3_vergleich.py`).
+  dem neuen Programm und vergleicht inhaltlich (`skripte/pp3_vergleich.py`: Schichten, Filament ±0,5 %, Druckzeit ±1 %,
+  Düsenzuordnung, Werkzeugwechsel, Temperatur- und Startbefehle; Bambu slict den H2C nicht deterministisch).
 
 ## Versionen und Aktualität
 

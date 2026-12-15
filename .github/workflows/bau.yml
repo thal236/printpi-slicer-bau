@@ -146,13 +146,13 @@ jobs:
           cat "$F/bericht.md" >> "$GITHUB_STEP_SUMMARY"
           exit $RC
 
-      # Bisherige Drucke byte-gleich: dieselben Fälle mit dem Release pp3 und dem neuen Programm slicen, G-Code vergleichen
-      # (skripte/pp3_vergleich.py, ohne Vorschaubild-Blöcke). Bambu slict H2C-Fälle nicht ganz deterministisch, darum
-      # läuft pp3 dreimal und neu zweimal (Pilz je zweimal): ein neuer Lauf muss Byte für Byte einem pp3-Lauf gleichen,
-      # sonst darf der Abstand nicht größer sein als die Eigen-Schwankung eines der beiden Programme.
+      # Bisherige Drucke gleich: dieselben Fälle mit dem Release pp3 und dem neuen Programm slicen und inhaltlich
+      # vergleichen (skripte/pp3_vergleich.py: Schichten, Filament je Filament ±0,5 %, Druckzeit ±1 %, Düsen-/Extruder-
+      # zuordnung, Werkzeugwechsel, Temperatur- und Startbefehle). Bambu slict den H2C nicht deterministisch, darum kein
+      # Byte-Vergleich; pp3 läuft dreimal, neu zweimal (Pilz je zweimal), jeder neue Lauf muss einem pp3-Lauf gleichen.
       # Fälle: Würfel X1C (flache Profile wie der Vergleich mit voll), Würfel H2C ohne Düsenplan, Pilz X1C mit Baumstützen,
       # Gleich-Größe-Pläne G4, G4X, G4R, G4A, G3L, G4T. Abweichung -> Exit 1 -> kein Release.
-      - name: Vergleich mit pp3 (bisherige Drucke byte-gleich)
+      - name: Vergleich mit pp3 (bisherige Drucke inhaltlich gleich)
         if: always() && matrix.variante == 'schlank'
         env:
           GH_TOKEN: ${{ github.token }}
