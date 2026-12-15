@@ -11,7 +11,7 @@ G-Code-Vergleich). Unterordner (z. B. `patches/ruhend/`) werden nie angewandt.
 
 Wirkung nur, wenn ein Düsenplan es verlangt: der Mehrdurchmesser-Modus gilt nur bei `printpi-slicer --duesen` mit
 `"modus": "mehrdurchmesser"` (`schlank/duesen.cpp`). Für Drucke ohne Düsenplan und für gleiche Größe ändert sich nichts;
-`bau.yml` prüft das gegen das Release pp3 (Schritt „Vergleich mit pp3“, Byte für Byte).
+`bau.yml` prüft das gegen das Release pp3 (Schritt „Vergleich mit pp3“, inhaltlich).
 
 Patch 0001 streichen, sobald Bambu den H2C selbst in `multi_nozzle_rules.json` hat (`neue-version.yml` meldet das).
 Herkunft und Lizenz stehen im Kopf jedes Patches (AGPL-3.0). Hintergrund: `docs/T86_MEHR_GROESSEN.md`,
