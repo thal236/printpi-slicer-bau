@@ -13,7 +13,7 @@ Nur Slicen über GitHub Actions, kein Druck, kein Release. PR #9 (Zweig `claude/
 | Filamentweiche | `"filamentweiche": true` setzt `has_filament_switcher` und `enable_filament_dynamic_map` wie Bambu Studio bei verbundener, bereiter Weiche |
 | Merktext | `printpi-duesen-mix-v1` in `--version`/`--help` (dazu weiter `printpi-duesen-gleich-v1`) |
 | Diagnose | Protokollzeile `Werte:` (Typ je Seite, `extruder_nozzle_stats`, `filament_map`/`_volume_map`/`_nozzle_map`, Profilvarianten) |
-| `bau.yml` | Schritt „Düsenfälle prüfen (Release-Paket, pp4)“ mit allen Fällen unten; Schritt „Vergleich mit pp3“ (Byte für Byte); Auslöser `pull_request`. `t86-mehr.yml` entfällt. |
+| `bau.yml` | Schritt „Düsenfälle prüfen (Release-Paket, pp4)“ mit allen Fällen unten; Schritt „Vergleich mit pp3“ (inhaltlich, siehe unten); Auslöser `pull_request`. `t86-mehr.yml` entfällt. |
 | `neue-version.yml` | Zeile „H2C in multi_nozzle_rules.json?“ für den neuen Tag und `master`, bei „ja“ Warnung: Patch 0001 streichen (Weg a) |
 
 ### Plan-Format (Ergänzungen pp4)
@@ -57,14 +57,14 @@ Belegt aus dem Quelltext (`v02.09.02.65`, nur gelesen):
 
 ## Probe-Slices (Lauf siehe unten)
 
-Lauf 49641356427 (PR #9, erster Stand), Variante `schlank`, Release-Paket mit Patch 0001/0002. Alle Fälle ohne Drucker.
+Lauf 49641356427 (PR #9, erster Stand), bestätigt in Lauf 49659724131 (grün), Variante `schlank`, Release-Paket mit Patch 0001/0002. Alle Fälle ohne Drucker.
 Prüfung: `skripte/t86_mehr_auswerten.py` (G-Code + `slice_info.config`).
 
 | Fall | Inhalt | Ergebnis |
 |---|---|---|
 | P1 | links 0,4 / rechts 0,6 | ok – group_id [0, 1], Mehrdurchmesser-Modus 1, 1 Wechsel |
 | M3 (= P2) | links 0,4, Lager 0,2 + 0,6 | ok – drei Größen, group_id [0, 1, 2] |
-| M3F | wie M3, Prozess 0,28, Feinbereich 0,07 | **Befund:** Schrift (0,2-Düse) mit 0,035 mm Schichten, unter Bambus Fenster 0,2–0,7 × Düse (0,04). Feinbereich wird für die feinste Düse geteilt → Feinbereich ≥ 0,08 wählen. Fall auf 0,08 gesetzt (Lauf 2). |
+| M3F | wie M3, Prozess 0,28, Feinbereich 0,07 | **Befund:** Schrift (0,2-Düse) mit 0,035 mm Schichten, unter Bambus Fenster 0,2–0,7 × Düse (0,04). Feinbereich wird für die feinste Düse geteilt → Feinbereich ≥ 0,08 wählen. Mit 0,08: ok (Lauf 2 und 49659724131), drei Größen, 2 Wechsel. |
 | M2 | links 0,4 (2 Teile) / Lager 0,6 | ok |
 | P3 | links 0,4 Std, Lager 1 = 0,4 High Flow, Lager 2 = 0,4 Std (je_filament) | ok – group_id [0, 1, 2], rechts „Hybrid“, Profilvariante High Flow für F2, `<nozzle id=1 volume_type="High Flow">` |
 | P3L | High Flow links, Standard rechts | ok |
@@ -83,13 +83,26 @@ Prüfung: `skripte/t86_mehr_auswerten.py` (G-Code + `slice_info.config`).
 
 ## Vergleich mit pp3
 
-Lauf 49641356427: Bambu Studio slict H2C-Fälle **nicht deterministisch** – pp3 gegen sich selbst wich bei G4, G4R, G4T,
-G4X und Würfel H2C in 160–210 Zeilen ab (kleine Teile, Linienbreite/Geschwindigkeit an einzelnen Stellen). Das neue
-Programm war in **jedem** H2C-/X1C-Fall Byte für Byte gleich zu einem der pp3-Läufe (G3L, G4, G4A, G4R, G4T, G4X,
-Würfel H2C, Würfel X1C). Der Vergleich nimmt deshalb jetzt drei pp3-Läufe (Pilz zwei): „identisch“ = gleich zu einem
-Lauf; sonst nur ok, wenn innerhalb der pp3-eigenen Schwankung.
-Pilz X1C (Baumstützen) wich im ersten Lauf in 64 Zeilen ab, pp3 lief dort nur einmal – ob das Schwankung ist, zeigt
-Lauf 2 (pp3 zweimal).
+Bambu Studio slict den H2C **schon gegen sich selbst nicht deterministisch**: pp3 gegen pp3 wich bei G4, G4R, G4T, G4X
+und Würfel H2C in 160–210 Zeilen ab (Lauf 49641356427); in Lauf 49646089109 waren drei pp3-Läufe bei G4T gleich, das
+neue Programm aber 172 Zeilen anders, obwohl es in Lauf 1 Byte für Byte einem pp3-Lauf glich. Pilz X1C (Baumstützen):
+pp3 gegen pp3 4867 Zeilen Unterschied, neu gegen pp3 807 – reine Schwankung. Unterschiede lagen nur in Reihenfolge,
+Fortschrittsanzeige (M73) und Kleinigkeiten an einzelnen Stellen.
+
+Deshalb vergleicht `skripte/pp3_vergleich.py` jetzt **inhaltlich** (Vorgabe Koordinator 15.12.2026): gleiche Schichtzahl,
+Filament je Filament in mm und g ±0,5 %, Druckzeit laut slice_info ±1 %, gleiche Düsen-/Extruderzuordnung
+(filament_maps, Modus, group_id, nozzle-Angaben), gleiche Zahl Werkzeugwechsel, gleiche Temperaturbefehle (Menge) und
+Startbefehle (ohne M73). Kommentare, Zeitstempel, Reihenfolge innerhalb einer Schicht zählen nicht. pp3 läuft dreimal,
+neu zweimal (Pilz je zweimal); jeder neue Lauf muss einem pp3-Lauf gleichen, sonst kein Release. Gegenprobe lokal:
+vertauschte Fälle (G4R statt G4, G3L statt G4A) werden als ABWEICHUNG erkannt.
+
+Lauf 49659724131: **alle 9 Fälle gleich** (G3L, G4, G4A, G4R, G4T, G4X, Pilz X1C, Würfel H2C, Würfel X1C).
+
+Weitere Befunde aus den Läufen (nicht neu durch pp4):
+- Job `vergleich` (voll gegen schlank) meldet für Würfel und Pilz „abweichend“ – genauso schon im pp3-Hauptlauf
+  49356991186; pp3 wurde damals von Hand als gleichwertig veröffentlicht.
+- pi gegen voll: Würfel jetzt 65/59 Zeilen Unterschied (umgestellte Zeilen), vorher gleich – vermutlich dieselbe
+  Bambu-Schwankung, beim nächsten Release ansehen.
 
 
 ## Offene Gerätefragen (nur am H2C klärbar, jeweils nach Freigabe)
