@@ -10,7 +10,8 @@ Modell (ein Objekt aus drei Teilen, Lage zueinander fest):
 
 Fälle (je Ordner <fall>/plan.json; Filamente in der Reihenfolge der --filament-Angaben im Workflow):
   M3   3 Größen: links 0,4 / Lager Platz 1 = 0,2 / Platz 2 = 0,6, Prozess 0,20 mm
-  M3F  wie M3, Prozess 0,28 mm, Feinbereich 0,07 mm im Z-Bereich der Schrift
+  M3F  wie M3, Prozess 0,28 mm, Feinbereich 0,08 mm im Z-Bereich der Schrift (0,07 ergäbe an der 0,2-Düse
+       0,035 mm Schichten, unter Bambus Fenster 0,2–0,7 × Düse; pp4-Lauf 15.12.2026)
   M2   Gegenprobe 2 Größen: links 0,4 (Sockel + Schrift) / Lager 0,6 (Würfel)
   N1   wie M3, aber ohne H2C-Regelsatz (Workflow übergibt --resources ohne Patch 0001) -> Fehler erwartet
   N2   wie M3, 7 Düsen rechts -> Fehler erwartet
@@ -147,7 +148,7 @@ faelle = {
            'filamentweiche': True},
     'NG5': {'duesen': [duese('links', 0, 0.4), duese('rechts', 1, 0.6)], 'filamente': [0, 1], 'teile': teile2},
     'M3': {'modus': mix, 'duesen': drei, 'filamente': [0, 1, 2], 'teile': teile},
-    'M3F': {'modus': mix, 'duesen': drei, 'filamente': [0, 1, 2], 'teile': teile, 'schichthoehe': 0.28, 'feinbereich': 0.07},
+    'M3F': {'modus': mix, 'duesen': drei, 'filamente': [0, 1, 2], 'teile': teile, 'schichthoehe': 0.28, 'feinbereich': 0.08},
     'M2': {'modus': mix, 'duesen': [drei[0], drei[2]], 'filamente': [0, 0, 2], 'teile': teile},
     'N1': {'modus': mix, 'duesen': drei, 'filamente': [0, 1, 2], 'teile': teile},
     'N2': {'modus': mix, 'duesen': [drei[0]] + [{'seite': 'rechts', 'platz': p, 'durchmesser': 0.4} for p in range(1, 8)],
