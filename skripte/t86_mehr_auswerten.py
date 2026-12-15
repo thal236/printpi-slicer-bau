@@ -29,10 +29,11 @@ from collections import Counter, defaultdict
 ordner, bericht = sys.argv[1], sys.argv[2]
 ERWARTET_FEHLER = {'N1': 'Mehrdurchmesser-Regelsatz', 'N2': 'Plätze', 'NG1': 'zu viele Filamente',
                    'NG2': 'Druckerprofil ist für', 'NG3': 'gibt es rechts nicht',
-                   'NG4': 'nur mit einem Düsentyp', 'NG5': 'gleicher Größe'}
+                   'NG4': 'nur mit einem Düsentyp', 'NG5': 'gleicher Größe', 'NG6': 'passt nicht zur Düse',
+                   'NG7': 'Schichten an der Düse', 'NG8': '0,4-Variante', 'NG9': 'unbekannter Schlüssel'}
 # Fälle, die die Düsenplan-Prüfung mit Exit 6 abweisen muss (NG5 scheitert schon beim Lesen: Exit 2)
-EXIT_6 = {'NG1', 'NG2', 'NG3', 'NG4'}
-EXIT_2 = {'NG5'}
+EXIT_6 = {'NG1', 'NG2', 'NG3', 'NG4', 'NG6', 'NG7'}
+EXIT_2 = {'NG5', 'NG8', 'NG9'}
 # Fälle mit Stützen und Reinigungsturm
 STUETZEN_TURM = {'P6'}
 
@@ -232,9 +233,28 @@ for fall in sorted(d for d in os.listdir(ordner) if os.path.isdir(os.path.join(o
         fehler.append(f"has_filament_switcher={werte.get('has_filament_switcher')} (erwartet true)")
     if not weiche and werte.get('has_filament_switcher') not in (None, 'false'):
         fehler.append(f"has_filament_switcher={werte.get('has_filament_switcher')} ohne Weiche im Plan")
-    # High Flow im Plan: Profilvariante muss High Flow enthalten (Diagnosezeile „Werte:“ im Protokoll)
-    if any(d.get('typ', 'Standard') != 'Standard' for d in plan.get('duesen', [])):
-        werte_zeile = next((z for z in log.splitlines() if 'Werte:' in z), '')
+    # Düsentyp je Filament: gewählte Filament-Profilvariante (Diagnosezeile „Werte:“, filament_extruder_variant) muss
+    # zum Typ der geplanten Düse passen; bei High Flow im Plan auch die Prozessvariante (print_extruder_variant).
+    werte_zeile = next((z for z in log.splitlines() if 'Werte:' in z), '')
+    m = re.search(r'filament_extruder_variant=(.*?) print_extruder_variant=', werte_zeile)
+    varianten = re.findall(r'"([^"]*)"', m.group(1)) if m else []
+    plan_duesen = plan.get('duesen', [])
+    anzahl = len(plan.get('filamente') or erwartet or [])
+    if modus in ('auto', 'auto_spuelen'):
+        anzahl = len(varianten)
+    if not varianten:
+        fehler.append('keine Filament-Profilvarianten im Protokoll (Werte:)')
+    for i in range(anzahl):
+        if modus in ('auto', 'auto_spuelen'):
+            soll_typ = plan_duesen[0].get('typ', 'Standard')
+        else:
+            pl = (plan.get('filamente') or erwartet)[i]
+            soll_typ = duesen_plan.get(pl, {}).get('typ', 'Standard')
+        if i >= len(varianten):
+            fehler.append(f'F{i + 1}: keine Filament-Profilvariante im Protokoll (Werte:)')
+        elif varianten[i] not in (f'Direct Drive {soll_typ}', f'Bowden {soll_typ}'):
+            fehler.append(f'F{i + 1}: Filament-Profilvariante „{varianten[i]}“, Plan {soll_typ}')
+    if any(d.get('typ', 'Standard') != 'Standard' for d in plan_duesen):
         if 'High Flow' not in werte_zeile.split('print_extruder_variant=')[-1]:
             fehler.append('Profilvariante High Flow nicht gewählt (print_extruder_variant)')
     # Stützen und Turm

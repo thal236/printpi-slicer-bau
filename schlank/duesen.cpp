@@ -31,6 +31,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <initializer_list>
 #include <map>
 #include <set>
 #include <sstream>
@@ -52,6 +53,20 @@ Modus modus_aus_text(const std::string &text)
     if (text == "auto_spuelen" || text == "auto") return Modus::AutoSpuelen; // "auto": so sendet es printpi
     if (text == "mehrdurchmesser") return Modus::Mehrdurchmesser;
     fehler("unbekannter \"modus\": \"" + text + "\" (erlaubt: je_filament, auto_spuelen bzw. auto, mehrdurchmesser)");
+}
+
+// Nur bekannte Schlüssel: ein Tippfehler (z. B. "filament_weiche") würde sonst still übergangen.
+void nur_bekannte(const nlohmann::json &e, std::initializer_list<const char *> namen, const std::string &wo)
+{
+    for (auto it = e.begin(); it != e.end(); ++it) {
+        bool ok = false;
+        for (const char *n : namen) ok = ok || it.key() == n;
+        if (!ok) {
+            std::string liste;
+            for (const char *n : namen) liste += std::string(liste.empty() ? "" : ", ") + n;
+            fehler("unbekannter Schlüssel \"" + it.key() + "\" " + wo + " (erlaubt: " + liste + ")");
+        }
+    }
 }
 
 // Ganze Zahl aus einem JSON-Objekt, vorab auf Typ und Bereich geprüft (nlohmann würde 1.5 still zu 1 machen).
@@ -184,6 +199,8 @@ DuesenPlan lese_duesenplan(const std::string &pfad)
         fehler(std::string("kein gültiges JSON (") + e.what() + ")");
     }
     if (!j.is_object()) fehler("Wurzel muss ein JSON-Objekt sein");
+    nur_bekannte(j, {"duesen", "modus", "filamente", "teile", "teile_einzeln", "zuordnung", "schichthoehe", "feinbereich",
+                     "filamentweiche"}, "im Plan");
 
     DuesenPlan plan;
     try {
@@ -194,6 +211,7 @@ DuesenPlan lese_duesenplan(const std::string &pfad)
         std::set<int> belegt;
         for (const auto &e : j["duesen"]) {
             if (!e.is_object()) fehler("jeder Eintrag in \"duesen\" muss ein Objekt sein");
+            nur_bekannte(e, {"seite", "platz", "durchmesser", "typ"}, "in \"duesen\"");
             Duese d;
             d.seite = seite_aus_json(e.value("seite", nlohmann::json()));
             if (!e.contains("durchmesser") || !e["durchmesser"].is_number()) fehler("\"durchmesser\" fehlt");
@@ -252,8 +270,10 @@ DuesenPlan lese_duesenplan(const std::string &pfad)
             if (e.is_number_integer()) {
                 const long long w = e.get<long long>();
                 platz = w < 0 || w > 99 ? -1 : int(w);
-            } else if (e.is_object() && e.contains("platz"))
+            } else if (e.is_object() && e.contains("platz")) {
+                nur_bekannte(e, {"platz"}, "in \"filamente\"");
                 platz = ganzzahl(e, "platz", -1, 0, 99);
+            }
             else fehler("Einträge in \"filamente\" sind Platznummern oder {\"platz\": n}");
             if (!duese_auf_platz(plan.duesen, platz))
                 fehler("Filament " + std::to_string(plan.filament_platz.size() + 1) + ": keine Düse auf Platz " + std::to_string(platz));
@@ -267,6 +287,7 @@ DuesenPlan lese_duesenplan(const std::string &pfad)
             for (const auto &e : j["teile"]) {
                 Teil t;
                 if (!e.is_object() || !e.contains("datei") || !e["datei"].is_string()) fehler("Teil ohne \"datei\"");
+                nur_bekannte(e, {"datei", "filament"}, "in \"teile\"");
                 fs::path p(e["datei"].get<std::string>());
                 if (p.is_relative() && !fs::exists(p)) p = basis / p;
                 t.datei    = p.string();
@@ -281,6 +302,7 @@ DuesenPlan lese_duesenplan(const std::string &pfad)
             if (!j["zuordnung"].is_array()) fehler("\"zuordnung\" muss eine Liste sein");
             for (const auto &e : j["zuordnung"]) {
                 if (!e.is_object()) fehler("jeder Eintrag in \"zuordnung\" muss ein Objekt sein");
+                nur_bekannte(e, {"objekt", "teil", "filament"}, "in \"zuordnung\"");
                 Zuordnung z;
                 z.objekt   = ganzzahl(e, "objekt", 1, 1, 100000);
                 z.teil     = ganzzahl(e, "teil", 1, 1, 100000);
@@ -630,6 +652,137 @@ std::vector<std::string> setze_feinbereich(const DuesenPlan &plan, Model &model)
     return meldungen;
 }
 
+namespace {
+
+// Erwartete Schichthöhe je benutzter Düsengröße nach Bambus Regeln (PrintConfig.cpp layer_grid_*,
+// AdaptiveLayerMerge.cpp adaptive_layer_band_size); die echten Höhen zeigt erst der G-Code.
+struct Schicht
+{
+    double d, raster, h, min_h, max_h;
+    int    band;
+};
+
+std::set<double> benutzte_groessen(const DuesenPlan &plan)
+{
+    std::set<double> benutzt;
+    for (int platz : plan.filament_platz)
+        if (const Duese *d = duese_auf_platz(plan.duesen, platz)) benutzt.insert(d->durchmesser);
+    return benutzt;
+}
+
+int raster_teilung(const DynamicPrintConfig &cfg) { return std::max(1, int(primary_nozzle_diameter(cfg) / 0.2 + 0.5)); }
+
+std::vector<Schicht> erwartete_schichten(const DuesenPlan &plan, const DynamicPrintConfig &cfg)
+{
+    std::vector<Schicht> aus;
+    const std::set<double> benutzt = benutzte_groessen(plan);
+    const double hoehe = cfg.has("layer_height") ? cfg.opt_float("layer_height") : 0.;
+    if (primary_nozzle_diameter(cfg) <= 0. || hoehe <= 0. || benutzt.empty()) return aus;
+    const double raster   = hoehe / raster_teilung(cfg);
+    const double kleinste = *benutzt.begin();
+    for (double d : benutzt) {
+        Schicht s{d, raster, 0., 0.2 * d, 0.7 * d, std::max(1, int(std::floor(d / kleinste + 0.5)))};
+        while (s.band * raster + 1e-9 < s.min_h) ++s.band;
+        while (s.band > 1 && s.band * raster > s.max_h + 1e-9) --s.band;
+        s.h = s.band * raster;
+        aus.push_back(s);
+    }
+    return aus;
+}
+
+bool ausserhalb(double h, double min_h, double max_h) { return h + 1e-9 < min_h || h > max_h + 1e-9; }
+
+} // namespace
+
+std::vector<std::string> pruefe_filamentprofile(const DuesenPlan &plan, const DynamicPrintConfig &cfg,
+                                                const std::vector<std::vector<std::string>> &kompatibel)
+{
+    std::vector<std::string> hinweise;
+    const std::string modell = cfg.opt_string("printer_model");
+    const auto *varianten = cfg.option<ConfigOptionStrings>("filament_extruder_variant");
+    for (size_t i = 0; i < kompatibel.size(); ++i) {
+        const Duese *d = nullptr;
+        if (plan.modus == Modus::AutoSpuelen) d = &plan.duesen.front(); // dort ein Typ und eine Größe für alle
+        else if (i < plan.filament_platz.size()) d = duese_auf_platz(plan.duesen, plan.filament_platz[i]);
+        if (!d) continue;
+        const std::string nr = "Filament " + std::to_string(i + 1);
+        if (plan.modus == Modus::Mehrdurchmesser) {
+            const std::string soll = modell + " " + format_diameter_to_str(d->durchmesser) + " nozzle";
+            if (kompatibel[i].empty())
+                hinweise.push_back(nr + ": Profil ohne compatible_printers, Passung zu \"" + soll + "\" ungeprüft");
+            else if (std::find(kompatibel[i].begin(), kompatibel[i].end(), soll) == kompatibel[i].end())
+                fehler(nr + ": Filamentprofil passt nicht zur Düse " + format_diameter_to_str(d->durchmesser) +
+                       " mm (compatible_printers ohne \"" + soll + "\"). Profil für diese Düsengröße wählen, z. B. \"… @BBL H2C " +
+                       format_diameter_to_str(d->durchmesser) + " nozzle\"");
+        }
+        if (varianten && i < varianten->values.size()) {
+            const std::string &v = varianten->values[i];
+            if (v != "Direct Drive " + typ_text(d->typ) && v != "Bowden " + typ_text(d->typ))
+                fehler(nr + ": Filamentprofil hat keine Variante für Düsentyp \"" + typ_text(d->typ) + "\" (gewählt: \"" + v + "\")");
+        }
+    }
+    return hinweise;
+}
+
+void pruefe_schichten(const DuesenPlan &plan, const DynamicPrintConfig &cfg)
+{
+    if (plan.modus != Modus::Mehrdurchmesser) return;
+    for (const Schicht &s : erwartete_schichten(plan, cfg))
+        if (ausserhalb(s.h, s.min_h, s.max_h))
+            fehler("Schichthöhe für Düse " + format_diameter_to_str(s.d) + " mm: erwartet " + float_to_string_decimal_point(s.h) +
+                   " mm, Fenster " + float_to_string_decimal_point(s.min_h) + "–" + float_to_string_decimal_point(s.max_h) +
+                   " mm. Andere \"schichthoehe\" wählen");
+    // Feinbereich: Bambu teilt ihn wie die Prozesshöhe durch das Raster der Hauptdüse (gesehen 15.12.2026: 0,07 bei
+    // Hauptdüse 0,4 -> 0,035 mm Schichten an der 0,2-Düse).
+    const std::set<double> benutzt = benutzte_groessen(plan);
+    if (plan.feinbereich > 0. && !benutzt.empty()) {
+        const double fein = *benutzt.begin();
+        const double h    = plan.feinbereich / raster_teilung(cfg);
+        if (ausserhalb(h, 0.2 * fein, 0.7 * fein))
+            fehler("\"feinbereich\" " + float_to_string_decimal_point(plan.feinbereich) + " ergibt " + float_to_string_decimal_point(h) +
+                   " mm Schichten an der Düse " + format_diameter_to_str(fein) + " mm (Fenster " +
+                   float_to_string_decimal_point(0.2 * fein) + "–" + float_to_string_decimal_point(0.7 * fein) +
+                   " mm); mindestens " + float_to_string_decimal_point(0.2 * fein * raster_teilung(cfg)) + " wählen");
+    }
+}
+
+std::vector<std::string> pruefe_ergebnis(const DuesenPlan &plan, const MultiNozzleUtils::NozzleGroupResultBase *ergebnis,
+                                         size_t filamente)
+{
+    std::vector<std::string> hinweise;
+    if (!ergebnis) {
+        hinweise.push_back("Düsenzuordnung nach dem Slicen nicht verfügbar, ungeprüft");
+        return hinweise;
+    }
+    for (size_t i = 0; i < filamente; ++i) {
+        const std::string nr = "Filament " + std::to_string(i + 1);
+        const Duese *soll = nullptr;
+        if (plan.modus != Modus::AutoSpuelen && i < plan.filament_platz.size())
+            soll = duese_auf_platz(plan.duesen, plan.filament_platz[i]);
+        for (const MultiNozzleUtils::NozzleInfo &n : ergebnis->get_nozzles_for_filament(int(i))) {
+            const double d = string_to_double_decimal_point(n.diameter);
+            if (soll) {
+                if (!gleich(d, soll->durchmesser) || n.volume_type != soll->typ || n.extruder_id != soll->seite)
+                    fehler(nr + ": Bambu wählte Düse " + std::to_string(n.group_id) + " (" + n.diameter + " mm " +
+                           typ_text(n.volume_type) + ", " + seite_text(n.extruder_id) + "), Plan: Platz " +
+                           std::to_string(soll->platz) + " (" + format_diameter_to_str(soll->durchmesser) + " mm " +
+                           typ_text(soll->typ) + ", " + seite_text(soll->seite) + ")");
+                if (n.group_id != soll->platz)
+                    hinweise.push_back(nr + ": Platz " + std::to_string(n.group_id) + " statt " + std::to_string(soll->platz) +
+                                       " (gleiche Größe und Art, Bambu tauscht gleiche Düsen)");
+            } else {
+                // auto_spuelen: Düse muss es im Plan geben (Größe und Typ)
+                bool da = false;
+                for (const Duese &p : plan.duesen) da = da || (gleich(d, p.durchmesser) && n.volume_type == p.typ);
+                if (!da)
+                    fehler(nr + ": Bambu wählte Düse " + std::to_string(n.group_id) + " (" + n.diameter + " mm " +
+                           typ_text(n.volume_type) + "), die es im Plan nicht gibt");
+            }
+        }
+    }
+    return hinweise;
+}
+
 std::string plan_text(const DuesenPlan &plan, const DynamicPrintConfig &cfg)
 {
     std::ostringstream t;
@@ -672,26 +825,13 @@ std::string plan_text(const DuesenPlan &plan, const DynamicPrintConfig &cfg)
         return t.str();
     }
     if (plan.modus != Modus::Mehrdurchmesser) return t.str();
-    // Erwartung nach Bambus Regeln (PrintConfig.cpp layer_grid_*, AdaptiveLayerMerge.cpp adaptive_layer_band_size);
-    // die echten Höhen zeigt erst der G-Code.
-    const double primaer = primary_nozzle_diameter(cfg);
-    const double hoehe   = cfg.has("layer_height") ? cfg.opt_float("layer_height") : 0.;
-    if (primaer > 0. && hoehe > 0. && !benutzt.empty()) {
-        const int    teilung = std::max(1, int(primaer / 0.2 + 0.5));
-        const double raster  = hoehe / teilung;
-        const double kleinste = *benutzt.begin();
-        t << "  Schichtraster " << raster << " mm (Prozess " << hoehe << " mm / " << teilung << ")\n";
-        for (double d : benutzt) {
-            const double min_h = 0.2 * d, max_h = 0.7 * d;
-            int band = std::max(1, int(std::floor(d / kleinste + 0.5)));
-            while (band * raster + 1e-9 < min_h) ++band;
-            while (band > 1 && band * raster > max_h + 1e-9) --band;
-            const double h = band * raster;
-            t << "  erwartet Düse " << format_diameter_to_str(d) << ": " << band << " x " << raster << " = " << h
-              << " mm (Fenster " << min_h << "–" << max_h << ")" << (h + 1e-9 < min_h || h > max_h + 1e-9 ? "  WARNUNG: außerhalb" : "")
-              << "\n";
-        }
-    }
+    const auto schichten = erwartete_schichten(plan, cfg);
+    if (!schichten.empty())
+        t << "  Schichtraster " << schichten.front().raster << " mm (Prozess " << cfg.opt_float("layer_height") << " mm / "
+          << raster_teilung(cfg) << ")\n";
+    for (const Schicht &s : schichten)
+        t << "  erwartet Düse " << format_diameter_to_str(s.d) << ": " << s.band << " x " << s.raster << " = " << s.h
+          << " mm (Fenster " << s.min_h << "–" << s.max_h << ")" << (ausserhalb(s.h, s.min_h, s.max_h) ? "  außerhalb" : "") << "\n";
     if (plan.feinbereich > 0.) t << "  Feinbereich: " << plan.feinbereich << " mm im Z-Bereich der feinsten Düse\n";
     return t.str();
 }

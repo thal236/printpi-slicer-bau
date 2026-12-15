@@ -27,6 +27,10 @@ Gleiche Größe (alle 0,4, ohne Mehrdurchmesser-Modus; der Workflow nimmt die Re
   NG3  je_filament, rechts Typ „TPU High Flow“ (gibt es am H2C rechts nicht) -> Fehler „gibt es rechts nicht“
   NG4  auto_spuelen, gemischte Typen (Platz 2 High Flow) -> Fehler „nur mit einem Düsentyp“
   NG5  verschiedene Größen ohne "modus" -> Fehler „gleicher Größe“ (Mehrdurchmesser nur ausdrücklich, pp4)
+  NG6  mehrdurchmesser, 0,4-Filamentprofil auf der 0,2-Düse -> Fehler „passt nicht zur Düse“ (Exit 6)
+  NG7  wie M3F mit Feinbereich 0,07 -> Fehler „Schichten an der Düse“ (0,035 mm, Exit 6)
+  NG8  wie P1, aber --machine 0,6-Variante (maschine.txt) -> Fehler „0,4-Variante“ (Exit 2)
+  NG9  wie G4 mit Tippfehler-Schlüssel "filament_weiche" -> Fehler „unbekannter Schlüssel“ (Exit 2)
 pp4 Probe-Slices (docs/PP4_BERICHT.md; Mehrdurchmesser braucht Patch 0001, im pp4-Release enthalten):
   P1   links 0,4 / rechts 0,6 (mehrdurchmesser)
   P2   = M3 (links 0,4, Lager 0,2 + 0,6)
@@ -146,6 +150,11 @@ faelle = {
     'W1': {'modus': 'je_filament', 'duesen': gleich, 'teile': teile4, 'filamentweiche': True},
     'W2': {'modus': mix, 'duesen': [duese('links', 0, 0.4), duese('rechts', 1, 0.6)], 'filamente': [0, 1], 'teile': teile2,
            'filamentweiche': True},
+    'NG6': {'modus': mix, 'duesen': [duese('links', 0, 0.4), duese('rechts', 1, 0.2)], 'filamente': [0, 1],
+            'teile': teile2},
+    'NG7': {'modus': mix, 'duesen': drei, 'filamente': [0, 1, 2], 'teile': teile, 'schichthoehe': 0.28,
+            'feinbereich': 0.07},
+    'NG8': {'modus': mix, 'duesen': [duese('links', 0, 0.4), duese('rechts', 1, 0.6)], 'filamente': [0, 1], 'teile': teile2},
     'NG5': {'duesen': [duese('links', 0, 0.4), duese('rechts', 1, 0.6)], 'filamente': [0, 1], 'teile': teile2},
     'M3': {'modus': mix, 'duesen': drei, 'filamente': [0, 1, 2], 'teile': teile},
     'M3F': {'modus': mix, 'duesen': drei, 'filamente': [0, 1, 2], 'teile': teile, 'schichthoehe': 0.28, 'feinbereich': 0.08},
@@ -160,18 +169,22 @@ faelle = {
     'G3L': {'modus': 'je_filament', 'duesen': luecke, 'teile': teile3},
     'G4T': {'modus': 'je_filament', 'duesen': gleich, 'filamente': [0, 1, 1, 2], 'teile': teile4},
     'NG1': {'modus': 'je_filament', 'duesen': gleich, 'teile': teile5},
+    'NG9': {'modus': 'je_filament', 'duesen': gleich, 'teile': teile4, 'filament_weiche': True},
     'NG2': {'modus': 'je_filament', 'duesen': [dict(d, durchmesser=0.6) for d in gleich], 'teile': teile4},
     'NG3': {'modus': 'je_filament', 'duesen': gleich[:3] + [dict(gleich[3], typ='TPU High Flow')], 'teile': teile4},
     'NG4': {'modus': 'auto_spuelen', 'duesen': gleich[:2] + [dict(gleich[2], typ='High Flow'), gleich[3]],
             'teile': teile4},
 }
 # Anzahl --filament je Fall, wenn "filamente" fehlt (Gleich-Größe-Fälle)
-ANZAHL = {'G4': 4, 'G4R': 4, 'G4A': 4, 'G3L': 3, 'NG1': 5, 'NG2': 4, 'NG3': 4, 'NG4': 4, 'P3A': 3, 'U2': 5, 'U3': 5,
+ANZAHL = {'NG9': 4, 'G4': 4, 'G4R': 4, 'G4A': 4, 'G3L': 3, 'NG1': 5, 'NG2': 4, 'NG3': 4, 'NG4': 4, 'P3A': 3, 'U2': 5, 'U3': 5,
           'W1': 4}
 # Erwarteter Platz (= group_id in slice_info.config) je Filament; None = Bambu entscheidet
 ERWARTET = {'G4': [0, 1, 2, 3], 'G4X': [3, 2, 1, 0], 'G4R': [1, 2, 3, 4], 'G4A': None,
             'G3L': [0, 1, 3], 'G4T': [0, 1, 1, 2],
             'P3': [0, 1, 2], 'P3L': [0, 1], 'P3A': None, 'U2': [0, 1, 2, 3, 6], 'U3': None, 'W1': [0, 1, 2, 3]}
+# Absichtlich falsches Filamentprofil (NG6: 0,4-Profil für alle) bzw. falsche Druckervariante (NG8)
+FILAMENT_FEST = {'NG6': 'Bambu PLA Basic @BBL H2C'}
+MASCHINE = {'NG8': 'Bambu Lab H2C 0.6 nozzle'}
 # Prozess mit Stützen (P6): wird im Workflow mit profil_flach.py aufgelöst (prozess.json -> prozess_flach.json)
 PROZESS = {'P6': {'type': 'process', 'name': 'printpi pp4 Stuetzen H2C', 'inherits': '0.20mm Standard @BBL H2C',
                   'enable_support': '1', 'support_type': 'normal(auto)'}}
@@ -191,7 +204,11 @@ for fall, plan in faelle.items():
     with open(os.path.join(ziel, fall, 'filamente.txt'), 'w', encoding='utf-8') as h:
         for platz in plaetze:
             # Gleich-Größe-Fälle: Profil 0,4 (NG2 absichtlich falsch zur 0,6-Düse)
-            h.write(PLA[platz_d.get(platz, 0.4)] + '\n')
+            h.write(FILAMENT_FEST.get(fall) or PLA[platz_d.get(platz, 0.4)])
+            h.write('\n')
+    if fall in MASCHINE:
+        with open(os.path.join(ziel, fall, 'maschine.txt'), 'w', encoding='utf-8') as h:
+            h.write(MASCHINE[fall] + '\n')
     if fall in PROZESS:
         with open(os.path.join(ziel, fall, 'prozess.json'), 'w', encoding='utf-8') as h:
             json.dump(PROZESS[fall], h, indent=1, ensure_ascii=False)

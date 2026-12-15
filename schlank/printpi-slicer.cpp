@@ -42,6 +42,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <iostream>
 #include <list>
@@ -652,6 +653,14 @@ int lauf(int argc, char **argv)
     } catch (const std::exception &e) {
         throw Fehler(E_PROFIL, std::string("Einstellungen nicht kombinierbar: ") + e.what());
     }
+    if (plan && plan->modus == printpi::Modus::Mehrdurchmesser) {
+        // Mehrdurchmesser: Bambus Regelsatz und Schichtraster gehen von der 0,4-Variante des Druckers aus
+        // (multi_nozzle_rules.json, primary_nozzle_diameter); eine andere Variante ergäbe falsche Linienbreiten.
+        const auto *nd = cfg.option<ConfigOptionFloatsNullable>("nozzle_diameter");
+        if (nd == nullptr || nd->values.empty() || std::abs(nd->values.front() - 0.4) > 1e-3)
+            throw Fehler(E_PARAM, "Düsenplan mehrdurchmesser: --machine muss die 0,4-Variante sein (z. B. \"Bambu Lab H2C 0.4 nozzle\"), "
+                                  "nicht \"" + drucker.name + "\"; die Größen je Düse stehen im Plan");
+    }
     if (plan) {
         // Nur Fehler aus dem Düsenplan (std::invalid_argument) sind Exit 6, alles andere bleibt Exit 3.
         try {
@@ -664,6 +673,14 @@ int lauf(int argc, char **argv)
                 cfg.normalize_fdm();
             }
             printpi::wende_duesenplan_an(*plan, cfg, filament_p.size());
+            std::vector<std::vector<std::string>> kompatibel;
+            for (const Preset &f : filament_p) {
+                const auto *o = f.config.option<ConfigOptionStrings>("compatible_printers");
+                kompatibel.push_back(o ? o->values : std::vector<std::string>());
+            }
+            for (const std::string &h : printpi::pruefe_filamentprofile(*plan, cfg, kompatibel))
+                boost::nowide::cerr << "Hinweis: " << h << std::endl;
+            printpi::pruefe_schichten(*plan, cfg);
         } catch (const std::invalid_argument &e) {
             throw Fehler(E_PRUEFUNG, e.what());
         } catch (const std::exception &e) {
@@ -743,6 +760,17 @@ int lauf(int argc, char **argv)
         gcode_pfad = print.export_gcode(gcode_pfad, &result, nullptr);
     } catch (const std::exception &e) {
         throw Fehler(E_SLICEN, std::string("Slicen fehlgeschlagen: ") + e.what());
+    }
+    if (plan) {
+        // Hat Bambu je Filament die geplante Düse (Größe, Typ, Seite) genommen? Quelle wie group_id in slice_info.config.
+        try {
+            for (const std::string &h : printpi::pruefe_ergebnis(*plan, result.nozzle_group_result.get(), filament_p.size()))
+                boost::nowide::cerr << "Hinweis: " << h << std::endl;
+        } catch (const std::invalid_argument &e) {
+            boost::system::error_code ec;
+            if (als_3mf) fs::remove(gcode_pfad, ec);
+            throw Fehler(E_PRUEFUNG, e.what());
+        }
     }
 
     if (als_3mf) {
