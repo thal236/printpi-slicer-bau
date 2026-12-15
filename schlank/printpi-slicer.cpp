@@ -9,6 +9,10 @@
 // Version 1: Platte 1 bzw. alle Objekte, Modell mittig aufs Bett, slicen, G-Code bzw. .gcode.3mf schreiben.
 // In die .gcode.3mf kommen Vorschaubilder aus dem eigenen Software-Renderer (vorschau.cpp, ohne OpenGL);
 // abschaltbar mit --ohne-vorschau.
+// --duesen <plan.json> (T86, Versuch): Düsen am H2C (links + Lager rechts) je Platz belegen – gleiche Größe mit
+// eigener Düse je Filament oder automatisch (wenig Spülen), mehrere Größen über den Mehrdurchmesser-Modus.
+// Siehe duesen.hpp und docs/T86_MEHR_GROESSEN.md. Ohne --duesen verhält sich das Programm wie bisher.
+// --version zeigt die Merktexte der Fähigkeiten (z. B. printpi-duesen-gleich-v1).
 
 #include "libslic3r/libslic3r.h"
 #include "libslic3r/Config.hpp"
@@ -28,6 +32,7 @@
 #include "nlohmann/json.hpp"
 
 #include "vorschau.hpp"
+#include "duesen.hpp"
 
 #include <boost/filesystem.hpp>
 #include <boost/algorithm/string.hpp>
@@ -59,6 +64,22 @@ struct Fehler : std::runtime_error {
     Fehler(int c, const std::string &m) : std::runtime_error(m), code(c) {}
 };
 
+// Merktexte der Fähigkeiten, fest im Programm (printpi sucht sie im Programmtext oder in --version/--help).
+const char *const FAEHIGKEITEN[] = {"printpi-duesen-v1", printpi::MERKTEXT_DUESEN_GLEICH};
+
+std::string faehigkeiten_text()
+{
+    std::string t;
+    for (const char *f : FAEHIGKEITEN) t += (t.empty() ? "" : " ") + std::string(f);
+    return t;
+}
+
+void version()
+{
+    std::cout << "printpi-slicer (libslic3r aus Bambu Studio)\n"
+              << "Faehigkeiten: " << faehigkeiten_text() << "\n";
+}
+
 void hilfe()
 {
     std::cout <<
@@ -77,10 +98,16 @@ void hilfe()
         "  --filament NAME     Filamentprofil, mehrfach möglich (Filament 1, 2, ...)\n"
         "  --out DATEI         Ziel: .gcode oder .gcode.3mf\n"
         "  --ohne-vorschau     keine Vorschaubilder in die .gcode.3mf schreiben\n"
+        "  --duesen DATEI      Düsenplan (JSON, T86-Versuch): Düsen je Platz mit Durchmesser/Typ, Filament -> Düse,\n"
+        "                      optional Teile aus eigenen Dateien (dann kein Modell nötig), Schichthöhe, Feinbereich.\n"
+        "                      \"modus\": je_filament (gleiche Größe, eigene Düse je Filament), auto_spuelen\n"
+        "                      (gleiche Größe, Bambu wählt mit wenig Spülen), mehrdurchmesser (mehrere Größen)\n"
         "  --log N             Protokollstufe 0..5 (Standard 1 = nur Fehler)\n"
+        "  --version           Version und Fähigkeiten (Merktexte)\n"
         "  --help              diese Hilfe\n"
         "\n"
-        "Exitcodes: 0 ok, 2 Parameter, 3 Profil, 4 Modell, 5 Bett/Platz, 6 Prüfung, 7 Slicen, 8 Export\n";
+        "Exitcodes: 0 ok, 2 Parameter, 3 Profil, 4 Modell, 5 Bett/Platz, 6 Prüfung, 7 Slicen, 8 Export\n"
+        "Fähigkeiten: " << faehigkeiten_text() << "\n";
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -249,11 +276,11 @@ private:
 // ---------------------------------------------------------------------------------------------
 // Modell laden und aufs Bett stellen
 // ---------------------------------------------------------------------------------------------
-Model lade_modell(const std::string &pfad, bool &muss_platzieren)
+Model lade_modell(const std::string &pfad, bool &hat_platten)
 {
     std::string klein = boost::algorithm::to_lower_copy(pfad);
     Model       model;
-    muss_platzieren = true;
+    hat_platten = false;
     try {
         if (boost::algorithm::ends_with(klein, ".3mf")) {
             DynamicPrintConfig        datei_cfg;
@@ -265,19 +292,12 @@ Model lade_modell(const std::string &pfad, bool &muss_platzieren)
             model = Model::read_from_file(pfad, &datei_cfg, &ctx,
                                           LoadStrategy::LoadModel | LoadStrategy::LoadConfig | LoadStrategy::AddDefaultInstances,
                                           &platten, &projekt_presets, &ist_bbl, &version);
-            // Nur Platte 1 behalten (Platte 1 liegt im Ursprung, Lage bleibt erhalten).
-            if (!platten.empty() && platten[0] && !platten[0]->objects_and_instances.empty()) {
-                std::set<std::pair<int, int>> behalten(platten[0]->objects_and_instances.begin(), platten[0]->objects_and_instances.end());
-                for (int o = int(model.objects.size()) - 1; o >= 0; --o) {
-                    ModelObject *obj = model.objects[o];
-                    for (int i = int(obj->instances.size()) - 1; i >= 0; --i)
-                        if (!behalten.count({o, i})) obj->delete_instance(i);
-                    if (obj->instances.empty()) model.delete_object(size_t(o));
-                }
-                muss_platzieren = false;
-                if (platten.size() > 1)
-                    boost::nowide::cerr << "Hinweis: 3MF hat " << platten.size() << " Platten, Version 1 slict nur Platte 1." << std::endl;
-            }
+            // Bambu-Projekt mit Plattenblock (model_settings.config <plate>): Lage aus der Datei übernehmen wie das
+            // Original-CLI (need_arrange = false). Achtung: der Leser füllt PlateData::objects_and_instances nicht
+            // (nur obj_inst_map mit Datei-IDs); welche Teile auf Platte 1 liegen, entscheidet nur_platte_1() nach Lage.
+            hat_platten = !platten.empty();
+            if (platten.size() > 1)
+                boost::nowide::cerr << "Hinweis: 3MF hat " << platten.size() << " Platten, Version 1 slict nur Platte 1." << std::endl;
             release_PlateData_list(platten);
             for (Preset *p : projekt_presets) delete p;
         } else {
@@ -290,23 +310,77 @@ Model lade_modell(const std::string &pfad, bool &muss_platzieren)
     return model;
 }
 
-void platziere(Model &model, const DynamicPrintConfig &cfg)
+BoundingBoxf bett_flaeche(const DynamicPrintConfig &cfg)
 {
     const auto *flaeche = cfg.option<ConfigOptionPoints>("printable_area");
     if (!flaeche || flaeche->values.empty()) throw Fehler(E_BETT, "Druckerprofil ohne printable_area");
-    BoundingBoxf bett(flaeche->values);
+    return BoundingBoxf(flaeche->values);
+}
+
+// Nur Teile auf Platte 1 behalten. Bambu legt Platte n im Raster ab (Abstand Breite·(1+1/5), PartPlate.cpp
+// LOGICAL_PART_PLATE_GAP); Platte 1 liegt im Ursprung. Ein Teil gehört zu Platte 1, wenn die Mitte seines
+// Umrisses höchstens den halben Plattenabstand neben dem Bett liegt.
+void nur_platte_1(Model &model, const DynamicPrintConfig &cfg)
+{
+    BoundingBoxf bett  = bett_flaeche(cfg);
+    Vec2d        rand  = bett.size() * (0.5 / 5.0);
+    size_t       weg   = 0;
+    for (int o = int(model.objects.size()) - 1; o >= 0; --o) {
+        ModelObject *obj = model.objects[o];
+        for (int i = int(obj->instances.size()) - 1; i >= 0; --i) {
+            Vec3d m = obj->instance_bounding_box(size_t(i)).center();
+            bool  auf_1 = m.x() >= bett.min.x() - rand.x() && m.x() <= bett.max.x() + rand.x() &&
+                         m.y() >= bett.min.y() - rand.y() && m.y() <= bett.max.y() + rand.y();
+            if (!auf_1) {
+                obj->delete_instance(size_t(i));
+                ++weg;
+            }
+        }
+        if (obj->instances.empty()) model.delete_object(size_t(o));
+    }
+    if (weg > 0) boost::nowide::cerr << "Hinweis: " << weg << " Teil(e) liegen nicht auf Platte 1 und werden nicht geslict." << std::endl;
+    if (model.objects.empty()) throw Fehler(E_BETT, "Platte 1 ist leer (kein Teil im Bereich des Betts)");
+}
+
+// Ohne Lage aus der Datei: eine Instanz mittig, sonst anordnen wie das Original-CLI (BambuStudio.cpp, Anordnen je
+// Platte): get_instance_arrange_poly (bed_idx 0, Temperaturen, Rand je Stützenart), update_arrange_params,
+// update_selected_items_inflation, get_shrink_bedpts, arrange, ap.apply(). Nicht arrange_objects(): dessen
+// get_arrange_polys lässt bed_idx auf UNARRANGED (-1) = libnest2d BIN_ID_UNFIT, dann wird jedes Teil
+// übersprungen und throw_if_out_of_bed meldet „Objects could not fit on the bed“ (schon bei 3 Würfeln à 20 mm).
+void platziere(Model &model, const DynamicPrintConfig &cfg)
+{
+    BoundingBoxf bett = bett_flaeche(cfg);
     for (ModelObject *o : model.objects) o->ensure_on_bed();
     if (model.objects.size() == 1 && model.objects.front()->instances.size() == 1) {
         model.center_instances_around_point(bett.center());
     } else {
+        arrangement::ArrangePolygons teile;
+        for (ModelObject *o : model.objects)
+            for (ModelInstance *i : o->instances) {
+                arrangement::ArrangePolygon ap = get_instance_arrange_poly(i, cfg);
+                ap.itemid                      = int(teile.size());
+                teile.emplace_back(std::move(ap));
+            }
         arrangement::ArrangeParams params;
-        params.min_obj_distance = coord_t(scale_(6.0));
-        BoundingBox bett_s(Point::new_scale(bett.min), Point::new_scale(bett.max));
+        params.min_obj_distance = 0;
+        params.allow_rotations  = false;
+        if (const auto *ps = cfg.option<ConfigOptionEnum<PrintSequence>>("print_sequence"))
+            params.is_seq_print = ps->value == PrintSequence::ByObject;
         try {
-            arrange_objects(model, bett_s, params);
+            arrangement::update_arrange_params(params, cfg, teile);
+            arrangement::update_selected_items_inflation(teile, cfg, params);
+            Points bett_pkt = arrangement::get_shrink_bedpts(cfg, params);
+            arrangement::arrange(teile, bett_pkt, params);
         } catch (const std::exception &e) {
-            throw Fehler(E_BETT, std::string("Objekte passen nicht auf das Bett: ") + e.what());
+            throw Fehler(E_BETT, std::string("Anordnen fehlgeschlagen: ") + e.what());
         }
+        size_t draussen = 0;
+        for (auto &ap : teile)
+            if (ap.bed_idx != 0) ++draussen;
+        if (draussen > 0)
+            throw Fehler(E_BETT, "Objekte passen nicht auf das Bett: " + std::to_string(draussen) + " von " +
+                                     std::to_string(teile.size()) + " Teil(en) ohne Platz auf Platte 1");
+        for (auto &ap : teile) ap.apply();
     }
     for (ModelObject *o : model.objects) o->ensure_on_bed();
 }
@@ -487,7 +561,7 @@ void schreibe_3mf(const std::string &ziel, const std::string &gcode, Model &mode
 
 int lauf(int argc, char **argv)
 {
-    std::string              profil_dir, resources, maschine, prozess, ziel, eingabe;
+    std::string              profil_dir, resources, maschine, prozess, ziel, eingabe, duesen_datei;
     std::vector<std::string> filamente;
     int                      log_stufe = 1;
     bool                     mit_vorschau = true;
@@ -499,6 +573,7 @@ int lauf(int argc, char **argv)
             return argv[++i];
         };
         if (a == "--help" || a == "-h") { hilfe(); return OK; }
+        else if (a == "--version") { version(); return OK; }
         else if (a == "--profile-dir") profil_dir = wert("--profile-dir");
         else if (a == "--resources") resources = wert("--resources");
         else if (a == "--machine") maschine = wert("--machine");
@@ -507,16 +582,28 @@ int lauf(int argc, char **argv)
         else if (a == "--out") ziel = wert("--out");
         else if (a == "--log") log_stufe = std::stoi(wert("--log"));
         else if (a == "--ohne-vorschau") mit_vorschau = false;
+        else if (a == "--duesen") duesen_datei = wert("--duesen");
         else if (!a.empty() && a[0] == '-') throw Fehler(E_PARAM, "Unbekannte Option: " + a);
         else if (eingabe.empty()) eingabe = a;
         else throw Fehler(E_PARAM, "Version 1 nimmt nur eine Modelldatei: " + a);
     }
-    if (profil_dir.empty() || maschine.empty() || prozess.empty() || filamente.empty() || ziel.empty() || eingabe.empty()) {
+    std::optional<printpi::DuesenPlan> plan;
+    if (!duesen_datei.empty()) {
+        try {
+            plan = printpi::lese_duesenplan(duesen_datei);
+        } catch (const std::exception &e) {
+            throw Fehler(E_PARAM, e.what());
+        }
+    }
+    const bool teile_aus_plan = plan && !plan->teile.empty();
+    if (profil_dir.empty() || maschine.empty() || prozess.empty() || filamente.empty() || ziel.empty() ||
+        (eingabe.empty() && !teile_aus_plan)) {
         hilfe();
         throw Fehler(E_PARAM, "Pflichtangaben fehlen (--profile-dir, --machine, --process, --filament, --out, Modell)");
     }
+    if (teile_aus_plan && !eingabe.empty()) throw Fehler(E_PARAM, "Modell entweder als Datei oder als \"teile\" im Düsenplan, nicht beides");
     if (!fs::is_directory(profil_dir)) throw Fehler(E_PARAM, "Profilordner fehlt: " + profil_dir);
-    if (!fs::is_regular_file(eingabe)) throw Fehler(E_PARAM, "Modelldatei fehlt: " + eingabe);
+    if (!teile_aus_plan && !fs::is_regular_file(eingabe)) throw Fehler(E_PARAM, "Modelldatei fehlt: " + eingabe);
     std::string klein_ziel = boost::algorithm::to_lower_copy(ziel);
     bool        als_3mf    = boost::algorithm::ends_with(klein_ziel, ".3mf");
     if (!als_3mf && !boost::algorithm::ends_with(klein_ziel, ".gcode"))
@@ -551,18 +638,42 @@ int lauf(int argc, char **argv)
     try {
         cfg = PresetBundle::construct_full_config(drucker, prozess_p, bundle.project_config, filament_p, true, std::nullopt, std::nullopt);
         cfg.normalize_fdm();
-        ergaenze_extruder(cfg, filament_p.size());
+        if (!plan) ergaenze_extruder(cfg, filament_p.size());
     } catch (const std::exception &e) {
         throw Fehler(E_PROFIL, std::string("Einstellungen nicht kombinierbar: ") + e.what());
+    }
+    if (plan) {
+        // Nur Fehler aus dem Düsenplan (std::invalid_argument) sind Exit 6, alles andere bleibt Exit 3.
+        try {
+            printpi::pruefe_gegen_drucker(*plan, cfg, filament_p.size());
+            printpi::wende_duesenplan_an(*plan, cfg, filament_p.size());
+        } catch (const std::invalid_argument &e) {
+            throw Fehler(E_PRUEFUNG, e.what());
+        } catch (const std::exception &e) {
+            throw Fehler(E_PROFIL, std::string("Einstellungen nicht kombinierbar: ") + e.what());
+        }
     }
     boost::nowide::cerr << "Profile: " << drucker.name << " | " << prozess_p.name;
     for (auto &f : filament_p) boost::nowide::cerr << " | " << f.name;
     boost::nowide::cerr << std::endl;
 
+    if (plan) boost::nowide::cerr << printpi::plan_text(*plan, cfg);
+
     // Modell
-    bool  platzieren = true;
-    Model model      = lade_modell(eingabe, platzieren);
-    if (platzieren) platziere(model, cfg);
+    bool  hat_platten = false;
+    Model model;
+    try {
+        model = teile_aus_plan ? printpi::lade_teile(*plan) : lade_modell(eingabe, hat_platten);
+        if (plan) printpi::ordne_teile_zu(*plan, model, filament_p.size());
+    } catch (const std::invalid_argument &e) {
+        throw Fehler(E_MODELL, e.what());
+    }
+    if (hat_platten)
+        nur_platte_1(model, cfg);
+    else
+        platziere(model, cfg);
+    if (plan)
+        for (const std::string &m : printpi::setze_feinbereich(*plan, model)) boost::nowide::cerr << m << std::endl;
 
     {
         Pointfs bett = cfg.option<ConfigOptionPoints>("printable_area")->values;
@@ -605,6 +716,13 @@ int lauf(int argc, char **argv)
     std::string          gcode_pfad = als_3mf ? (fs::temp_directory_path() / fs::unique_path("printpi-%%%%%%%%.gcode")).string() : ziel;
     try {
         print.process();
+        // auto_spuelen: Bambus Gruppierung hat die Zuordnung Filament -> Extruder/Düse erst beim Slicen bestimmt.
+        // In cfg übernehmen (wie das Original-CLI in die Platte), damit filament_maps in slice_info.config zu group_id passt.
+        if (plan && plan->modus == printpi::Modus::AutoSpuelen) {
+            cfg.option<ConfigOptionInts>("filament_map", true)->values        = print.get_filament_maps();
+            cfg.option<ConfigOptionInts>("filament_volume_map", true)->values = print.get_filament_volume_maps();
+            cfg.option<ConfigOptionInts>("filament_nozzle_map", true)->values = print.get_filament_nozzle_maps();
+        }
         gcode_pfad = print.export_gcode(gcode_pfad, &result, nullptr);
     } catch (const std::exception &e) {
         throw Fehler(E_SLICEN, std::string("Slicen fehlgeschlagen: ") + e.what());

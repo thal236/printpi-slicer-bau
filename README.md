@@ -28,8 +28,11 @@ Herunterladen, nur als Ergebnis der Bau-Läufe unter *Actions* (90 Tage).
   ```
 
   Profile werden wie in Bambu Studio aufgelöst (`inherits`, `include`), dann zu einer Gesamteinstellung
-  zusammengesetzt (`PresetBundle::construct_full_config`). Platte 1 bzw. alle Objekte, eine STL wird mittig aufs Bett
-  gestellt (mehrere Objekte: automatisch angeordnet). Ausgabe `.gcode` oder `.gcode.3mf`.
+  zusammengesetzt (`PresetBundle::construct_full_config`). Bambu-3MF mit Platten: Lage aus der Datei, nur Teile auf
+  Platte 1 (nach Lage, wie Bambu Studio; der 3MF-Leser füllt `objects_and_instances` nicht). Sonst (STL, 3MF ohne
+  Platte): ein Objekt mittig, mehrere automatisch angeordnet wie das Original-CLI (`get_instance_arrange_poly`,
+  `update_arrange_params`, `get_shrink_bedpts`, `arrange`; nicht `arrange_objects`, das jedes Teil als „passt nicht“
+  verwirft, weil `UNARRANGED` = `BIN_ID_UNFIT` = −1). Ausgabe `.gcode` oder `.gcode.3mf`.
   Die `.gcode.3mf` bekommt Vorschaubilder wie aus Bambu Studio (`Metadata/plate_1.png` 512×512 und daraus
   `plate_1_small.png`, `plate_no_light_1.png`, `top_1.png`, `pick_1.png`) aus einem eigenen kleinen
   Software-Renderer ohne OpenGL (`schlank/vorschau.cpp`, nur Standardbibliothek): Iso-Ansicht wie Bambu Studio,
@@ -44,10 +47,24 @@ Herunterladen, nur als Ergebnis der Bau-Läufe unter *Actions* (90 Tage).
   `-DOMC_ENABLE_SSE2` (Bibliothek OpenMeshCraft). Bambu Studio schaltet SSE2 dort selbst nur für Apple ab; der Filter
   ergibt dieselbe Einstellung.
 - Welche Version gebaut wurde (Tag und Commit), steht in jedem Lauf in `quelle.txt`.
+- `probe-3mf.yml` slict fertige Modelle eines Ordners mit dem `schlank`-Programm eines Bau-Laufs (`skripte/probe.py`:
+  Exitcode, Objekte und Lage, Schichten, Stützen, Filament; Läufe in `<ordner>/einstellungen.json`). Probefälle für
+  printpi T85 in `probe/t85/` (erzeugt mit `probe/t85/mach.py`).
 - `skripte/messen.sh` misst Programmgröße, Profilgröße und den Arbeitsspeicher bei einem Probe-Slice.
 
 Dieses Repo enthält nur Bau- und Messskripte. Bambu Studio ist eine Marke von Bambu Lab; dieses Projekt gehört nicht
 zu Bambu Lab.
+
+## T86 Düsen am H2C
+
+- **T86 mehr Düsengrößen am H2C** (Versuch, **nicht** im Release) (links + Lager rechts, z. B. 0,4 / 0,2 / 0,6 in einem Druck):
+  `printpi-slicer --duesen <plan.json>`, Patch-Satz `patches/t86-mehr/`, Workflow `t86-mehr.yml` (nur von Hand).
+  Befunde, Schnittstelle und Risiken: `docs/T86_MEHR_GROESSEN.md`. Kein Druck ohne Freigabe. Im Release (ohne
+  Patch 0001) endet `"modus": "mehrdurchmesser"` mit klarer Meldung (Exit 6).
+- **T86 gleiche Größe** (im Release; je Filament eine eigene Düse, mehrere gleich große Düsen am H2C): `--duesen` mit
+  `"modus": "je_filament"` oder `"auto_spuelen"` (auch `"auto"`), ohne Patch. `bau.yml` prüft das mit dem
+  Release-Paket (Fälle G4, G4X, G4A, NG1); passt `group_id` nicht zum Plan, gibt es kein Release. Merktext im Programm: `printpi-duesen-gleich-v1`
+  (`printpi-slicer --version`). Abschnitt „Gleiche Größe“ in `docs/T86_MEHR_GROESSEN.md`.
 
 ## Versionen und Aktualität
 
