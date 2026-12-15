@@ -148,7 +148,8 @@ jobs:
 
       # Bisherige Drucke byte-gleich: dieselben Fälle mit dem Release pp3 und dem neuen Programm slicen, G-Code vergleichen
       # (skripte/pp3_vergleich.py, ohne Vorschaubild-Blöcke). Bambu slict H2C-Fälle nicht ganz deterministisch, darum
-      # läuft pp3 dreimal (Pilz zweimal): neu muss Byte für Byte einem pp3-Lauf gleichen oder in dessen Schwankung liegen.
+      # läuft pp3 dreimal und neu zweimal (Pilz je zweimal): ein neuer Lauf muss Byte für Byte einem pp3-Lauf gleichen,
+      # sonst darf der Abstand nicht größer sein als die Eigen-Schwankung eines der beiden Programme.
       # Fälle: Würfel X1C (flache Profile wie der Vergleich mit voll), Würfel H2C ohne Düsenplan, Pilz X1C mit Baumstützen,
       # Gleich-Größe-Pläne G4, G4X, G4R, G4A, G3L, G4T. Abweichung -> Exit 1 -> kein Release.
       - name: Vergleich mit pp3 (bisherige Drucke byte-gleich)
@@ -165,7 +166,7 @@ jobs:
           NEU=/tmp/t86paket/printpi-slicer/printpi-slicer
           "$ALT" --version || true
           V=ergebnis/pp3
-          mkdir -p "$V/alt" "$V/alt2" "$V/alt3" "$V/neu"
+          mkdir -p "$V/alt" "$V/alt2" "$V/alt3" "$V/neu" "$V/neu2"
           python3 -I skripte/t86_mehr_vorbereiten.py "$V/faelle" G4 G4X G4R G4A G3L G4T
           slice() { # <programm> <ziel> <name> <args…>
             local bin="$1" ziel="$2" name="$3"; shift 3
@@ -176,8 +177,8 @@ jobs:
             set -e
           }
           H2C=(--machine "Bambu Lab H2C 0.4 nozzle" --process "0.20mm Standard @BBL H2C")
-          for z in alt alt2 alt3 neu; do
-            B=$NEU; [ "$z" = neu ] || B=$ALT
+          for z in alt alt2 alt3 neu neu2; do
+            B=$ALT; [[ "$z" == neu* ]] && B=$NEU
             slice "$B" "$V/$z" wuerfel_x1c --machine /tmp/flach/machine.json --process /tmp/flach/process.json \
               --filament /tmp/flach/filament.json /tmp/wuerfel.stl
             slice "$B" "$V/$z" wuerfel_h2c "${H2C[@]}" --filament "Bambu PLA Basic @BBL H2C" /tmp/wuerfel.stl
@@ -188,13 +189,13 @@ jobs:
               slice "$B" "$V/$z" "$f" "${H2C[@]}" "${ARGS[@]}" --duesen "$V/faelle/$f/plan.json"
             done
           done
-          for z in alt alt2 neu; do
-            B=$NEU; [ "$z" = neu ] || B=$ALT
+          for z in alt alt2 neu neu2; do
+            B=$ALT; [[ "$z" == neu* ]] && B=$NEU
             slice "$B" "$V/$z" pilz_x1c --machine /tmp/flach/machine.json --process /tmp/gross/stuetzen.json \
               --filament /tmp/flach/filament.json /tmp/gross/pilz.stl
           done
           set +e
-          python3 -I skripte/pp3_vergleich.py "$V/neu" "$V/bericht.md" "$V/alt" "$V/alt2" "$V/alt3"
+          python3 -I skripte/pp3_vergleich.py "$V/bericht.md" --neu "$V/neu" "$V/neu2" --alt "$V/alt" "$V/alt2" "$V/alt3"
           RC=$?
           cat "$V/bericht.md" >> "$GITHUB_STEP_SUMMARY"
           rm -f "$V"/*/pilz_x1c.gcode.3mf

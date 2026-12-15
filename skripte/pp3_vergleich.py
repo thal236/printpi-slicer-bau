@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
 """Bisherige Drucke gleich? G-Code des neuen Programms gegen das Release pp3 vergleichen.
 
-Aufruf: pp3_vergleich.py <ordner-neu> <bericht.md> <ordner-pp3-lauf1> [<ordner-pp3-lauf2> …]
+Aufruf: pp3_vergleich.py <bericht.md> --neu <ordner> [<ordner> …] --alt <ordner-pp3> [<ordner-pp3> …]
 
 Je Fall <name>.gcode.3mf: Metadata/plate_1.gcode, ohne Vorschaubild-Blöcke (; THUMBNAIL_BLOCK_START … END, kommen mit
 pp4 neu dazu). Bambu Studio slict H2C-Fälle nicht ganz deterministisch (Läufe von pp3 untereinander weichen in wenigen
-Zeilen ab, gesehen 15.12.2026). Darum mehrere pp3-Läufe:
-- „identisch“: neu ist Byte für Byte gleich zu einem pp3-Lauf.
-- „wie pp3 schwankend“: neu gleicht keinem Lauf, aber pp3 schwankt selbst und neu liegt nicht weiter weg vom
-  nächsten pp3-Lauf als die pp3-Läufe voneinander (Zeilen im diff).
+Zeilen ab, gesehen 15.12.2026; derselbe Fall kann in drei Läufen gleich und im vierten anders ausfallen). Darum laufen
+beide Programme mehrmals:
+- „identisch“: ein neuer Lauf ist Byte für Byte gleich zu einem pp3-Lauf.
+- „schwankend“: kein Paar gleich, aber eines der beiden Programme schwankt in diesem Fall selbst, und der kleinste
+  Abstand neu ↔ pp3 ist nicht größer als die größte Eigen-Schwankung (Zeilen im diff).
 - sonst „ABWEICHUNG“ -> Exit 1 (bau.yml sperrt dann das Release). Fehlende Fälle ebenso.
 Vergleich mit dem Programm diff (nur Textdateien, Eingaben werden nicht ausgeführt).
 """
@@ -18,7 +19,10 @@ import sys
 import tempfile
 import zipfile
 
-neu, bericht, alte = sys.argv[1], sys.argv[2], sys.argv[3:]
+bericht = sys.argv[1]
+args = sys.argv[2:]
+neue = args[args.index('--neu') + 1:args.index('--alt')]
+alte = args[args.index('--alt') + 1:]
 tmp = tempfile.mkdtemp()
 
 
@@ -48,39 +52,49 @@ def abstand(a, b):
     return sum(1 for z in r.stdout.splitlines() if z[:1] in '<>')
 
 
-faelle = sorted(f[:-len('.gcode.3mf')] for f in os.listdir(alte[0]) if f.endswith('.gcode.3mf'))
+faelle = sorted({f[:-len('.gcode.3mf')] for o in alte + neue for f in os.listdir(o) if f.endswith('.gcode.3mf')})
 zeilen = ['# Vergleich mit pp3 (bisherige Drucke)', '',
-          f'G-Code ohne Vorschaubild-Blöcke, neu gegen {len(alte)} Läufe von pp3 (Bambu slict H2C-Fälle nicht ganz '
-          'deterministisch).', '',
-          '| Fall | Zeilen neu | pp3-Läufe | Abstand neu → nächster pp3-Lauf | größter Abstand pp3 ↔ pp3 | Urteil |',
-          '|---|---|---|---|---|---|']
+          f'G-Code ohne Vorschaubild-Blöcke, {len(neue)} Läufe neu gegen {len(alte)} Läufe pp3 (Bambu slict H2C-Fälle '
+          'nicht ganz deterministisch).', '',
+          '| Fall | Zeilen neu | Läufe neu/pp3 | kleinster Abstand neu ↔ pp3 | Schwankung pp3 | Schwankung neu | Urteil |',
+          '|---|---|---|---|---|---|---|']
 schlecht, schwankend = [], []
+def laeufe_von(ordner, kennung, f):
+    aus, zeilenzahl = [], None
+    for i, o in enumerate(ordner):
+        pfad = os.path.join(tmp, f'{kennung}{i}-{f}')
+        z = gcode(os.path.join(o, f + '.gcode.3mf'), pfad)
+        if z is not None:
+            aus.append(pfad)
+            zeilenzahl = z
+    return aus, zeilenzahl
+
+
+def streuung(laeufe):
+    return max((abstand(a, b) for i, a in enumerate(laeufe) for b in laeufe[i + 1:]), default=0)
+
+
 for f in faelle:
-    pn = os.path.join(tmp, f'neu-{f}')
-    zn = gcode(os.path.join(neu, f + '.gcode.3mf'), pn)
-    laeufe = []
-    for i, o in enumerate(alte):
-        pa = os.path.join(tmp, f'alt{i}-{f}')
-        if gcode(os.path.join(o, f + '.gcode.3mf'), pa) is not None:
-            laeufe.append(pa)
-    if zn is None or not laeufe:
-        zeilen.append(f"| {f} | {zn if zn is not None else '–'} | {len(laeufe)} | | | FEHLT |")
+    alt_l, _ = laeufe_von(alte, 'alt', f)
+    neu_l, zn = laeufe_von(neue, 'neu', f)
+    if not alt_l or not neu_l:
+        zeilen.append(f"| {f} | {zn if zn is not None else '–'} | {len(neu_l)}/{len(alt_l)} | | | | FEHLT |")
         schlecht.append(f)
         continue
-    nah = min(abstand(pa, pn) for pa in laeufe)
-    streu = max((abstand(a, b) for i, a in enumerate(laeufe) for b in laeufe[i + 1:]), default=0)
+    nah = min(abstand(a, n) for a in alt_l for n in neu_l)
+    s_alt, s_neu = streuung(alt_l), streuung(neu_l)
     if nah == 0:
         u = 'identisch'
-    elif streu > 0 and nah <= streu:
-        u = 'wie pp3 schwankend'
+    elif max(s_alt, s_neu) > 0 and nah <= max(s_alt, s_neu):
+        u = 'schwankend'
         schwankend.append(f)
     else:
         u = 'ABWEICHUNG'
         schlecht.append(f)
-    zeilen.append(f'| {f} | {zn} | {len(laeufe)} | {nah} | {streu} | {u} |')
+    zeilen.append(f'| {f} | {zn} | {len(neu_l)}/{len(alt_l)} | {nah} | {s_alt} | {s_neu} | {u} |')
 if not faelle:
     schlecht.append('keine Fälle')
-urteil = ('identisch' if not schwankend else 'identisch bzw. wie pp3 schwankend (' + ', '.join(schwankend) + ')') \
+urteil = ('identisch' if not schwankend else 'identisch bzw. schwankend wie pp3 (' + ', '.join(schwankend) + ')') \
     if not schlecht else 'ABWEICHUNG: ' + ', '.join(schlecht)
 zeilen[2:2] = [f'**Urteil: {urteil}**', '']
 with open(bericht, 'w', encoding='utf-8') as h:
