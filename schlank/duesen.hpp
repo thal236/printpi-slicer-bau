@@ -7,6 +7,7 @@
 
 #include "libslic3r/PrintConfig.hpp"
 #include "libslic3r/Model.hpp"
+#include "libslic3r/MultiNozzleUtils.hpp"
 
 #include <string>
 #include <vector>
@@ -85,6 +86,22 @@ bool setze_typen_vorab(const DuesenPlan &plan, Slic3r::DynamicPrintConfig &proje
 
 // Schreibt Düsenliste je Platz, Modus und Zuordnung Filament -> Düse in cfg.
 void wende_duesenplan_an(const DuesenPlan &plan, Slic3r::DynamicPrintConfig &cfg, size_t filamente);
+
+// Filamentprofile gegen den Plan (nach construct_full_config und wende_duesenplan_an): im Mehrdurchmesser-Modus muss
+// compatible_printers jedes Filaments "<Druckermodell> <d> nozzle" seiner Düse enthalten (leer = für alle, nur Hinweis);
+// in allen Modi muss die gewählte Profilvariante (filament_extruder_variant) zum Düsentyp passen.
+// kompatibel[i] = compatible_printers des Filaments i. Gibt Hinweise zurück, wirft std::invalid_argument.
+std::vector<std::string> pruefe_filamentprofile(const DuesenPlan &plan, const Slic3r::DynamicPrintConfig &cfg,
+                                                const std::vector<std::vector<std::string>> &kompatibel);
+
+// Schichthöhen im Mehrdurchmesser-Modus (nach wende_duesenplan_an): erwartete Höhe je Düse und Feinbereich müssen im
+// Fenster 0,2–0,7 × Düse liegen, sonst std::invalid_argument (vorher nur WARNUNG im Plantext).
+void pruefe_schichten(const DuesenPlan &plan, const Slic3r::DynamicPrintConfig &cfg);
+
+// Nach dem Slicen: gewählte Düse je Filament (Bambus Gruppierung, = group_id in slice_info.config) gegen den Plan.
+// Andere Größe oder anderer Typ -> std::invalid_argument; nur anderer Platz bei gleicher Größe/Art -> Hinweis.
+std::vector<std::string> pruefe_ergebnis(const DuesenPlan &plan, const Slic3r::MultiNozzleUtils::NozzleGroupResultBase *ergebnis,
+                                         size_t filamente);
 
 // Lädt plan.teile als ein Objekt (Teile behalten ihre Lage zueinander) oder als einzelne Objekte.
 Slic3r::Model lade_teile(const DuesenPlan &plan);

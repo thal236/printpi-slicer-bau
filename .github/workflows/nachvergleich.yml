@@ -41,8 +41,10 @@ jobs:
           path: programm
 
       - name: Laufzeit-Pakete (offizielles Skript, wie beim Bau)
+        env:
+          EINGABE_TAG: ${{ inputs.tag }}
         run: |
-          git clone -q --depth 1 --branch "${{ inputs.tag }}" https://github.com/bambulab/BambuStudio.git bs
+          git clone -q --depth 1 --branch "$EINGABE_TAG" https://github.com/bambulab/BambuStudio.git bs
           cd bs && sudo ./BuildLinux.sh -u
 
       # voll braucht Bibliotheken aus den selbst gebauten Abhängigkeiten (z. B. ffmpeg libavcodec.so.61) –
