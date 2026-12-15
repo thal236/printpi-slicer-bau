@@ -132,6 +132,18 @@ jobs:
           cat "$F/bericht.md" >> "$GITHUB_STEP_SUMMARY"
           exit $RC
 
+      # Vorschaubilder der Probe-Slices (Würfel, Pilz): plate_1.png 512x512, plate_1_small.png, no_light, top, pick
+      # müssen in der .gcode.3mf stehen und dürfen nicht leer/ganz durchsichtig sein. Bilder landen in ergebnis/vorschau.
+      - name: Vorschaubilder prüfen
+        if: always() && matrix.variante == 'schlank'
+        run: |
+          set +e
+          python3 -I skripte/vorschau_pruefen.py ergebnis/vorschau /tmp/aus/wuerfel.gcode.3mf /tmp/aus-gross/pilz.gcode.3mf > /tmp/vorschau.md
+          RC=$?
+          cat /tmp/vorschau.md
+          cat /tmp/vorschau.md >> "$GITHUB_STEP_SUMMARY"
+          exit $RC
+
       - name: Ergebnis hochladen
         if: always()
         uses: actions/upload-artifact@v4
