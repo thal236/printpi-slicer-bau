@@ -313,10 +313,14 @@ DuesenPlan lese_duesenplan(const std::string &pfad)
 
         // ---- Schichten ----
         plan.schichthoehe = j.value("schichthoehe", 0.0);
-        plan.feinbereich  = j.value("feinbereich", 0.0);
+        if (j.contains("feinbereich") && j["feinbereich"].is_string()) {
+            if (j["feinbereich"].get<std::string>() != "auto") fehler("\"feinbereich\" ist eine Zahl (mm) oder \"auto\"");
+            plan.feinbereich_auto = true;
+        } else
+            plan.feinbereich = j.value("feinbereich", 0.0);
         if (plan.schichthoehe < 0. || plan.schichthoehe > 1. || plan.feinbereich < 0. || plan.feinbereich > 1.)
             fehler("\"schichthoehe\"/\"feinbereich\" in mm (0 < h <= 1)");
-        if (plan.feinbereich > 0. && plan.modus != Modus::Mehrdurchmesser)
+        if ((plan.feinbereich > 0. || plan.feinbereich_auto) && plan.modus != Modus::Mehrdurchmesser)
             fehler("\"feinbereich\" nur bei mehreren Größen (modus mehrdurchmesser); bei gleicher Größe \"schichthoehe\" nutzen");
 
         // ---- Filamentweiche ----
@@ -608,7 +612,7 @@ void ordne_teile_zu(const DuesenPlan &plan, Model &model, size_t filamente)
         }
 }
 
-std::vector<std::string> setze_feinbereich(const DuesenPlan &plan, Model &model)
+std::vector<std::string> setze_feinbereich(DuesenPlan &plan, Model &model, DynamicPrintConfig &cfg)
 {
     std::vector<std::string> meldungen;
     if (plan.feinbereich <= 0.) return meldungen;
@@ -624,6 +628,9 @@ std::vector<std::string> setze_feinbereich(const DuesenPlan &plan, Model &model)
                 if (d > 0.) fein = fein <= 0. ? d : std::min(fein, d);
             }
     if (fein <= 0.) return meldungen;
+    struct Bereich { ModelObject *o; double von, bis; };
+    std::vector<Bereich> alle;
+    bool alles_fein = true; // jedes Objekt mit feinem Teil: feiner Bereich >= 90 % seiner Höhe
     for (ModelObject *o : model.objects) {
         if (o->instances.empty()) continue;
         const BoundingBoxf3 obj_bb = o->instance_bounding_box(0);
@@ -640,13 +647,36 @@ std::vector<std::string> setze_feinbereich(const DuesenPlan &plan, Model &model)
         for (const auto &b : bereiche)
             if (!zusammen.empty() && b.first <= zusammen.back().second + 1e-6) zusammen.back().second = std::max(zusammen.back().second, b.second);
             else zusammen.push_back(b);
+        double summe = 0.;
         for (const auto &b : zusammen) {
-            ModelConfig &bereich = o->layer_config_ranges[t_layer_height_range(b.first, b.second)];
-            bereich.set("layer_height", plan.feinbereich);
-            std::ostringstream m;
-            m << "Feinbereich " << o->name << ": Z " << b.first << " – " << b.second << " mm, Schichthöhe " << plan.feinbereich
-              << " mm (Düse " << format_diameter_to_str(fein) << ")";
-            meldungen.push_back(m.str());
+            summe += b.second - b.first;
+            alle.push_back({o, b.first, b.second});
+        }
+        const double hoehe = obj_bb.max.z() - obj_bb.min.z();
+        if (hoehe > 0. && summe < 0.9 * hoehe) alles_fein = false;
+    }
+    if (plan.feinbereich_auto && !alle.empty() && alles_fein) {
+        // Feiner Bereich fast über die ganze Höhe: ein Höhenbereich brächte nichts, überall die feine Schicht.
+        plan.fein.einheitlich  = true;
+        plan.fein.grundschicht = plan.feinbereich;
+        plan.fein.hinweis      = "Feinbereich bringt nichts: feine Teile reichen über (fast) die ganze Höhe, einheitlich feine Schicht";
+        plan.schichthoehe      = plan.feinbereich;
+        plan.feinbereich       = 0.;
+        cfg.set_key_value("layer_height", new ConfigOptionFloat(plan.schichthoehe));
+        pruefe_schichten(plan, cfg);
+        meldungen.push_back(plan.fein.hinweis + " (" + float_to_string_decimal_point(plan.schichthoehe) + " mm)");
+        return meldungen;
+    }
+    for (const Bereich &b : alle) {
+        ModelConfig &bereich = b.o->layer_config_ranges[t_layer_height_range(b.von, b.bis)];
+        bereich.set("layer_height", plan.feinbereich);
+        std::ostringstream m;
+        m << "Feinbereich " << b.o->name << ": Z " << b.von << " – " << b.bis << " mm, Schichthöhe " << plan.feinbereich
+          << " mm (Düse " << format_diameter_to_str(fein) << ")";
+        meldungen.push_back(m.str());
+        if (plan.feinbereich_auto) {
+            plan.fein.aktiv = true;
+            plan.fein.bereiche.push_back({b.o->name, b.von, b.bis});
         }
     }
     return meldungen;
@@ -744,6 +774,59 @@ void pruefe_schichten(const DuesenPlan &plan, const DynamicPrintConfig &cfg)
                    float_to_string_decimal_point(0.2 * fein) + "–" + float_to_string_decimal_point(0.7 * fein) +
                    " mm); mindestens " + float_to_string_decimal_point(0.2 * fein * raster_teilung(cfg)) + " wählen");
     }
+}
+
+std::vector<std::string> bestimme_feinbereich_auto(DuesenPlan &plan, const DynamicPrintConfig &cfg)
+{
+    std::vector<std::string> m;
+    if (!plan.feinbereich_auto) return m;
+    FeinErgebnis &e = plan.fein;
+    e = FeinErgebnis();
+    const std::set<double> benutzt = benutzte_groessen(plan);
+    if (benutzt.empty()) return m;
+    auto auf  = [](double x) { return std::ceil(x * 100. - 1e-6) / 100.; };
+    auto rund = [](double x) { return std::round(x * 100.) / 100.; };
+    const double dmin = *benutzt.begin();
+    std::set<double> grob;
+    for (double d : benutzt)
+        if (!gleich(d, dmin)) grob.insert(d);
+    const double grob_min = grob.empty() ? dmin : *grob.begin();
+    // Grundschicht: halbe kleinste grobe Düse (ohne feine Düse: halbe kleinste Düse), Bambu bändert größere Düsen.
+    e.grundschicht = plan.schichthoehe > 0. ? plan.schichthoehe : rund(0.5 * (dmin > 0.4 - 1e-3 ? dmin : grob_min));
+    if (dmin > 0.4 - 1e-3) {
+        e.hinweis = "kein Feinbereich: keine Düse kleiner als 0,4 mm benutzt";
+    } else {
+        e.feine_duese = dmin;
+        // Bambu teilt die Feinschicht an der feinen Düse durch raster_teilung (Befund M3F, 15.12.2026).
+        e.feinschicht = std::max(0.08, auf(0.2 * dmin * raster_teilung(cfg)));
+        if (grob.empty()) {
+            e.einheitlich  = true;
+            e.grundschicht = e.feinschicht;
+            e.hinweis      = "Feinbereich bringt nichts: nur die feine Düse benutzt, einheitlich feine Schicht";
+        } else if (e.grundschicht <= e.feinschicht + 1e-9) {
+            e.hinweis = "Feinbereich bringt nichts: Grundschicht ist schon so fein wie die Feinschicht";
+        } else
+            plan.feinbereich = e.feinschicht;
+    }
+    plan.schichthoehe = e.grundschicht;
+    std::ostringstream t;
+    t << "Feinbereich auto: Grundschicht " << e.grundschicht << " mm";
+    if (plan.feinbereich > 0.)
+        t << ", Feinschicht " << e.feinschicht << " mm im Z-Bereich der Teile an der Düse " << format_diameter_to_str(dmin) << " mm";
+    if (!e.hinweis.empty()) t << " – " << e.hinweis;
+    m.push_back(t.str());
+    return m;
+}
+
+std::string feinbereich_json(const DuesenPlan &plan)
+{
+    const FeinErgebnis &e = plan.fein;
+    nlohmann::json j = {{"modus", "auto"},           {"aktiv", e.aktiv},
+                        {"einheitlich", e.einheitlich}, {"grundschicht", e.grundschicht},
+                        {"feinschicht", e.feinschicht},  {"feine_duese", e.feine_duese},
+                        {"hinweis", e.hinweis},          {"bereiche", nlohmann::json::array()}};
+    for (const FeinBereich &b : e.bereiche) j["bereiche"].push_back({{"objekt", b.objekt}, {"von", b.von}, {"bis", b.bis}});
+    return j.dump();
 }
 
 std::vector<std::string> pruefe_ergebnis(const DuesenPlan &plan, const MultiNozzleUtils::NozzleGroupResultBase *ergebnis,

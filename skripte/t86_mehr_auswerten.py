@@ -31,6 +31,11 @@ ERWARTET_FEHLER = {'N1': 'Mehrdurchmesser-Regelsatz', 'N2': 'Plätze', 'NG1': 'z
                    'NG2': 'Druckerprofil ist für', 'NG3': 'gibt es rechts nicht',
                    'NG4': 'nur mit einem Düsentyp', 'NG5': 'gleicher Größe', 'NG6': 'passt nicht zur Düse',
                    'NG7': 'Schichten an der Düse', 'NG8': '0,4-Variante', 'NG9': 'unbekannter Schlüssel'}
+# "feinbereich": "auto" – erwartete Werte (Schrift oben ab Z 21,2; Würfel 1,2–21,2 von 21,2 = 94 %)
+FEIN_AUTO = {'FA1': {'aktiv': True, 'einheitlich': False, 'grundschicht': 0.2, 'feinschicht': 0.08, 'nur_oben': 21.0},
+             'FA2': {'aktiv': False, 'einheitlich': True, 'feinschicht': 0.08, 'hinweis': 'bringt nichts'},
+             'FA3': {'aktiv': False, 'einheitlich': False, 'feine_duese': 0.0, 'grundschicht': 0.2,
+                     'hinweis': 'kein Feinbereich'}}
 # Fälle, die die Düsenplan-Prüfung mit Exit 6 abweisen muss (NG5 scheitert schon beim Lesen: Exit 2)
 EXIT_6 = {'NG1', 'NG2', 'NG3', 'NG4', 'NG6', 'NG7'}
 EXIT_2 = {'NG5', 'NG8', 'NG9'}
@@ -257,6 +262,38 @@ for fall in sorted(d for d in os.listdir(ordner) if os.path.isdir(os.path.join(o
     if any(d.get('typ', 'Standard') != 'Standard' for d in plan_duesen):
         if 'High Flow' not in werte_zeile.split('print_extruder_variant=')[-1]:
             fehler.append('Profilvariante High Flow nicht gewählt (print_extruder_variant)')
+    # "feinbereich": "auto": maschinenlesbare Zeile „Feinbereich: {json}“ und erwartetes Ergebnis je Fall
+    if plan.get('feinbereich') == 'auto':
+        fz = next((z for z in log.splitlines() if z.startswith('Feinbereich: {')), '')
+        try:
+            fb = json.loads(fz.split(': ', 1)[1])
+        except (IndexError, ValueError):
+            fb = None
+        if fb is None:
+            fehler.append('keine Zeile „Feinbereich: {…}“ im Protokoll')
+        else:
+            zeilen.append(f'Feinbereich auto: `{json.dumps(fb, ensure_ascii=False)}`')
+            soll = FEIN_AUTO.get(fall, {})
+            for k, v in soll.items():
+                if k == 'nur_oben':
+                    if not fb['bereiche'] or any(b['von'] < v for b in fb['bereiche']):
+                        fehler.append(f"Feinbereich nicht nur oben (ab {v} mm): {fb['bereiche']}")
+                elif k == 'hinweis':
+                    if v not in fb.get('hinweis', ''):
+                        fehler.append(f"Feinbereich-Hinweis ohne „{v}“: {fb.get('hinweis')}")
+                elif isinstance(v, float):
+                    if abs(fb.get(k, -1) - v) > 1e-6:
+                        fehler.append(f'Feinbereich {k}={fb.get(k)} (erwartet {v})')
+                elif fb.get(k) != v:
+                    fehler.append(f'Feinbereich {k}={fb.get(k)} (erwartet {v})')
+            # Feine Düse: häufigste Schichthöhe dort = Feinschicht / 2 (Bambus Teilung an der 0,4-Hauptdüse)
+            if fb.get('aktiv') or fb.get('einheitlich'):
+                fz_h = (fb['feinschicht'] / 2) if fb.get('feine_duese') else None
+                for w, pl in enumerate(plan.get('filamente') or []):
+                    if fz_h and abs(platz_d.get(pl, 0) - fb['feine_duese']) < 1e-6 and a['schichten'][w]:
+                        h = zahl(a['schichten'][w].most_common(1)[0][0])
+                        if h is None or abs(h - fz_h) > 5e-3:
+                            fehler.append(f'T{w}: häufigste Schichthöhe {h} an der feinen Düse (erwartet {fz_h})')
     # Stützen und Turm
     if fall in STUETZEN_TURM:
         for merkmal in ('Support', 'Prime tower'):
