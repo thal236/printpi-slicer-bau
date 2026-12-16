@@ -195,6 +195,8 @@ jobs:
           done
           # H2C mehrfarbig ohne --duesen (Rückfall-Pfad von Patch 0002): 4 Würfel, je eigenes Filament (Bambu-3MF mit
           # model_settings.config, skripte/mehrfarbig_3mf.py), für alle Läufe dieselbe Eingabe.
+          # Befund 16.12.2026: pp3 und neu stürzen dabei ab (core dump bei „Detect overhangs for auto-lift“), darum
+          # --wie-pp3-kaputt: gilt nur, solange auch pp3 kein Ergebnis liefert.
           python3 -I skripte/mehrfarbig_3mf.py /tmp/mehrfarbig.3mf 4
           for z in alt alt2 alt3 neu neu2; do
             B=$ALT; [[ "$z" == neu* ]] && B=$NEU
@@ -209,7 +211,8 @@ jobs:
           done
           set +e
           python3 -I skripte/pp3_vergleich.py "$V/bericht.md" \
-            --faelle wuerfel_x1c wuerfel_h2c h2c_mehrfarbig pilz_x1c G4 G4X G4R G4A G3L G4T --neu "$V/neu" "$V/neu2" --alt "$V/alt" "$V/alt2" "$V/alt3"
+            --faelle wuerfel_x1c wuerfel_h2c h2c_mehrfarbig pilz_x1c G4 G4X G4R G4A G3L G4T --neu "$V/neu" "$V/neu2" --alt "$V/alt" "$V/alt2" "$V/alt3" \
+            --wie-pp3-kaputt h2c_mehrfarbig
           RC=$?
           cat "$V/bericht.md" >> "$GITHUB_STEP_SUMMARY"
           rm -f "$V"/*/pilz_x1c.gcode.3mf
