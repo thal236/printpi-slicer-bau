@@ -49,11 +49,21 @@ pp4 Probe-Slices (docs/PP4_BERICHT.md; Mehrdurchmesser braucht Patch 0001, im pp
   FA1  wie M3 (Schrift 0,2 oben auf dem Würfel) -> Feinbereich nur oben, Grundschicht 0,2, Feinschicht 0,08
   FA2  Sockel 0,4 + Würfel 0,2 (feines Teil über fast die ganze Höhe) -> „Feinbereich bringt nichts“, einheitlich 0,08
   FA3  wie P1 (0,4 + 0,6, keine feinere Düse) -> kein Bereich
+  FA4  0,2 + 0,6 ohne 0,4 (links 0,6) -> Grundschicht 0,28 (0,3 ließe die 0,2-Düse 0,15 > 0,14 drucken), Feinschicht 0,08
+  FA5  zwei Objekte (Block 0,4 + Deckplatte 0,2) mit Reinigungsturm -> kein Bereich, Hinweis „mehrere Objekte“
+  NG10 wie FA5 mit "feinbereich": 0.08 -> Fehler „mehrere Objekte“ (Exit 6)
 """
+import importlib.util
 import json
 import os
 import struct
 import sys
+
+# Bambu-3MF-Erzeuger aus demselben Ordner (python -I nimmt den Skriptordner nicht in sys.path)
+_spec = importlib.util.spec_from_file_location('mehrfarbig_3mf', os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                                                              'mehrfarbig_3mf.py'))
+mf = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(mf)
 
 ziel = sys.argv[1]
 nur = set(sys.argv[2:])
@@ -130,6 +140,9 @@ def duese(seite, platz, d, typ='Standard'):
     return {'seite': seite, 'platz': platz, 'durchmesser': d, 'typ': typ}
 
 
+# Zwei Objekte (Block = Teil 1, Deckplatte = Teil 2), Modell modell.3mf aus mehrfarbig_3mf.tuerme
+ZWEI_TUERME = [{'objekt': o, 'teil': t, 'filament': t} for o in (1, 2) for t in (1, 2)]
+MODELL_3MF = {'FA5': 2, 'NG10': 2}
 nutzer = [duese('links', 0, 0.4)] + [duese('rechts', p, 0.4) for p in (1, 2, 3)] + \
          [duese('rechts', p, 0.6) for p in (4, 5)] + [duese('rechts', 6, 0.4)]
 nutzer_04 = [d for d in nutzer if d['durchmesser'] == 0.4]
@@ -162,6 +175,12 @@ faelle = {
     'FA1': {'modus': mix, 'duesen': drei, 'filamente': [0, 1, 2], 'teile': teile, 'feinbereich': 'auto'},
     'FA2': {'modus': mix, 'duesen': [duese('links', 0, 0.4), duese('rechts', 1, 0.2)], 'filamente': [0, 1],
             'teile': teile2, 'feinbereich': 'auto'},
+    'FA4': {'modus': mix, 'duesen': [duese('links', 0, 0.6), duese('rechts', 1, 0.2), duese('rechts', 2, 0.6)],
+            'filamente': [0, 1, 2], 'teile': teile, 'feinbereich': 'auto'},
+    'FA5': {'modus': mix, 'duesen': [duese('links', 0, 0.4), duese('rechts', 1, 0.2)], 'filamente': [0, 1],
+            'zuordnung': ZWEI_TUERME, 'feinbereich': 'auto'},
+    'NG10': {'modus': mix, 'duesen': [duese('links', 0, 0.4), duese('rechts', 1, 0.2)], 'filamente': [0, 1],
+             'zuordnung': ZWEI_TUERME, 'feinbereich': 0.08},
     'FA3': {'modus': mix, 'duesen': [duese('links', 0, 0.4), duese('rechts', 1, 0.6)], 'filamente': [0, 1],
             'teile': teile2, 'feinbereich': 'auto'},
     'NG5': {'duesen': [duese('links', 0, 0.4), duese('rechts', 1, 0.6)], 'filamente': [0, 1], 'teile': teile2},
@@ -215,6 +234,8 @@ for fall, plan in faelle.items():
             # Gleich-Größe-Fälle: Profil 0,4 (NG2 absichtlich falsch zur 0,6-Düse)
             h.write(FILAMENT_FEST.get(fall) or PLA[platz_d.get(platz, 0.4)])
             h.write('\n')
+    if fall in MODELL_3MF:
+        mf.schreibe(os.path.join(ziel, fall, 'modell.3mf'), mf.tuerme(MODELL_3MF[fall]))
     if fall in MASCHINE:
         with open(os.path.join(ziel, fall, 'maschine.txt'), 'w', encoding='utf-8') as h:
             h.write(MASCHINE[fall] + '\n')

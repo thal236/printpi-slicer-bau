@@ -59,7 +59,7 @@ namespace fs = boost::filesystem;
 namespace {
 
 // Exitcodes
-enum Exit { OK = 0, E_PARAM = 2, E_PROFIL = 3, E_MODELL = 4, E_BETT = 5, E_PRUEFUNG = 6, E_SLICEN = 7, E_EXPORT = 8 };
+enum Exit { OK = 0, E_PARAM = 2, E_PROFIL = 3, E_MODELL = 4, E_BETT = 5, E_PRUEFUNG = 6, E_SLICEN = 7, E_EXPORT = 8, E_DUESENPLAN_FEHLT = 9 };
 
 struct Fehler : std::runtime_error {
     int code;
@@ -109,7 +109,8 @@ void hilfe()
         "  --version           Version und Fähigkeiten (Merktexte)\n"
         "  --help              diese Hilfe\n"
         "\n"
-        "Exitcodes: 0 ok, 2 Parameter, 3 Profil, 4 Modell, 5 Bett/Platz, 6 Prüfung, 7 Slicen, 8 Export\n"
+        "Exitcodes: 0 ok, 2 Parameter/Plan ungültig, 3 Profil, 4 Modell, 5 Bett/Platz, 6 Prüfung (Plan passt nicht zu\n"
+        "Drucker/Profil/Modell), 7 Slicen, 8 Export, 9 H2C mit mehreren Filamenten ohne --duesen\n"
         "Fähigkeiten: " << faehigkeiten_text() << "\n";
 }
 
@@ -619,6 +620,11 @@ int lauf(int argc, char **argv)
     bool        als_3mf    = boost::algorithm::ends_with(klein_ziel, ".3mf");
     if (!als_3mf && !boost::algorithm::ends_with(klein_ziel, ".gcode"))
         throw Fehler(E_PARAM, "--out muss auf .gcode oder .gcode.3mf enden: " + ziel);
+    {
+        // Keine alte Zieldatei stehen lassen: bricht dieser Lauf ab, gibt es danach keine Datei.
+        boost::system::error_code ec;
+        fs::remove(ziel, ec);
+    }
 
     set_logging_level(unsigned(std::max(0, log_stufe)));
     detect_platform();
@@ -650,6 +656,16 @@ int lauf(int argc, char **argv)
         cfg = PresetBundle::construct_full_config(drucker, prozess_p, bundle.project_config, filament_p, true, std::nullopt, std::nullopt);
         cfg.normalize_fdm();
         if (!plan) ergaenze_extruder(cfg, filament_p.size());
+        // H2C (Düsenlager) mit mehreren Filamenten ohne Düsenplan: Bambu stürzt dabei ab (pp3 und pp4, core dump bei
+        // „Detect overhangs for auto-lift“, 16.12.2026) – sauber abweisen.
+        if (!plan && filament_p.size() > 1)
+            if (const auto *lager = cfg.option<ConfigOptionIntsNullable>("extruder_max_nozzle_count"))
+                for (size_t s = 0; s < lager->values.size(); ++s)
+                    if (!lager->is_nil(s) && lager->values[s] > 1)
+                        throw Fehler(E_DUESENPLAN_FEHLT, "Drucker mit Düsenlager (" + cfg.opt_string("printer_model") + ") und " +
+                                                             std::to_string(filament_p.size()) + " Filamenten: nur mit --duesen (Düsenplan)");
+    } catch (const Fehler &) {
+        throw;
     } catch (const std::exception &e) {
         throw Fehler(E_PROFIL, std::string("Einstellungen nicht kombinierbar: ") + e.what());
     }
@@ -665,7 +681,6 @@ int lauf(int argc, char **argv)
         // Nur Fehler aus dem Düsenplan (std::invalid_argument) sind Exit 6, alles andere bleibt Exit 3.
         try {
             printpi::pruefe_gegen_drucker(*plan, cfg, filament_p.size());
-            for (const std::string &m : printpi::bestimme_feinbereich_auto(*plan, cfg)) boost::nowide::cerr << m << std::endl;
             // Typen außer Standard: Profilvarianten neu wählen lassen (Typ je Seite und je Filament vorab).
             DynamicPrintConfig projekt = bundle.project_config;
             std::vector<int>   seiten, typen;
@@ -699,9 +714,14 @@ int lauf(int argc, char **argv)
     Model model;
     try {
         model = teile_aus_plan ? printpi::lade_teile(*plan) : lade_modell(eingabe, hat_platten);
-        if (plan) printpi::ordne_teile_zu(*plan, model, filament_p.size());
     } catch (const std::invalid_argument &e) {
         throw Fehler(E_MODELL, e.what());
+    }
+    // Zuordnung Teil -> Filament passt nicht zum Modell: Plan-Prüfung (Exit 6), nicht Modellfehler.
+    try {
+        if (plan) printpi::ordne_teile_zu(*plan, model, filament_p.size());
+    } catch (const std::invalid_argument &e) {
+        throw Fehler(E_PRUEFUNG, e.what());
     }
     if (hat_platten)
         nur_platte_1(model, cfg);
@@ -776,7 +796,7 @@ int lauf(int argc, char **argv)
                 boost::nowide::cerr << "Hinweis: " << h << std::endl;
         } catch (const std::invalid_argument &e) {
             boost::system::error_code ec;
-            if (als_3mf) fs::remove(gcode_pfad, ec);
+            fs::remove(gcode_pfad, ec); // bei .gcode ist das die Zieldatei
             throw Fehler(E_PRUEFUNG, e.what());
         }
     }

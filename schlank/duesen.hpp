@@ -68,6 +68,7 @@ struct FeinErgebnis
     double                   feinschicht  = 0.;
     double                   feine_duese  = 0.;   // 0 = keine feinere Düse benutzt
     std::vector<FeinBereich> bereiche;
+    std::vector<std::pair<double, double>> gedruckt_grund, gedruckt_fein; // je Düsengröße: gedruckte Höhe in mm
     std::string              hinweis;
 };
 
@@ -128,15 +129,14 @@ Slic3r::Model lade_teile(const DuesenPlan &plan);
 // Setzt das Filament je Teil (aus plan.teile bzw. plan.zuordnung). Wirft std::invalid_argument.
 void ordne_teile_zu(const DuesenPlan &plan, Slic3r::Model &model, size_t filamente);
 
-// "feinbereich": "auto" (vor wende_duesenplan_an, nach pruefe_gegen_drucker): feine Düse = kleinste benutzte Größe,
-// wenn kleiner als 0,4 und kleiner als alle anderen. Grundschicht (ohne "schichthoehe") = halbe kleinste grobe Düse,
-// Feinschicht = kleinste Höhe, die nach Bambus Teilung an der feinen Düse im Fenster 0,2–0,7 × Düse bleibt, nie unter
-// 0,08 mm. Setzt plan.schichthoehe/feinbereich und plan.fein. Gibt Protokollzeilen zurück.
-std::vector<std::string> bestimme_feinbereich_auto(DuesenPlan &plan, const Slic3r::DynamicPrintConfig &cfg);
-
 // plan.feinbereich: Schichthöhen-Bereich im Z-Bereich der Teile mit der feinsten Düse. Nach dem Platzieren aufrufen.
+// Bei "auto" (E47) mit den Größen der geladenen Teile: feine Düse = kleinste, wenn kleiner als 0,4; Grundschicht =
+// halbe kleinste grobe Düse, abwärts bis alle Düsen im Fenster drucken; Feinschicht = kleinster Einstellwert, bei dem
+// jede Düse gedruckt mindestens 0,08 mm und im Fenster 0,2–0,7 × Düse druckt (Bambu teilt durch das Raster).
 // Bei "auto": reicht der feine Bereich bei jedem betroffenen Objekt über (fast) die ganze Höhe (>= 90 %), gilt die feine
 // Schicht überall (layer_height in cfg) – „Feinbereich bringt nichts“. Gibt eine Zeile je Bereich/Hinweis zurück.
+// Mehrere Objekte mit Reinigungsturm: Feinbereich nur, wenn die Grundschicht ein ganzes Vielfaches ist (Bambu,
+// Print.cpp 1596–1626); sonst bei Zahl std::invalid_argument, bei "auto" kein Bereich mit Hinweis.
 // Wirft std::invalid_argument, wenn die Schichthöhen danach nicht ins Fenster passen.
 std::vector<std::string> setze_feinbereich(DuesenPlan &plan, Slic3r::Model &model, Slic3r::DynamicPrintConfig &cfg);
 

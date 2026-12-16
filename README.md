@@ -41,7 +41,7 @@ Herunterladen, nur als Ergebnis der Bau-Läufe unter *Actions* (90 Tage).
   die Netze werden nicht kopiert. Abschalten mit `--ohne-vorschau`. Eigenständiger Test ohne libslic3r:
   `g++ -std=c++17 -O2 -I schlank schlank/vorschau.cpp schlank/test/vorschau_test.cpp -o vorschau_test && ./vorschau_test`.
   Der Bau prüft die Bilder der Probe-Slices (`skripte/vorschau_pruefen.py`) und legt sie nach `ergebnis/vorschau/`.
-  Exitcode ≠ 0 bei Fehler (2 Parameter, 3 Profil, 4 Modell, 5 Bett, 6 Prüfung, 7 Slicen, 8 Export).
+  Exitcode ≠ 0 bei Fehler (2 Parameter/Plan, 3 Profil, 4 Modell, 5 Bett, 6 Prüfung, 7 Slicen, 8 Export, 9 H2C mit mehreren Filamenten ohne `--duesen`).
 - Der Job `vergleich` vergleicht den G-Code des Probe-Slice von `pi` und `schlank` mit `voll`
   (`skripte/vergleich.py`, Ergebnis `vergleich.md` als Artefakt und in der Laufzusammenfassung).
 - Alle Varianten nutzen denselben Abhängigkeits-Cache (offizielles `deps/`-Projekt).

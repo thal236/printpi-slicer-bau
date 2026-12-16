@@ -66,15 +66,18 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           EINGABE_TAG: ${{ inputs.tag }}
+          VARIANTE: ${{ matrix.variante }}
         run: |
           TAG="$EINGABE_TAG"
           [ -n "$TAG" ] || TAG=$(gh release view -R bambulab/BambuStudio --json tagName --jq .tagName)
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
-          echo "Bambu Studio $TAG, Variante ${{ matrix.variante }}"
+          echo "Bambu Studio $TAG, Variante $VARIANTE"
 
       - name: Offiziellen Quelltext holen (unverändert)
+        env:
+          TAG: ${{ steps.v.outputs.tag }}
         run: |
-          git clone --depth 1 --branch "${{ steps.v.outputs.tag }}" https://github.com/bambulab/BambuStudio.git bs
+          git clone --depth 1 --branch "$TAG" https://github.com/bambulab/BambuStudio.git bs
           cd bs && git log -1 --format='%H %cs' | tee ../quelle.txt
 
       - name: Systempakete (offizielles Skript)
@@ -89,15 +92,22 @@ jobs:
           key: deps-${{ steps.v.outputs.tag }}-arm64-${{ hashFiles('skripte/deps.sh', 'skripte/compiler-filter.sh') }}
 
       - name: Abhängigkeiten bauen
-        run: bash skripte/deps.sh "${{ matrix.variante }}"
+        env:
+          VARIANTE: ${{ matrix.variante }}
+        run: bash skripte/deps.sh "$VARIANTE"
 
       - name: Bambu Studio bauen
-        run: bash skripte/bauen.sh "${{ matrix.variante }}"
+        env:
+          VARIANTE: ${{ matrix.variante }}
+        run: bash skripte/bauen.sh "$VARIANTE"
 
       - name: Messen
         if: always()
+        env:
+          VARIANTE: ${{ matrix.variante }}
+          TAG: ${{ steps.v.outputs.tag }}
         run: |
-          bash skripte/messen.sh "${{ matrix.variante }}" "${{ steps.v.outputs.tag }}"
+          bash skripte/messen.sh "$VARIANTE" "$TAG"
           cat ergebnis/messung.md >> "$GITHUB_STEP_SUMMARY" || true
 
       # Düsenfälle (T86 + pp4) mit dem Release-Programm: Paket wie im Release (paket2, mit Patch 0001/0002).
@@ -120,7 +130,7 @@ jobs:
           rm -rf /tmp/res-ohne && cp -r /tmp/t86paket/printpi-slicer/resources /tmp/res-ohne
           git -C bs show HEAD:resources/info/multi_nozzle_rules.json > /tmp/res-ohne/info/multi_nozzle_rules.json
           F=ergebnis/t86
-          FAELLE="G4 G4X G4R G4A G3L G4T P1 M3 M3F M2 P3 P3L P3A P4 P5 P6 U1 U2 U3 W1 W2 FA1 FA2 FA3 N1 N2 NG1 NG2 NG3 NG4 NG5 NG6 NG7 NG8 NG9"
+          FAELLE="G4 G4X G4R G4A G3L G4T P1 M3 M3F M2 P3 P3L P3A P4 P5 P6 U1 U2 U3 W1 W2 FA1 FA2 FA3 FA4 FA5 N1 N2 NG1 NG2 NG3 NG4 NG5 NG6 NG7 NG8 NG9 NG10"
           python3 -I skripte/t86_mehr_vorbereiten.py "$F" $FAELLE
           for f in $FAELLE; do
             mapfile -t FIL < "$F/$f/filamente.txt"
@@ -136,8 +146,10 @@ jobs:
             MASCHINE="Bambu Lab H2C 0.4 nozzle"
             [ -f "$F/$f/maschine.txt" ] && MASCHINE="$(cat "$F/$f/maschine.txt")"
             set +e
+            MODELL=()
+            [ -f "$F/$f/modell.3mf" ] && MODELL=("$F/$f/modell.3mf")
             timeout 900 "$BIN" --profile-dir "$P" "${RES[@]}" --machine "$MASCHINE" --process "$PROZESS" \
-              "${ARGS[@]}" --duesen "$F/$f/plan.json" --out "$F/$f/aus.gcode.3mf" > "$F/$f/slice.log" 2>&1
+              "${ARGS[@]}" --duesen "$F/$f/plan.json" --out "$F/$f/aus.gcode.3mf" "${MODELL[@]}" > "$F/$f/slice.log" 2>&1
             echo $? > "$F/$f/exitcode.txt"
             set -e
             echo "== Fall $f: Exit $(cat "$F/$f/exitcode.txt")"
@@ -177,7 +189,9 @@ jobs:
             local prof; prof="$(dirname "$bin")/resources/profiles/BBL"
             set +e
             timeout 1800 "$bin" --profile-dir "$prof" "$@" --out "$ziel/$name.gcode.3mf" > "$ziel/$name.log" 2>&1
-            echo "$name ($ziel): Exit $?"
+            local rc=$?
+            echo "$rc" > "$ziel/$name.exit"
+            echo "$name ($ziel): Exit $rc"
             set -e
           }
           H2C=(--machine "Bambu Lab H2C 0.4 nozzle" --process "0.20mm Standard @BBL H2C")
@@ -195,9 +209,10 @@ jobs:
           done
           # H2C mehrfarbig ohne --duesen (Rückfall-Pfad von Patch 0002): 4 Würfel, je eigenes Filament (Bambu-3MF mit
           # model_settings.config, skripte/mehrfarbig_3mf.py), für alle Läufe dieselbe Eingabe.
-          # Befund 16.12.2026: pp3 und neu stürzen dabei ab (core dump bei „Detect overhangs for auto-lift“), darum
-          # --wie-pp3-kaputt: gilt nur, solange auch pp3 kein Ergebnis liefert.
+          # Befund 16.12.2026: pp3 stürzt dabei ab (core dump bei „Detect overhangs for auto-lift“); pp4 weist den Fall
+          # sauber mit Exit 9 ab. --erwarteter-abbruch: neu immer Exit 9, pp3 Exit 9 oder Absturz (>= 128).
           python3 -I skripte/mehrfarbig_3mf.py /tmp/mehrfarbig.3mf 4
+          test -s /tmp/mehrfarbig.3mf
           for z in alt alt2 alt3 neu neu2; do
             B=$ALT; [[ "$z" == neu* ]] && B=$NEU
             slice "$B" "$V/$z" h2c_mehrfarbig "${H2C[@]}" --filament "Bambu PLA Basic @BBL H2C" \
@@ -212,7 +227,7 @@ jobs:
           set +e
           python3 -I skripte/pp3_vergleich.py "$V/bericht.md" \
             --faelle wuerfel_x1c wuerfel_h2c h2c_mehrfarbig pilz_x1c G4 G4X G4R G4A G3L G4T --neu "$V/neu" "$V/neu2" --alt "$V/alt" "$V/alt2" "$V/alt3" \
-            --wie-pp3-kaputt h2c_mehrfarbig
+            --erwarteter-abbruch h2c_mehrfarbig=9
           RC=$?
           cat "$V/bericht.md" >> "$GITHUB_STEP_SUMMARY"
           rm -f "$V"/*/pilz_x1c.gcode.3mf
