@@ -29,7 +29,13 @@ DRUCKER = {
     "X1C": ("Bambu Lab X1 Carbon 0.4 nozzle", "0.20mm Standard @BBL X1C", "Bambu PLA Basic @BBL X1C", None),
     "P1S": ("Bambu Lab P1S 0.4 nozzle", "0.20mm Standard @BBL X1C", "Bambu PLA Basic @BBL X1C", None),
     "A1": ("Bambu Lab A1 0.4 nozzle", "0.20mm Standard @BBL A1", "Bambu PLA Basic @BBL A1", None),
+    "X1C_ein_filament": ("Bambu Lab X1 Carbon 0.4 nozzle", "0.20mm Standard @BBL X1C", "Bambu PLA Basic @BBL X1C",
+                         "ein"),
     "H2D": ("Bambu Lab H2D 0.4 nozzle", "0.20mm Standard @BBL H2D", "Bambu PLA Basic @BBL H2D", None),
+    "H2D_plan": ("Bambu Lab H2D 0.4 nozzle", "0.20mm Standard @BBL H2D", "Bambu PLA Basic @BBL H2D",
+                 {"modus": "je_filament", "duesen": [{"seite": "links", "platz": 0, "durchmesser": 0.4},
+                                                     {"seite": "rechts", "platz": 1, "durchmesser": 0.4}],
+                  "filamente": [0, 1]}),
     "H2C_zwei_duesen": ("Bambu Lab H2C 0.4 nozzle", "0.20mm Standard @BBL H2C", "Bambu PLA Basic @BBL H2C",
                         H2C_PLAN_ZWEI),
     "H2C_eine_duese": ("Bambu Lab H2C 0.4 nozzle", "0.20mm Standard @BBL H2C", "Bambu PLA Basic @BBL H2C",
@@ -46,7 +52,10 @@ LAEUFE = {
 MODELLE = {  # Name -> Liste (Breite, Tiefe, Höhe, x, y, Filament)
     "zwei_objekte": [(30, 30, 10, 60, 90, 1), (30, 30, 10, 120, 90, 2)],
     "streifen": [(40, 20, 6, 90, 80, 1), (40, 20, 6, 90, 102, 2)],
+    # Spülen ins Infill als Objekt-Einstellung (in Bambu eine Objekt-, keine Prozessprofil-Einstellung)
+    "zwei_objekte_infill": [(30, 30, 10, 60, 90, 1), (30, 30, 10, 120, 90, 2)],
 }
+OBJEKT_WERTE = {"zwei_objekte_infill": {"flush_into_infill": "1", "flush_into_support": "1"}}
 
 
 def quader_netz(b, t, h):
@@ -56,14 +65,15 @@ def quader_netz(b, t, h):
     return f"<mesh><vertices>{v}</vertices><triangles>{tr}</triangles></mesh>"
 
 
-def modell_3mf(ziel, teile):
+def modell_3mf(ziel, teile, objekt_werte=None):
     """Je Quader ein Objekt mit Filament in model_settings.config (wie Bambu Studio), Lage über das <item>."""
     res, items, einst = [], [], []
     for i, (b, t, h, x, y, fil) in enumerate(teile, start=1):
         res.append(f'<object id="{i}" type="model">{quader_netz(b, t, h)}</object>')
         items.append(f'<item objectid="{i}" transform="1 0 0 0 1 0 0 0 1 {x} {y} 0" printable="1"/>')
+        zusatz = "".join(f'    <metadata key="{k}" value="{w}"/>\n' for k, w in (objekt_werte or {}).items())
         einst.append(f'  <object id="{i}">\n    <metadata key="name" value="teil_{i}"/>\n'
-                     f'    <metadata key="extruder" value="{fil}"/>\n  </object>\n')
+                     f'    <metadata key="extruder" value="{fil}"/>\n{zusatz}  </object>\n')
     modell = ('<?xml version="1.0" encoding="UTF-8"?>\n<model unit="millimeter" xml:lang="en-US" '
               'xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02" '
               'xmlns:BambuStudio="http://schemas.bambulab.com/package/2021">\n'
@@ -107,7 +117,7 @@ def main():
     modelle = {}
     for name, teile in MODELLE.items():
         modelle[name] = os.path.join(ziel, f"{name}.3mf")
-        modell_3mf(modelle[name], teile)
+        modell_3mf(modelle[name], teile, OBJEKT_WERTE.get(name))
     ergebnisse = []
     for kurz, (ma, pr, fi, plan) in DRUCKER.items():
         d = os.path.join(ziel, kurz)
@@ -118,7 +128,7 @@ def main():
             continue
         grund = json.load(open(os.path.join(d, "prozess.json"), encoding="utf-8"))
         plan_datei = None
-        if plan:
+        if isinstance(plan, dict):
             plan_datei = os.path.join(d, "plan.json")
             json.dump(plan, open(plan_datei, "w", encoding="utf-8"))
         for lauf, abw in LAEUFE.items():
@@ -131,8 +141,9 @@ def main():
             for mname, mpfad in modelle.items():
                 aus = os.path.join(d, f"{lauf}_{mname}.gcode.3mf")
                 log = os.path.join(d, f"{lauf}_{mname}.log")
-                args = [binr, "--profile-dir", profile, "--machine", ma, "--process", pd, "--filament", fi,
-                        "--filament", fi, "--out", aus]
+                args = [binr, "--profile-dir", profile, "--machine", ma, "--process", pd, "--filament", fi]
+                args += [] if plan == "ein" else ["--filament", fi]
+                args += ["--out", aus]
                 if plan_datei:
                     args += ["--duesen", plan_datei]
                 args.append(mpfad)
@@ -148,7 +159,7 @@ def main():
                        "nicht_im_profil": fehlend, "filament_mm": float(fil.group(1)) if fil else None,
                        "warnungen": [z.strip()[:200] for z in text.splitlines()
                                      if re.search(r"(?i)warn|hinweis|prime tower|wipe tower|turm", z)][:6],
-                       "log": " ".join(text.strip().splitlines()[-2:])[:200]}
+                       "log": " ".join(z for z in text.strip().splitlines() if "Hinweis" not in z)[-260:]}
                 if rc == 0 and os.path.exists(aus):
                     with zipfile.ZipFile(aus) as z:
                         g = sorted(n for n in z.namelist() if n.endswith(".gcode"))
@@ -160,7 +171,7 @@ def main():
     zeilen = ["| Drucker | Lauf | Modell | Exit | Wechsel | Turm-Abschnitte | Filament mm | nicht im Profil | "
               "Warnungen / Log |", "|" + "---|" * 9]
     for e in ergebnisse:
-        w = "; ".join(e.get("warnungen") or []) or e.get("log", "")
+        w = e.get("log", "") if e["exit"] != 0 else "; ".join(e.get("warnungen") or [])
         zeilen.append(f"| {e['drucker']} | {e['lauf']} | {e['modell']} | {e['exit']} | {e.get('werkzeugwechsel', '-')} | "
                       f"{e.get('turm_abschnitte', '-')} | {e.get('filament_mm') or '-'} | "
                       f"{', '.join(e.get('nicht_im_profil') or []) or '–'} | {w.replace('|', '/')[:220]} |")
