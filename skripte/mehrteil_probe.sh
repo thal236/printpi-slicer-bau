@@ -18,6 +18,13 @@ flach process "0.20mm Standard @BBL H2C" h2c_p
 flach filament "Bambu PLA Basic @BBL H2C" h2c_f1
 # zweites Filament: dasselbe Profil (Farbe ist ein Projektwert, kein Filamentwert)
 cp "$F/x1c_f1.json" "$F/x1c_f2.json"; cp "$F/h2c_f1.json" "$F/h2c_f2.json"
+# Gegenprobe voll: Farbe im Filamentprofil (filament_colour). Verdacht: ohne Farbe zählt Bambu nur 1 Filament.
+for f in x1c h2c; do
+  python3 -I -c 'import json, sys; d = json.load(open(sys.argv[1])); d["filament_colour"] = [sys.argv[3]]; json.dump(d, open(sys.argv[2], "w"), indent=1)' \
+    "$F/${f}_f1.json" "$F/${f}_f1c.json" "#FFFFFF"
+  python3 -I -c 'import json, sys; d = json.load(open(sys.argv[1])); d["filament_colour"] = [sys.argv[3]]; json.dump(d, open(sys.argv[2], "w"), indent=1)' \
+    "$F/${f}_f1.json" "$F/${f}_f2c.json" "#D02020"
+done
 
 lauf() { # <probe> <kurz> <args…>
   local name="$1" kurz="$2"; shift 2
@@ -80,6 +87,14 @@ else
     --load-filaments "$F/x1c_f1.json;$F/x1c_f2.json" --load-assemble-list "$M/g_eine_platte.json"
   lauf e_h2c_filament "H2C: --load-filament-ids 1,2 + clone 1,4" "${H2C[@]}" --arrange 1 \
     --load-filaments "$F/h2c_f1.json;$F/h2c_f2.json" --load-filament-ids "1,2" --clone-objects "1,4" \
+    "$M/boden.stl" "$M/deckel.stl"
+  lauf e_x1c_farbe "wie e_x1c_filament, filament_colour im Profil" "${X1C[@]}" --arrange 1 \
+    --load-filaments "$F/x1c_f1c.json;$F/x1c_f2c.json" --load-filament-ids "1,2" --clone-objects "1,4" \
+    "$M/boden.stl" "$M/deckel.stl"
+  lauf g_liste_farbe "wie g_liste_filament, filament_colour im Profil" "${X1C[@]}" \
+    --load-filaments "$F/x1c_f1c.json;$F/x1c_f2c.json" --load-assemble-list "$M/g_eine_platte.json"
+  lauf e_h2c_farbe "wie e_h2c_filament, filament_colour im Profil" "${H2C[@]}" --arrange 1 \
+    --load-filaments "$F/h2c_f1c.json;$F/h2c_f2c.json" --load-filament-ids "1,2" --clone-objects "1,4" \
     "$M/boden.stl" "$M/deckel.stl"
   lauf f_drehen "2 STL, --arrange 1 --orient 1 --allow-rotations" "${X1C[@]}" --arrange 1 --orient 1 \
     --allow-rotations --load-filaments "$F/x1c_f1.json" "$M/boden.stl" "$M/deckel.stl"

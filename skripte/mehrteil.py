@@ -174,8 +174,8 @@ def werkzeuge_je_objekt(gcode):
             obj = z.rsplit(':', 1)[1].strip()
         elif z.startswith('; stop printing object'):
             obj = None
-        elif obj is not None and werkzeug is not None and re.match(r'G[123] .*E\d', z):
-            je.setdefault(obj, set()).add(werkzeug)
+        elif werkzeug is not None and re.match(r'G[123] .*E\d', z):
+            je.setdefault(obj if obj is not None else 'ohne', set()).add(werkzeug)
     return je
 
 
@@ -192,8 +192,11 @@ def lies_3mf(pfad):
                 m = meta(p)
                 g = f'Metadata/plate_{m.get("index")}.gcode'
                 je = werkzeuge_je_objekt(z.read(g).decode('utf-8', 'replace')) if g in namen else {}
+                obs = [o for o in p.findall('object') if o.get('skipped', 'false') != 'true']
+                if len(obs) == 1 and obs[0].get('identify_id') not in je:  # ein Objekt: Bambu schreibt keine Marken
+                    je[obs[0].get('identify_id')] = je.get('ohne', set())
                 objekte = [(o.get('name'), '+'.join(str(f) for f in sorted(je.get(o.get('identify_id'), ()))) or '?')
-                           for o in p.findall('object') if o.get('skipped', 'false') != 'true']
+                           for o in obs]
                 fil = [f"{f.get('id')}:{float(f.get('used_g') or 0):.1f}g" for f in p.findall('filament')]
                 platten.append({'nr': m.get('index'), 'objekte': objekte, 'filamente': fil})
     return platten, gcodes
