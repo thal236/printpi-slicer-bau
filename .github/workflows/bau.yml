@@ -1,8 +1,8 @@
-# Baut Bambu Studio UNVERÄNDERT aus dem offiziellen Quelltext für arm64 (Raspberry Pi) und misst Größe und Speicher.
+# Baut Bambu Studio aus dem offiziellen Quelltext für arm64 (Raspberry Pi) und misst Größe und Speicher.
 # Drei Varianten nebeneinander:
 #   voll    – offizieller Standardbau, unverändert (Referenz)
-#   pi      – gleicher Code, -mcpu=cortex-a72
-#   schlank – eigenes Programm printpi-slicer (schlank/), linkt nur libslic3r, ohne GUI
+#   pi      – gleicher Code + patches/*.patch, -mcpu=cortex-a72
+#   schlank – eigenes Programm printpi-slicer (schlank/), linkt nur libslic3r, ohne GUI, + patches/*.patch (pp4)
 # Danach vergleicht der Job „vergleich“ den G-Code von pi/schlank mit voll.
 # Mit veroeffentlichen=true (wöchentliche Prüfung neue-version.yml oder von Hand) entsteht bei Urteil „identisch“
 # eine Vorabversion <Bambu-Tag>-pp<N> als GitHub-Release. Stabil wird sie erst nach Freigabe des Nutzers (von Hand).
@@ -36,7 +36,9 @@ on:
         default: false
   push:
     branches: [main]
-    paths: [".github/workflows/bau.yml", "skripte/**", "schlank/**"]
+    paths: [".github/workflows/bau.yml", "skripte/**", "schlank/**", "patches/*.patch"]
+  pull_request:
+    paths: [".github/workflows/bau.yml", "skripte/**", "schlank/**", "patches/*.patch"]
 
 permissions:
   contents: read
@@ -63,15 +65,19 @@ jobs:
         id: v
         env:
           GH_TOKEN: ${{ github.token }}
+          EINGABE_TAG: ${{ inputs.tag }}
+          VARIANTE: ${{ matrix.variante }}
         run: |
-          TAG="${{ inputs.tag }}"
+          TAG="$EINGABE_TAG"
           [ -n "$TAG" ] || TAG=$(gh release view -R bambulab/BambuStudio --json tagName --jq .tagName)
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
-          echo "Bambu Studio $TAG, Variante ${{ matrix.variante }}"
+          echo "Bambu Studio $TAG, Variante $VARIANTE"
 
       - name: Offiziellen Quelltext holen (unverändert)
+        env:
+          TAG: ${{ steps.v.outputs.tag }}
         run: |
-          git clone --depth 1 --branch "${{ steps.v.outputs.tag }}" https://github.com/bambulab/BambuStudio.git bs
+          git clone --depth 1 --branch "$TAG" https://github.com/bambulab/BambuStudio.git bs
           cd bs && git log -1 --format='%H %cs' | tee ../quelle.txt
 
       - name: Systempakete (offizielles Skript)
@@ -86,23 +92,30 @@ jobs:
           key: deps-${{ steps.v.outputs.tag }}-arm64-${{ hashFiles('skripte/deps.sh', 'skripte/compiler-filter.sh') }}
 
       - name: Abhängigkeiten bauen
-        run: bash skripte/deps.sh "${{ matrix.variante }}"
+        env:
+          VARIANTE: ${{ matrix.variante }}
+        run: bash skripte/deps.sh "$VARIANTE"
 
       - name: Bambu Studio bauen
-        run: bash skripte/bauen.sh "${{ matrix.variante }}"
+        env:
+          VARIANTE: ${{ matrix.variante }}
+        run: bash skripte/bauen.sh "$VARIANTE"
 
       - name: Messen
         if: always()
+        env:
+          VARIANTE: ${{ matrix.variante }}
+          TAG: ${{ steps.v.outputs.tag }}
         run: |
-          bash skripte/messen.sh "${{ matrix.variante }}" "${{ steps.v.outputs.tag }}"
+          bash skripte/messen.sh "$VARIANTE" "$TAG"
           cat ergebnis/messung.md >> "$GITHUB_STEP_SUMMARY" || true
 
-      # T86 gleiche Größe (--duesen) mit dem Release-Programm: Paket wie im Release (paket2), Bambu ungepatcht.
-      # G4 (je Filament eigene Düse), G4X (umgekehrt), G4R (nur Lager), G4A (auto, filament_maps), G3L (Lücke im Lager),
-      # G4T (Düse geteilt); Fehlerfälle mit Exit 6: NG1 (zu viele Filamente), NG2 (0,6-Düsen mit 0,4-Profil),
-      # NG3/NG4 (Düsentyp High Flow bei je_filament/auto_spuelen – vorerst nur Standard). Keiner braucht einen Patch.
-      # group_id je Filament muss zum Plan passen; sonst Exit 1 -> Job rot -> kein Release.
-      - name: T86 gleiche Größe prüfen (Release-Paket)
+      # Düsenfälle (T86 + pp4) mit dem Release-Programm: Paket wie im Release (paket2, mit Patch 0001/0002).
+      # Gleiche Größe: G4, G4X, G4R, G4A, G3L, G4T. pp4 Düsen-Mix: P1 (links 0,4 / rechts 0,6), M3 (= P2, Lager 0,2+0,6),
+      # M3F, M2, P3/P3L/P3A (Standard + High Flow), P4 (0,4 Std + 0,6 HF), P5 (zwei gleiche im Lager), P6 (Stützen + Turm),
+      # U1–U3 (Düsenbelegung des Nutzer-H2C), W1/W2 (Filamentweiche). Fehlerfälle: N1 (ohne H2C-Regelsatz), N2, NG1–NG5.
+      # Prüfung: skripte/t86_mehr_auswerten.py (G-Code und slice_info.config); Abweichung -> Exit 1 -> kein Release.
+      - name: Düsenfälle prüfen (Release-Paket, pp4)
         if: matrix.variante == 'schlank'
         run: |
           set -euo pipefail
@@ -111,25 +124,125 @@ jobs:
           P=/tmp/t86paket/printpi-slicer/resources/profiles/BBL
           "$BIN" --version
           "$BIN" --version | grep -q 'printpi-duesen-gleich-v1'
+          "$BIN" --version | grep -q 'printpi-duesen-mix-v1'
+          jq -e '.printer_models | has("Bambu Lab H2C")' /tmp/t86paket/printpi-slicer/resources/info/multi_nozzle_rules.json
+          # N1: Ressourcen ohne H2C-Regelsatz (Originaldatei aus dem Bambu-Commit)
+          rm -rf /tmp/res-ohne && cp -r /tmp/t86paket/printpi-slicer/resources /tmp/res-ohne
+          git -C bs show HEAD:resources/info/multi_nozzle_rules.json > /tmp/res-ohne/info/multi_nozzle_rules.json
           F=ergebnis/t86
-          FAELLE="G4 G4X G4R G4A G3L G4T NG1 NG2 NG3 NG4"
+          FAELLE="G4 G4X G4R G4A G3L G4T P1 M3 M3F M2 P3 P3L P3A P4 P5 P6 U1 U2 U3 W1 W2 FA1 FA2 FA3 FA4 FA5 N1 N2 NG1 NG2 NG3 NG4 NG5 NG6 NG7 NG8 NG9 NG10"
           python3 -I skripte/t86_mehr_vorbereiten.py "$F" $FAELLE
           for f in $FAELLE; do
             mapfile -t FIL < "$F/$f/filamente.txt"
             ARGS=()
             for x in "${FIL[@]}"; do ARGS+=(--filament "$x"); done
+            PROZESS="0.20mm Standard @BBL H2C"
+            if [ -f "$F/$f/prozess.json" ]; then
+              python3 -I skripte/profil_flach.py "$P" process "$F/$f/prozess.json" "$F/$f/prozess_flach.json"
+              PROZESS="$F/$f/prozess_flach.json"
+            fi
+            RES=()
+            [ "$f" = N1 ] && RES=(--resources /tmp/res-ohne)
+            MASCHINE="Bambu Lab H2C 0.4 nozzle"
+            [ -f "$F/$f/maschine.txt" ] && MASCHINE="$(cat "$F/$f/maschine.txt")"
             set +e
-            timeout 900 "$BIN" --profile-dir "$P" --machine "Bambu Lab H2C 0.4 nozzle" --process "0.20mm Standard @BBL H2C" \
-              "${ARGS[@]}" --duesen "$F/$f/plan.json" --out "$F/$f/aus.gcode.3mf" > "$F/$f/slice.log" 2>&1
+            MODELL=()
+            [ -f "$F/$f/modell.3mf" ] && MODELL=("$F/$f/modell.3mf")
+            timeout 900 "$BIN" --profile-dir "$P" "${RES[@]}" --machine "$MASCHINE" --process "$PROZESS" \
+              "${ARGS[@]}" --duesen "$F/$f/plan.json" --out "$F/$f/aus.gcode.3mf" "${MODELL[@]}" > "$F/$f/slice.log" 2>&1
             echo $? > "$F/$f/exitcode.txt"
             set -e
             echo "== Fall $f: Exit $(cat "$F/$f/exitcode.txt")"
-            grep -E "FEHLER|Warnung|Düsenplan|Platz|Filament|Fertig" "$F/$f/slice.log" | head -20 || true
+            grep -E "FEHLER|Warnung|Düsenplan|Platz|Filament|Werte:|Fertig" "$F/$f/slice.log" | head -24 || true
           done
           set +e
           python3 -I skripte/t86_mehr_auswerten.py "$F" "$F/bericht.md"
           RC=$?
           cat "$F/bericht.md" >> "$GITHUB_STEP_SUMMARY"
+          exit $RC
+
+      # Bisherige Drucke gleich: dieselben Fälle mit dem Release pp3 und dem neuen Programm slicen und inhaltlich
+      # vergleichen (skripte/pp3_vergleich.py: Schichten, Filament je Filament ±0,5 %, Druckzeit ±1 %, Düsen-/Extruder-
+      # zuordnung, T-Befehle je Werkzeug, Temperatur- und Startbefehle, alle Einstellungen, alle Befehle außer Fahrten).
+      # Bambu slict den H2C nicht deterministisch, darum kein Byte-Vergleich; pp3 läuft dreimal, neu zweimal (Pilz je
+      # zweimal), jeder neue Lauf muss einem pp3-Lauf gleichen. Fälle (feste Liste, fehlender Fall = Abweichung):
+      # Würfel X1C (flache Profile wie der Vergleich mit voll), Würfel H2C ohne Düsenplan, H2C mehrfarbig ohne Düsenplan,
+      # Pilz X1C mit Baumstützen, Gleich-Größe-Pläne G4, G4X, G4R, G4A, G3L, G4T. Abweichung -> Exit 1 -> kein Release.
+      - name: Vergleich mit pp3 (bisherige Drucke inhaltlich gleich)
+        if: always() && matrix.variante == 'schlank'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          rm -rf /tmp/pp3 && mkdir -p /tmp/pp3
+          gh release download v02.09.02.65-pp3 -R "$REPO" -p '*schlank-arm64.tar.xz' -D /tmp/pp3
+          tar -C /tmp/pp3 -xJf /tmp/pp3/*schlank-arm64.tar.xz
+          ALT=/tmp/pp3/printpi-slicer/printpi-slicer
+          NEU=/tmp/t86paket/printpi-slicer/printpi-slicer
+          "$ALT" --version || true
+          V=ergebnis/pp3
+          mkdir -p "$V/alt" "$V/alt2" "$V/alt3" "$V/neu" "$V/neu2"
+          python3 -I skripte/t86_mehr_vorbereiten.py "$V/faelle" G4 G4X G4R G4A G3L G4T
+          slice() { # <programm> <ziel> <name> <args…>
+            local bin="$1" ziel="$2" name="$3"; shift 3
+            local prof; prof="$(dirname "$bin")/resources/profiles/BBL"
+            set +e
+            timeout 1800 "$bin" --profile-dir "$prof" "$@" --out "$ziel/$name.gcode.3mf" > "$ziel/$name.log" 2>&1
+            local rc=$?
+            echo "$rc" > "$ziel/$name.exit"
+            echo "$name ($ziel): Exit $rc"
+            set -e
+          }
+          H2C=(--machine "Bambu Lab H2C 0.4 nozzle" --process "0.20mm Standard @BBL H2C")
+          for z in alt alt2 alt3 neu neu2; do
+            B=$ALT; [[ "$z" == neu* ]] && B=$NEU
+            slice "$B" "$V/$z" wuerfel_x1c --machine /tmp/flach/machine.json --process /tmp/flach/process.json \
+              --filament /tmp/flach/filament.json /tmp/wuerfel.stl
+            slice "$B" "$V/$z" wuerfel_h2c "${H2C[@]}" --filament "Bambu PLA Basic @BBL H2C" /tmp/wuerfel.stl
+            for f in G4 G4X G4R G4A G3L G4T; do
+              mapfile -t FIL < "$V/faelle/$f/filamente.txt"
+              ARGS=()
+              for x in "${FIL[@]}"; do ARGS+=(--filament "$x"); done
+              slice "$B" "$V/$z" "$f" "${H2C[@]}" "${ARGS[@]}" --duesen "$V/faelle/$f/plan.json"
+            done
+          done
+          # H2C mehrfarbig ohne --duesen (Rückfall-Pfad von Patch 0002): 4 Würfel, je eigenes Filament (Bambu-3MF mit
+          # model_settings.config, skripte/mehrfarbig_3mf.py), für alle Läufe dieselbe Eingabe.
+          # Befund 16.12.2026: pp3 stürzt dabei ab (core dump bei „Detect overhangs for auto-lift“); pp4 weist den Fall
+          # sauber mit Exit 9 ab. --erwarteter-abbruch: neu immer Exit 9, pp3 Exit 9 oder Absturz (>= 128).
+          python3 -I skripte/mehrfarbig_3mf.py /tmp/mehrfarbig.3mf 4
+          test -s /tmp/mehrfarbig.3mf
+          for z in alt alt2 alt3 neu neu2; do
+            B=$ALT; [[ "$z" == neu* ]] && B=$NEU
+            slice "$B" "$V/$z" h2c_mehrfarbig "${H2C[@]}" --filament "Bambu PLA Basic @BBL H2C" \
+              --filament "Bambu PLA Basic @BBL H2C" --filament "Bambu PLA Basic @BBL H2C" \
+              --filament "Bambu PLA Basic @BBL H2C" /tmp/mehrfarbig.3mf
+          done
+          for z in alt alt2 neu neu2; do
+            B=$ALT; [[ "$z" == neu* ]] && B=$NEU
+            slice "$B" "$V/$z" pilz_x1c --machine /tmp/flach/machine.json --process /tmp/gross/stuetzen.json \
+              --filament /tmp/flach/filament.json /tmp/gross/pilz.stl
+          done
+          set +e
+          python3 -I skripte/pp3_vergleich.py "$V/bericht.md" \
+            --faelle wuerfel_x1c wuerfel_h2c h2c_mehrfarbig pilz_x1c G4 G4X G4R G4A G3L G4T --neu "$V/neu" "$V/neu2" --alt "$V/alt" "$V/alt2" "$V/alt3" \
+            --erwarteter-abbruch h2c_mehrfarbig=9
+          RC=$?
+          cat "$V/bericht.md" >> "$GITHUB_STEP_SUMMARY"
+          rm -f "$V"/*/pilz_x1c.gcode.3mf
+          exit $RC
+
+      # Vorschaubilder der Probe-Slices (Würfel, Pilz): plate_1.png 512x512, plate_1_small.png, no_light, top, pick
+      # müssen in der .gcode.3mf stehen und dürfen nicht leer/ganz durchsichtig sein. Bilder landen in ergebnis/vorschau.
+      - name: Vorschaubilder prüfen
+        if: always() && matrix.variante == 'schlank'
+        run: |
+          set +e
+          python3 -I skripte/vorschau_pruefen.py ergebnis/vorschau /tmp/aus/wuerfel.gcode.3mf /tmp/aus-gross/pilz.gcode.3mf > /tmp/vorschau.md
+          RC=$?
+          cat /tmp/vorschau.md
+          cat /tmp/vorschau.md >> "$GITHUB_STEP_SUMMARY"
           exit $RC
 
       - name: Ergebnis hochladen
@@ -213,7 +326,8 @@ jobs:
           {
             echo "Bambu Studio ${TAG} (Quelle: $(cat r/quelle.txt)), gebaut für Raspberry Pi arm64."
             echo
-            echo "- \`schlank\`: printpi-slicer, nur libslic3r, ohne GUI und ohne Netz (für den Pi)."
+            echo "- \`schlank\`: printpi-slicer, nur libslic3r, ohne GUI und ohne Netz (für den Pi), mit patches/0001–0002"
+            echo "  (H2C-Mehrdurchmesser-Regelsatz, Durchmesser über filament_map) und Düsen-Mix (printpi-duesen-mix-v1)."
             echo "- \`voll\`: offizieller Bau, unverändert (Referenz)."
             echo
             echo "**Vorabversion** – automatisch gebaut und geprüft (G-Code schlank = voll). Stabil erst nach Freigabe."

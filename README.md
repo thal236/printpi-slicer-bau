@@ -32,8 +32,16 @@ Herunterladen, nur als Ergebnis der Bau-Läufe unter *Actions* (90 Tage).
   Platte 1 (nach Lage, wie Bambu Studio; der 3MF-Leser füllt `objects_and_instances` nicht). Sonst (STL, 3MF ohne
   Platte): ein Objekt mittig, mehrere automatisch angeordnet wie das Original-CLI (`get_instance_arrange_poly`,
   `update_arrange_params`, `get_shrink_bedpts`, `arrange`; nicht `arrange_objects`, das jedes Teil als „passt nicht“
-  verwirft, weil `UNARRANGED` = `BIN_ID_UNFIT` = −1). Ausgabe `.gcode` oder `.gcode.3mf`, noch ohne Vorschaubilder.
-  Exitcode ≠ 0 bei Fehler (2 Parameter, 3 Profil, 4 Modell, 5 Bett, 6 Prüfung, 7 Slicen, 8 Export).
+  verwirft, weil `UNARRANGED` = `BIN_ID_UNFIT` = −1). Ausgabe `.gcode` oder `.gcode.3mf`.
+  Die `.gcode.3mf` bekommt Vorschaubilder wie aus Bambu Studio (`Metadata/plate_1.png` 512×512 und daraus
+  `plate_1_small.png`, `plate_no_light_1.png`, `top_1.png`, `pick_1.png`) aus einem eigenen kleinen
+  Software-Renderer ohne OpenGL (`schlank/vorschau.cpp`, nur Standardbibliothek): Iso-Ansicht wie Bambu Studio,
+  Z-Puffer, Licht wie Bambus Thumbnail-Shader, Farbe je Teil aus `filament_colour`, durchsichtiger Hintergrund,
+  Kanten 2×2-geglättet. Gezeichnet werden nur Teile, die auch gedruckt werden. Speicher: rund 8 MB beim Rendern,
+  die Netze werden nicht kopiert. Abschalten mit `--ohne-vorschau`. Eigenständiger Test ohne libslic3r:
+  `g++ -std=c++17 -O2 -I schlank schlank/vorschau.cpp schlank/test/vorschau_test.cpp -o vorschau_test && ./vorschau_test`.
+  Der Bau prüft die Bilder der Probe-Slices (`skripte/vorschau_pruefen.py`) und legt sie nach `ergebnis/vorschau/`.
+  Exitcode ≠ 0 bei Fehler (2 Parameter/Plan, 3 Profil, 4 Modell, 5 Bett, 6 Prüfung, 7 Slicen, 8 Export, 9 H2C mit mehreren Filamenten ohne `--duesen`).
 - Der Job `vergleich` vergleicht den G-Code des Probe-Slice von `pi` und `schlank` mit `voll`
   (`skripte/vergleich.py`, Ergebnis `vergleich.md` als Artefakt und in der Laufzusammenfassung).
 - Alle Varianten nutzen denselben Abhängigkeits-Cache (offizielles `deps/`-Projekt).
@@ -49,16 +57,21 @@ Herunterladen, nur als Ergebnis der Bau-Läufe unter *Actions* (90 Tage).
 Dieses Repo enthält nur Bau- und Messskripte. Bambu Studio ist eine Marke von Bambu Lab; dieses Projekt gehört nicht
 zu Bambu Lab.
 
-## T86 Düsen am H2C
+## T86 / pp4 Düsen am H2C
 
-- **T86 mehr Düsengrößen am H2C** (Versuch, **nicht** im Release) (links + Lager rechts, z. B. 0,4 / 0,2 / 0,6 in einem Druck):
-  `printpi-slicer --duesen <plan.json>`, Patch-Satz `patches/t86-mehr/`, Workflow `t86-mehr.yml` (nur von Hand).
-  Befunde, Schnittstelle und Risiken: `docs/T86_MEHR_GROESSEN.md`. Kein Druck ohne Freigabe. Im Release (ohne
-  Patch 0001) endet `"modus": "mehrdurchmesser"` mit klarer Meldung (Exit 6).
-- **T86 gleiche Größe** (im Release; je Filament eine eigene Düse, mehrere gleich große Düsen am H2C): `--duesen` mit
-  `"modus": "je_filament"` oder `"auto_spuelen"` (auch `"auto"`), ohne Patch. `bau.yml` prüft das mit dem
-  Release-Paket (Fälle G4, G4X, G4A, NG1); passt `group_id` nicht zum Plan, gibt es kein Release. Merktext im Programm: `printpi-duesen-gleich-v1`
-  (`printpi-slicer --version`). Abschnitt „Gleiche Größe“ in `docs/T86_MEHR_GROESSEN.md`.
+- **pp4 Düsen-Mix** (im Release, am Gerät noch zu prüfen): verschiedene Größen und Typen (Standard/High Flow) in einem
+  Druck, links ≠ rechts und mehrere Düsen im Lager: `printpi-slicer --duesen <plan.json>` mit `"modus": "mehrdurchmesser"`.
+  Braucht `patches/0001` (H2C-Regelsatz) und `0002`, seit pp4 im normalen Bau (`patches/README.md`). Typ je Düse
+  (`"typ": "High Flow"`) geht in allen Modi; `auto_spuelen` nur mit einem Typ für alle Düsen. `"filamentweiche": true`
+  = Filamentweiche (Track Switch) eingebaut und bereit. Merktext: `printpi-duesen-mix-v1`.
+  `bau.yml` slict die Probe-Fälle (P1–P6, M3, U1–U3, W1/W2, Fehlerfälle) und prüft G-Code und `slice_info.config`;
+  bei Abweichung kein Release. Bericht: `docs/PP4_BERICHT.md`.
+- **Gleiche Größe** (je Filament eine eigene Düse, mehrere gleich große Düsen am H2C): `--duesen` mit
+  `"modus": "je_filament"` (Standard, wenn `"modus"` fehlt) oder `"auto_spuelen"` (auch `"auto"`). Merktext
+  `printpi-duesen-gleich-v1`. Abschnitt „Gleiche Größe“ in `docs/T86_MEHR_GROESSEN.md`.
+- **Bisherige Drucke bleiben gleich:** `bau.yml` slict Würfel/Pilz und die Gleich-Größe-Pläne mit dem Release pp3 und
+  dem neuen Programm und vergleicht inhaltlich (`skripte/pp3_vergleich.py`: Schichten, Filament ±0,5 %, Druckzeit ±1 %,
+  Düsenzuordnung, Werkzeugwechsel, Temperatur- und Startbefehle; Bambu slict den H2C nicht deterministisch).
 
 ## Versionen und Aktualität
 

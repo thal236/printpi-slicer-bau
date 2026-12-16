@@ -10,10 +10,19 @@
 // und den Mehrdurchmesser-Modus (multi_nozzle_diameter_mode, filament_diameter_map). Die Bambu-CLI füllt beim H2C
 // nur Anzahl und Typ je Platz, nicht den Durchmesser; dann gilt ein Durchmesser je Extruder. Hier wird die Liste
 // vollständig gefüllt, damit jede Düse ihren eigenen Durchmesser hat (has_authoritative_per_slot_nozzle_diameters).
-// Für den H2C braucht der Modus zusätzlich den Regelsatz aus patches/t86-mehr/0001.
+// Für den H2C braucht der Modus zusätzlich den Regelsatz aus patches/0001 (pp4: im normalen Bau).
+// Der Modus gilt nur, wenn der Plan ausdrücklich "modus": "mehrdurchmesser" sagt; ohne "modus" gilt je_filament.
+//
+// Düsentyp (pp4): Standard und High Flow je Düse. Bambu wählt die Profilvarianten (Drucker/Prozess/Filament) schon in
+// construct_full_config nach nozzle_volume_type, extruder_nozzle_stats und Typ je Filament; setze_typen_vorab liefert
+// diese Werte vorher (nur bei Typen außer Standard, damit Standard-Pläne unverändert bleiben).
+//
+// Filamentweiche (Track Switch, pp4): "filamentweiche": true setzt wie Bambu Studio bei verbundener, bereiter Weiche
+// has_filament_switcher und enable_filament_dynamic_map (Plater.cpp: beide = is_fila_switch_ready()).
 
 #include "duesen.hpp"
 
+#include "libslic3r/LocalesUtils.hpp"
 #include "libslic3r/Utils.hpp"
 
 #include "nlohmann/json.hpp"
@@ -23,6 +32,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <initializer_list>
 #include <map>
 #include <set>
 #include <sstream>
@@ -44,6 +54,20 @@ Modus modus_aus_text(const std::string &text)
     if (text == "auto_spuelen" || text == "auto") return Modus::AutoSpuelen; // "auto": so sendet es printpi
     if (text == "mehrdurchmesser") return Modus::Mehrdurchmesser;
     fehler("unbekannter \"modus\": \"" + text + "\" (erlaubt: je_filament, auto_spuelen bzw. auto, mehrdurchmesser)");
+}
+
+// Nur bekannte Schlüssel: ein Tippfehler (z. B. "filament_weiche") würde sonst still übergangen.
+void nur_bekannte(const nlohmann::json &e, std::initializer_list<const char *> namen, const std::string &wo)
+{
+    for (auto it = e.begin(); it != e.end(); ++it) {
+        bool ok = false;
+        for (const char *n : namen) ok = ok || it.key() == n;
+        if (!ok) {
+            std::string liste;
+            for (const char *n : namen) liste += std::string(liste.empty() ? "" : ", ") + n;
+            fehler("unbekannter Schlüssel \"" + it.key() + "\" " + wo + " (erlaubt: " + liste + ")");
+        }
+    }
 }
 
 // Ganze Zahl aus einem JSON-Objekt, vorab auf Typ und Bereich geprüft (nlohmann würde 1.5 still zu 1 machen).
@@ -176,6 +200,8 @@ DuesenPlan lese_duesenplan(const std::string &pfad)
         fehler(std::string("kein gültiges JSON (") + e.what() + ")");
     }
     if (!j.is_object()) fehler("Wurzel muss ein JSON-Objekt sein");
+    nur_bekannte(j, {"duesen", "modus", "filamente", "teile", "teile_einzeln", "zuordnung", "schichthoehe", "feinbereich",
+                     "filamentweiche"}, "im Plan");
 
     DuesenPlan plan;
     try {
@@ -186,6 +212,7 @@ DuesenPlan lese_duesenplan(const std::string &pfad)
         std::set<int> belegt;
         for (const auto &e : j["duesen"]) {
             if (!e.is_object()) fehler("jeder Eintrag in \"duesen\" muss ein Objekt sein");
+            nur_bekannte(e, {"seite", "platz", "durchmesser", "typ"}, "in \"duesen\"");
             Duese d;
             d.seite = seite_aus_json(e.value("seite", nlohmann::json()));
             if (!e.contains("durchmesser") || !e["durchmesser"].is_number()) fehler("\"durchmesser\" fehlt");
@@ -212,19 +239,19 @@ DuesenPlan lese_duesenplan(const std::string &pfad)
                   [](const Duese &a, const Duese &b) { return a.seite != b.seite ? a.seite < b.seite : a.platz < b.platz; });
 
         // ---- Modus ----
-        // Ohne Angabe: eine Größe -> je_filament, mehrere Größen -> mehrdurchmesser (wie bisher).
-        if (j.contains("modus")) {
+        // Ohne Angabe: je_filament. Mehrdurchmesser nur ausdrücklich (pp4), damit bisherige Pläne unverändert bleiben.
+        if (j.contains("modus") && !j["modus"].is_null()) {
             if (!j["modus"].is_string()) fehler("\"modus\" muss ein Text sein");
             plan.modus = modus_aus_text(j["modus"].get<std::string>());
         } else
-            plan.modus = alle_gleich_gross(plan.duesen) ? Modus::JeFilament : Modus::Mehrdurchmesser;
+            plan.modus = Modus::JeFilament;
         if (plan.modus != Modus::Mehrdurchmesser && !alle_gleich_gross(plan.duesen)) {
             std::set<std::string> groessen;
             for (const Duese &d : plan.duesen) groessen.insert(format_diameter_to_str(d.durchmesser));
             std::string liste;
             for (const std::string &g : groessen) liste += (liste.empty() ? "" : ", ") + g;
             fehler(std::string("Modus ") + modus_text(plan.modus) + " geht nur mit Düsen gleicher Größe, der Plan hat " + liste +
-                   " mm. Für verschiedene Größen \"modus\": \"mehrdurchmesser\" senden (beim H2C nur mit Patch 0001 gebaut)");
+                   " mm. Für verschiedene Größen \"modus\": \"mehrdurchmesser\" senden");
         }
         if (plan.modus == Modus::AutoSpuelen &&
             std::none_of(plan.duesen.begin(), plan.duesen.end(), [](const Duese &d) { return d.seite == 0; }))
@@ -244,8 +271,10 @@ DuesenPlan lese_duesenplan(const std::string &pfad)
             if (e.is_number_integer()) {
                 const long long w = e.get<long long>();
                 platz = w < 0 || w > 99 ? -1 : int(w);
-            } else if (e.is_object() && e.contains("platz"))
+            } else if (e.is_object() && e.contains("platz")) {
+                nur_bekannte(e, {"platz"}, "in \"filamente\"");
                 platz = ganzzahl(e, "platz", -1, 0, 99);
+            }
             else fehler("Einträge in \"filamente\" sind Platznummern oder {\"platz\": n}");
             if (!duese_auf_platz(plan.duesen, platz))
                 fehler("Filament " + std::to_string(plan.filament_platz.size() + 1) + ": keine Düse auf Platz " + std::to_string(platz));
@@ -259,6 +288,7 @@ DuesenPlan lese_duesenplan(const std::string &pfad)
             for (const auto &e : j["teile"]) {
                 Teil t;
                 if (!e.is_object() || !e.contains("datei") || !e["datei"].is_string()) fehler("Teil ohne \"datei\"");
+                nur_bekannte(e, {"datei", "filament"}, "in \"teile\"");
                 fs::path p(e["datei"].get<std::string>());
                 if (p.is_relative() && !fs::exists(p)) p = basis / p;
                 t.datei    = p.string();
@@ -267,12 +297,13 @@ DuesenPlan lese_duesenplan(const std::string &pfad)
             }
             if (j.contains("teile_einzeln") && !j["teile_einzeln"].is_null() && !j["teile_einzeln"].is_boolean())
                 fehler("\"teile_einzeln\" muss true oder false sein");
-            plan.teile_einzeln = j.value("teile_einzeln", false);
+            plan.teile_einzeln = j.contains("teile_einzeln") && j["teile_einzeln"].is_boolean() && j["teile_einzeln"].get<bool>();
         }
         if (j.contains("zuordnung")) {
             if (!j["zuordnung"].is_array()) fehler("\"zuordnung\" muss eine Liste sein");
             for (const auto &e : j["zuordnung"]) {
                 if (!e.is_object()) fehler("jeder Eintrag in \"zuordnung\" muss ein Objekt sein");
+                nur_bekannte(e, {"objekt", "teil", "filament"}, "in \"zuordnung\"");
                 Zuordnung z;
                 z.objekt   = ganzzahl(e, "objekt", 1, 1, 100000);
                 z.teil     = ganzzahl(e, "teil", 1, 1, 100000);
@@ -282,12 +313,28 @@ DuesenPlan lese_duesenplan(const std::string &pfad)
         }
 
         // ---- Schichten ----
-        plan.schichthoehe = j.value("schichthoehe", 0.0);
-        plan.feinbereich  = j.value("feinbereich", 0.0);
+        // null gilt wie weggelassen (wie bei "modus", "filamente", "filamentweiche").
+        auto zahl_oder_null = [&j](const char *name) {
+            if (!j.contains(name) || j[name].is_null()) return 0.0;
+            if (!j[name].is_number()) fehler(std::string("\"") + name + "\" muss eine Zahl (mm) sein");
+            return j[name].get<double>();
+        };
+        plan.schichthoehe = zahl_oder_null("schichthoehe");
+        if (j.contains("feinbereich") && j["feinbereich"].is_string()) {
+            if (j["feinbereich"].get<std::string>() != "auto") fehler("\"feinbereich\" ist eine Zahl (mm) oder \"auto\"");
+            plan.feinbereich_auto = true;
+        } else
+            plan.feinbereich = zahl_oder_null("feinbereich");
         if (plan.schichthoehe < 0. || plan.schichthoehe > 1. || plan.feinbereich < 0. || plan.feinbereich > 1.)
             fehler("\"schichthoehe\"/\"feinbereich\" in mm (0 < h <= 1)");
-        if (plan.feinbereich > 0. && plan.modus != Modus::Mehrdurchmesser)
+        if ((plan.feinbereich > 0. || plan.feinbereich_auto) && plan.modus != Modus::Mehrdurchmesser)
             fehler("\"feinbereich\" nur bei mehreren Größen (modus mehrdurchmesser); bei gleicher Größe \"schichthoehe\" nutzen");
+
+        // ---- Filamentweiche ----
+        if (j.contains("filamentweiche") && !j["filamentweiche"].is_null()) {
+            if (!j["filamentweiche"].is_boolean()) fehler("\"filamentweiche\" muss true oder false sein");
+            plan.filamentweiche = j["filamentweiche"].get<bool>();
+        }
     } catch (const nlohmann::json::exception &e) {
         fehler(std::string("falscher Wertetyp (") + e.what() + ")");
     }
@@ -321,6 +368,20 @@ void pruefe_gegen_drucker(DuesenPlan &plan, const DynamicPrintConfig &cfg, size_
         if (anzahl > max_s)
             fehler(seite_text(s) + " sind höchstens " + std::to_string(max_s) + " Düse(n) möglich");
     }
+    // Düsentyp je Seite: nur, was das Druckerprofil als Variante kennt (H2C: links Standard/High Flow/E3D High Flow,
+    // rechts Standard/High Flow; extruder_variant_list). Sonst würde Bambu still die erste Variante nehmen.
+    if (const auto *varianten = cfg.option<ConfigOptionStrings>("extruder_variant_list"))
+        for (const Duese &d : plan.duesen) {
+            if (size_t(d.seite) >= varianten->values.size()) continue;
+            const std::string liste = varianten->values[d.seite];
+            bool gefunden = false;
+            std::stringstream ss(liste);
+            for (std::string v; std::getline(ss, v, ',');)
+                if (v == "Direct Drive " + typ_text(d.typ) || v == "Bowden " + typ_text(d.typ)) gefunden = true;
+            if (!gefunden)
+                fehler("Düsentyp \"" + typ_text(d.typ) + "\" gibt es " + seite_text(d.seite) + " nicht (Platz " + std::to_string(d.platz) +
+                       "; Profil kennt dort: " + liste + ")");
+        }
     if (plan.modus == Modus::Mehrdurchmesser) {
         if (plan.filament_platz.size() != filamente)
             fehler("\"filamente\" hat " + std::to_string(plan.filament_platz.size()) + " Einträge, es gibt aber " +
@@ -328,17 +389,16 @@ void pruefe_gegen_drucker(DuesenPlan &plan, const DynamicPrintConfig &cfg, size_
         if (!supports_multi_nozzle_diameter_mode(cfg))
             fehler("Druckermodell \"" + cfg.opt_string("printer_model") +
                    "\" hat keinen Mehrdurchmesser-Regelsatz (resources/info/multi_nozzle_rules.json). "
-                   "Für den H2C nur mit Patch patches/t86-mehr/0001 gebaut. Bei gleich großen Düsen "
+                   "Für den H2C nur mit Patch patches/0001 gebaut. Bei gleich großen Düsen "
                    "\"modus\": \"je_filament\" nutzen (ohne Patch).");
     } else {
-        // Vorerst nur Typ Standard: construct_full_config wählt die Profilvarianten (Filament, Prozess) schon mit
-        // nozzle_volume_type = Standard, der Plan setzt den Typ erst danach (PrintConfig.cpp ~10220). High Flow, TPU …
-        // würden still mit Standard-Werten slicen. Darum lieber abweisen (Exit 6).
-        for (const Duese &d : plan.duesen)
-            if (d.typ != nvtStandard)
-                fehler("Düsentyp \"" + typ_text(d.typ) + "\" (" + seite_text(d.seite) + ", Platz " + std::to_string(d.platz) +
-                       ") geht im Modus " + modus_text(plan.modus) + " noch nicht – die Profilwerte wären die für Standard. "
-                       "Vorerst nur Düsentyp Standard eintragen");
+        // auto_spuelen: Bambu wählt die Seite je Filament erst beim Slicen; die Profilvariante je Filament steht aber
+        // schon vorher fest (setze_typen_vorab). Darum dort nur ein Typ für alle Düsen.
+        if (plan.modus == Modus::AutoSpuelen)
+            for (const Duese &d : plan.duesen)
+                if (d.typ != plan.duesen.front().typ)
+                    fehler("Modus auto_spuelen geht nur mit einem Düsentyp für alle Düsen (Plan: \"" + typ_text(plan.duesen.front().typ) +
+                           "\" und \"" + typ_text(d.typ) + "\"). Gemischte Typen mit \"modus\": \"je_filament\" oder \"mehrdurchmesser\"");
         // Ohne Mehrdurchmesser-Modus nutzt Bambu nur Düsen mit dem Druckdurchmesser des Profils
         // (ToolOrdering.cpp 1986–1993: andere Düsen werden installed = false).
         const double profil = primary_nozzle_diameter(cfg);
@@ -370,6 +430,39 @@ void pruefe_gegen_drucker(DuesenPlan &plan, const DynamicPrintConfig &cfg, size_
     for (const Zuordnung &z : plan.zuordnung)
         if (size_t(z.filament) > filamente)
             fehler("Zuordnung: Filament " + std::to_string(z.filament) + " gibt es nicht (" + std::to_string(filamente) + " --filament)");
+}
+
+bool setze_typen_vorab(const DuesenPlan &plan, DynamicPrintConfig &projekt, std::vector<int> &seiten, std::vector<int> &typen,
+                       size_t filamente)
+{
+    if (std::all_of(plan.duesen.begin(), plan.duesen.end(), [](const Duese &d) { return d.typ == nvtStandard; })) return false;
+    // Typen je Seite wie in wende_duesenplan_an (fehlt links im Plan, ist dort ein Standard-Hotend eingebaut).
+    std::vector<std::map<NozzleVolumeType, int>> statistik(2);
+    std::vector<std::set<int>>                   seitentypen(2);
+    for (const Duese &d : plan.duesen) {
+        ++statistik[d.seite][d.typ];
+        seitentypen[d.seite].insert(int(d.typ));
+    }
+    if (seitentypen[0].empty()) {
+        ++statistik[0][nvtStandard];
+        seitentypen[0].insert(int(nvtStandard));
+    }
+    std::vector<int> nvt(2, int(nvtStandard));
+    for (int s = 0; s < 2; ++s)
+        if (!seitentypen[s].empty()) nvt[s] = seitentypen[s].size() == 1 ? *seitentypen[s].begin() : int(nvtHybrid);
+    projekt.option<ConfigOptionEnumsGeneric>("nozzle_volume_type", true)->values = nvt;
+    if (print_config_def.has("extruder_nozzle_stats"))
+        projekt.option<ConfigOptionStrings>("extruder_nozzle_stats", true)->values = save_extruder_nozzle_stats_to_string(statistik);
+    // Seite und Typ je Filament: daraus wählt construct_full_config die Filament-Variante.
+    seiten.assign(filamente, 1);
+    typen.assign(filamente, int(plan.duesen.front().typ)); // auto_spuelen: ein Typ für alle Düsen (pruefe_gegen_drucker)
+    if (plan.modus != Modus::AutoSpuelen)
+        for (size_t i = 0; i < filamente && i < plan.filament_platz.size(); ++i)
+            if (const Duese *d = duese_auf_platz(plan.duesen, plan.filament_platz[i])) {
+                seiten[i] = d->seite + 1;
+                typen[i]  = int(d->typ);
+            }
+    return true;
 }
 
 void wende_duesenplan_an(const DuesenPlan &plan, DynamicPrintConfig &cfg, size_t filamente)
@@ -440,10 +533,9 @@ void wende_duesenplan_an(const DuesenPlan &plan, DynamicPrintConfig &cfg, size_t
         // Bambus Gruppierung (FilamentGroup::calc_filament_group_for_flush) verteilt die Filamente auf die Düsen
         // der Liste und schreibt filament_map/_volume_map/_nozzle_map nach dem Slicen zurück.
         cfg.set_key_value("filament_map_mode", new ConfigOptionEnum<FilamentMapMode>(fmmAutoForFlush));
-        // Typ je Filament: alle Düsen Standard -> Standard (Hybrid ergäbe je Filament „unsupported NozzleVolumeType=2“).
-        const bool alle_standard =
-            std::all_of(duesen.begin(), duesen.end(), [](const Duese &d) { return d.typ == nvtStandard; });
-        vmap.assign(filamente, int(alle_standard ? nvtStandard : nvtHybrid));
+        // Typ je Filament: der eine Typ aller Düsen (pruefe_gegen_drucker; Hybrid ergäbe je Filament
+        // „unsupported NozzleVolumeType=2“).
+        vmap.assign(filamente, int(duesen.front().typ));
     } else {
         // je_filament: "Nozzle Manual", filament_nozzle_map = Index in der Düsenliste (= Platz). Seite und Typ müssen
         // zur Düse passen, sonst deutet Print::resolve_manual_nozzle_map die Werte als alte Gruppen-Schlüssel um.
@@ -460,6 +552,15 @@ void wende_duesenplan_an(const DuesenPlan &plan, DynamicPrintConfig &cfg, size_t
     }
 
     if (plan.schichthoehe > 0.) cfg.set_key_value("layer_height", new ConfigOptionFloat(plan.schichthoehe));
+
+    // Filamentweiche: wie Bambu Studio, wenn der verbundene Drucker die Weiche eingebaut und bereit meldet
+    // (Plater.cpp: has_filament_switcher = enable_filament_dynamic_map = is_fila_switch_ready()). Wirkung in
+    // libslic3r: keine AMS-Grenze je Seite beim Gruppieren (ToolOrdering.cpp), dynamische Düsenzuordnung bei
+    // auto_spuelen (Print::is_dynamic_group_reorder, nicht im Mehrdurchmesser-Modus), Turm-/PETG-Sonderwege.
+    if (plan.filamentweiche) {
+        cfg.set_key_value("has_filament_switcher", new ConfigOptionBool(true));
+        cfg.set_key_value("enable_filament_dynamic_map", new ConfigOptionBool(true));
+    }
 }
 
 Model lade_teile(const DuesenPlan &plan)
@@ -518,48 +619,368 @@ void ordne_teile_zu(const DuesenPlan &plan, Model &model, size_t filamente)
         }
 }
 
-std::vector<std::string> setze_feinbereich(const DuesenPlan &plan, Model &model)
+namespace {
+
+// Bambu im Mehrdurchmesser-Modus: Schichtraster = Einstellwert / round(Hauptdüse / 0,2), das Raster ist immer an die
+// 0,2-Düse gebunden (layer_grid_nozzle_diameter, PrintConfig.cpp 461–469). Jede Düse druckt ein Band aus
+// round(d / 0,2) Rasterschichten, verkleinert/vergrößert bis ins Fenster 0,2–0,7 × d (adaptive_layer_band_size,
+// AdaptiveLayerMerge.cpp 105–122).
+constexpr double ANKER        = 0.2;
+constexpr double MIN_EINSTELL = 0.08; // E47: Feinschicht-Einstellwert nie darunter (Teil-Feinbereich: gedruckt 0,04 an
+                                      // der 0,2-Düse erlaubt, Nutzerentscheidung 16.12.2026)
+constexpr double MIN_GEDRUCKT = 0.08; // einheitlich feine Schicht („bringt nichts“): gedruckt an jeder Düse mindestens
+constexpr double EPS          = 1e-4; // wie Slic3r::EPSILON in adaptive_layer_band_size
+
+struct Schicht
+{
+    double d, raster, h, min_h, max_h;
+    int    band;
+};
+
+int raster_teilung(const DynamicPrintConfig &cfg) { return std::max(1, int(primary_nozzle_diameter(cfg) / ANKER + 0.5)); }
+
+Schicht gedruckt(double d, double einstell, int teilung)
+{
+    Schicht s{d, einstell / teilung, 0., 0.2 * d, 0.7 * d, std::max(1, int(std::floor(d / ANKER + 0.5)))};
+    while (s.band * s.raster + EPS < s.min_h) ++s.band;
+    while (s.band > 1 && s.band * s.raster > s.max_h + EPS) --s.band;
+    if (s.band * s.raster + EPS < s.min_h) s.band = 1;
+    s.h = s.band * s.raster;
+    return s;
+}
+
+bool ausserhalb(double h, double min_h, double max_h) { return h + EPS < min_h || h > max_h + EPS; }
+
+std::set<double> plan_groessen(const DuesenPlan &plan)
+{
+    std::set<double> benutzt;
+    for (int platz : plan.filament_platz)
+        if (const Duese *d = duese_auf_platz(plan.duesen, platz)) benutzt.insert(d->durchmesser);
+    return benutzt;
+}
+
+std::string mm(double x) { return float_to_string_decimal_point(std::round(x * 1000.) / 1000.); }
+
+// Fehlertexte für Einstellwert h an allen Größen. fein (Feinbereich, Regel wie bisher): an der feinsten Düse muss
+// schon das Raster h / Teilung im Fenster liegen (0,07 -> 0,035 an der 0,2-Düse ist zu fein).
+std::vector<std::string> schicht_fehler(const std::set<double> &groessen, double h, int teilung, bool fein,
+                                        bool einheitlich = false)
+{
+    std::vector<std::string> f;
+    for (double d : groessen) {
+        const Schicht s = gedruckt(d, h, teilung);
+        if (ausserhalb(s.h, s.min_h, s.max_h))
+            f.push_back("Düse " + format_diameter_to_str(d) + " mm druckt " + mm(s.h) + " mm, Fenster " + mm(s.min_h) + "–" + mm(s.max_h) + " mm");
+        else if (fein && d == *groessen.begin() && ausserhalb(s.raster, s.min_h, s.max_h))
+            f.push_back("Düse " + format_diameter_to_str(d) + " mm: Schichtraster " + mm(s.raster) + " mm außerhalb " + mm(s.min_h) + "–" +
+                        mm(s.max_h) + " mm");
+        else if (einheitlich && s.h + EPS < MIN_GEDRUCKT)
+            f.push_back("Düse " + format_diameter_to_str(d) + " mm druckt " + mm(s.h) + " mm, unter " + mm(MIN_GEDRUCKT) +
+                        " mm (einheitlich feine Schicht)");
+    }
+    return f;
+}
+
+std::string verbinde(const std::vector<std::string> &t)
+{
+    std::string r;
+    for (const std::string &x : t) r += (r.empty() ? "" : "; ") + x;
+    return r;
+}
+
+std::vector<std::pair<double, double>> je_duese(const std::set<double> &groessen, double h, int teilung)
+{
+    std::vector<std::pair<double, double>> r;
+    for (double d : groessen) r.emplace_back(d, gedruckt(d, h, teilung).h);
+    return r;
+}
+
+// "feinbereich": "auto" mit den Größen der tatsächlich benutzten Teile. Setzt plan.fein, plan.schichthoehe und
+// plan.feinbereich (0 = kein Bereich).
+void bestimme_auto(DuesenPlan &plan, const std::set<double> &groessen, int teilung)
+{
+    FeinErgebnis &e = plan.fein;
+    const double vorgabe = plan.schichthoehe; // "schichthoehe" aus dem Plan hat Vorrang
+    e = FeinErgebnis();
+    plan.feinbereich = 0.;
+    if (groessen.empty()) {
+        e.hinweis = "kein Feinbereich: keine Teile mit Düse";
+        return;
+    }
+    const double dmin = *groessen.begin();
+    std::set<double> grob;
+    for (double d : groessen)
+        if (!gleich(d, dmin)) grob.insert(d);
+    const bool fein = dmin < 0.4 - 1e-3;
+    auto suche = [&](double von, double bis, double schritt, bool fein, bool einheitlich = false) {
+        for (double h = von; schritt > 0 ? h <= bis + 1e-9 : h >= bis - 1e-9; h += schritt) {
+            const double r = std::round(h * 100.) / 100.;
+            if (schicht_fehler(groessen, r, teilung, fein, einheitlich).empty()) return r;
+        }
+        return 0.;
+    };
+    if (fein && grob.empty()) {
+        // Nur die feine Düse: überall die feinste erlaubte Schicht.
+        e.feine_duese = dmin;
+        e.feinschicht = e.grundschicht = vorgabe > 0. ? vorgabe : suche(MIN_EINSTELL, 1.0, 0.01, true, true);
+        e.einheitlich = true;
+        e.hinweis     = "Feinbereich bringt nichts: nur die feine Düse benutzt, einheitlich feine Schicht";
+    } else {
+        // Grundschicht: halbe kleinste grobe Düse (ohne feine Düse: halbe kleinste Düse), abwärts bis alle Düsen
+        // im Fenster drucken (z. B. 0,2 + 0,6: 0,3 -> 0,28, sonst druckt die 0,2-Düse 0,15 > 0,14).
+        const double start = std::round(0.5 * (fein ? *grob.begin() : dmin) * 100.) / 100.;
+        e.grundschicht     = vorgabe > 0. ? vorgabe : suche(start, MIN_EINSTELL, -0.01, false);
+        if (e.grundschicht <= 0.)
+            fehler("feinbereich auto: keine Grundschicht, mit der alle Düsen im Fenster 0,2–0,7 × Düse drucken");
+        if (!fein)
+            e.hinweis = "kein Feinbereich: keine Düse kleiner als 0,4 mm benutzt";
+        else {
+            e.feine_duese = dmin;
+            e.feinschicht = suche(MIN_EINSTELL, e.grundschicht, 0.01, true);
+            if (e.feinschicht <= 0. || e.grundschicht <= e.feinschicht + 1e-9) {
+                e.hinweis = "Feinbereich bringt nichts: die Grundschicht ist an der feinen Düse schon so fein";
+                if (e.feinschicht <= 0.) e.feinschicht = e.grundschicht;
+            } else
+                plan.feinbereich = e.feinschicht;
+        }
+    }
+    plan.schichthoehe = e.grundschicht;
+}
+
+} // namespace
+
+std::vector<std::string> pruefe_filamentprofile(const DuesenPlan &plan, const DynamicPrintConfig &cfg,
+                                                const std::vector<std::vector<std::string>> &kompatibel)
+{
+    std::vector<std::string> hinweise;
+    const std::string modell = cfg.opt_string("printer_model");
+    const auto *varianten = cfg.option<ConfigOptionStrings>("filament_extruder_variant");
+    for (size_t i = 0; i < kompatibel.size(); ++i) {
+        const Duese *d = nullptr;
+        if (plan.modus == Modus::AutoSpuelen) d = &plan.duesen.front(); // dort ein Typ und eine Größe für alle
+        else if (i < plan.filament_platz.size()) d = duese_auf_platz(plan.duesen, plan.filament_platz[i]);
+        if (!d) continue;
+        const std::string nr = "Filament " + std::to_string(i + 1);
+        if (plan.modus == Modus::Mehrdurchmesser) {
+            const std::string soll = modell + " " + format_diameter_to_str(d->durchmesser) + " nozzle";
+            if (kompatibel[i].empty())
+                fehler(nr + ": Filamentprofil ohne compatible_printers – Passung zur Düse " + format_diameter_to_str(d->durchmesser) +
+                       " mm nicht prüfbar. Profil mit \"" + soll + "\" in compatible_printers wählen");
+            if (std::find(kompatibel[i].begin(), kompatibel[i].end(), soll) == kompatibel[i].end())
+                fehler(nr + ": Filamentprofil passt nicht zur Düse " + format_diameter_to_str(d->durchmesser) +
+                       " mm (compatible_printers ohne \"" + soll + "\"). Profil für diese Düsengröße wählen, z. B. \"… @BBL H2C " +
+                       format_diameter_to_str(d->durchmesser) + " nozzle\"");
+        }
+        if (varianten && i < varianten->values.size()) {
+            const std::string &v = varianten->values[i];
+            if (v != "Direct Drive " + typ_text(d->typ) && v != "Bowden " + typ_text(d->typ))
+                fehler(nr + ": Filamentprofil hat keine Variante für Düsentyp \"" + typ_text(d->typ) + "\" (gewählt: \"" + v + "\")");
+        }
+    }
+    return hinweise;
+}
+
+void pruefe_schichten(const DuesenPlan &plan, const DynamicPrintConfig &cfg)
+{
+    // "auto" wird erst mit den geladenen Teilen bestimmt und dort geprüft (setze_feinbereich).
+    if (plan.modus != Modus::Mehrdurchmesser || plan.feinbereich_auto) return;
+    const std::set<double> groessen = plan_groessen(plan);
+    const int              t        = raster_teilung(cfg);
+    std::vector<std::string> f = schicht_fehler(groessen, cfg.opt_float("layer_height"), t, false);
+    if (!f.empty()) fehler("Schichthöhe " + mm(cfg.opt_float("layer_height")) + " mm: " + verbinde(f) + ". Andere \"schichthoehe\" wählen");
+    if (plan.feinbereich > 0.) {
+        f = schicht_fehler(groessen, plan.feinbereich, t, true);
+        if (!f.empty())
+            fehler("\"feinbereich\" " + mm(plan.feinbereich) + " mm: " + verbinde(f) + " (Bambu teilt durch " + std::to_string(t) + ")");
+    }
+}
+
+std::vector<std::string> setze_feinbereich(DuesenPlan &plan, Model &model, DynamicPrintConfig &cfg)
 {
     std::vector<std::string> meldungen;
-    if (plan.feinbereich <= 0.) return meldungen;
+    if (plan.feinbereich <= 0. && !plan.feinbereich_auto) return meldungen;
     auto durchmesser_von = [&plan](int filament) {
-        const Duese *d = duese_auf_platz(plan.duesen, plan.filament_platz.at(size_t(filament - 1)));
+        const size_t i = size_t(filament - 1);
+        const Duese *d = i < plan.filament_platz.size() ? duese_auf_platz(plan.duesen, plan.filament_platz[i]) : nullptr;
         return d ? d->durchmesser : 0.;
     };
-    double fein = 0.;
+    // Größen der tatsächlich benutzten Teile (nicht der Plan: ein Filament ohne Teil zählt nicht).
+    std::set<double> groessen;
     for (const ModelObject *o : model.objects)
         for (const ModelVolume *v : o->volumes)
             if (v->is_model_part()) {
-                double d = durchmesser_von(filament_des_teils(*o, *v));
-                if (d > 0.) fein = fein <= 0. ? d : std::min(fein, d);
+                const double d = durchmesser_von(filament_des_teils(*o, *v));
+                if (d > 0.) groessen.insert(d);
             }
-    if (fein <= 0.) return meldungen;
-    for (ModelObject *o : model.objects) {
-        if (o->instances.empty()) continue;
-        const BoundingBoxf3 obj_bb = o->instance_bounding_box(0);
-        const Transform3d   inst   = o->instances.front()->get_matrix();
-        std::vector<std::pair<double, double>> bereiche;
-        for (const ModelVolume *v : o->volumes) {
-            if (!v->is_model_part() || !gleich(durchmesser_von(filament_des_teils(*o, *v)), fein)) continue;
-            BoundingBoxf3 bb = v->mesh().transformed_bounding_box(inst * v->get_matrix());
-            bereiche.emplace_back(std::max(0., bb.min.z() - obj_bb.min.z()), bb.max.z() - obj_bb.min.z());
+    if (groessen.empty()) return meldungen;
+    const int t = raster_teilung(cfg);
+    if (plan.feinbereich_auto) {
+        bestimme_auto(plan, groessen, t);
+        cfg.set_key_value("layer_height", new ConfigOptionFloat(plan.schichthoehe));
+    }
+    const double grund = cfg.opt_float("layer_height");
+    const double fein  = *groessen.begin();
+
+    struct Bereich { ModelObject *o; double von, bis; };
+    std::vector<Bereich> alle;
+    bool alles_fein = true; // jedes Objekt mit feinem Teil: feiner Bereich >= 90 % seiner Höhe
+    if (plan.feinbereich > 0.)
+        for (ModelObject *o : model.objects) {
+            if (o->instances.empty()) continue;
+            const BoundingBoxf3 obj_bb = o->instance_bounding_box(0);
+            const Transform3d   inst   = o->instances.front()->get_matrix();
+            std::vector<std::pair<double, double>> bereiche;
+            for (const ModelVolume *v : o->volumes) {
+                if (!v->is_model_part() || !gleich(durchmesser_von(filament_des_teils(*o, *v)), fein)) continue;
+                BoundingBoxf3 bb = v->mesh().transformed_bounding_box(inst * v->get_matrix());
+                bereiche.emplace_back(std::max(0., bb.min.z() - obj_bb.min.z()), bb.max.z() - obj_bb.min.z());
+            }
+            if (bereiche.empty()) continue;
+            std::sort(bereiche.begin(), bereiche.end());
+            std::vector<std::pair<double, double>> zusammen;
+            for (const auto &b : bereiche)
+                if (!zusammen.empty() && b.first <= zusammen.back().second + 1e-6) zusammen.back().second = std::max(zusammen.back().second, b.second);
+                else zusammen.push_back(b);
+            double summe = 0.;
+            for (const auto &b : zusammen) {
+                summe += b.second - b.first;
+                alle.push_back({o, b.first, b.second});
+            }
+            const double hoehe = obj_bb.max.z() - obj_bb.min.z();
+            if (hoehe > 0. && summe < 0.9 * hoehe) alles_fein = false;
         }
-        if (bereiche.empty()) continue;
-        std::sort(bereiche.begin(), bereiche.end());
-        std::vector<std::pair<double, double>> zusammen;
-        for (const auto &b : bereiche)
-            if (!zusammen.empty() && b.first <= zusammen.back().second + 1e-6) zusammen.back().second = std::max(zusammen.back().second, b.second);
-            else zusammen.push_back(b);
-        for (const auto &b : zusammen) {
-            ModelConfig &bereich = o->layer_config_ranges[t_layer_height_range(b.first, b.second)];
-            bereich.set("layer_height", plan.feinbereich);
-            std::ostringstream m;
-            m << "Feinbereich " << o->name << ": Z " << b.first << " – " << b.second << " mm, Schichthöhe " << plan.feinbereich
-              << " mm (Düse " << format_diameter_to_str(fein) << ")";
-            meldungen.push_back(m.str());
+
+    if (plan.feinbereich_auto && !alle.empty() && alles_fein) {
+        // Feiner Bereich fast über die ganze Höhe: ein Höhenbereich brächte nichts, überall die feine Schicht – dann
+        // gedruckt an jeder Düse mindestens 0,08 mm (Nutzerentscheidung 16.12.2026).
+        double einheitlich = 0.;
+        for (double x = plan.feinbereich; x <= grund + 1e-9 && einheitlich <= 0.; x += 0.01) {
+            const double r = std::round(x * 100.) / 100.;
+            if (schicht_fehler(groessen, r, t, true, true).empty()) einheitlich = r;
+        }
+        if (einheitlich <= 0.) einheitlich = grund;
+        plan.fein.einheitlich  = true;
+        plan.fein.feinschicht  = einheitlich;
+        plan.fein.grundschicht = einheitlich;
+        plan.fein.hinweis      = "Feinbereich bringt nichts: feine Teile reichen über (fast) die ganze Höhe, einheitlich feine Schicht";
+        plan.schichthoehe      = einheitlich;
+        plan.feinbereich       = 0.;
+        alle.clear();
+        cfg.set_key_value("layer_height", new ConfigOptionFloat(plan.schichthoehe));
+    }
+
+    // Mehrere Objekte mit Reinigungsturm: Bambu verlangt gleiche Schichthöhen aller Objekte; im Mehrdurchmesser-Modus
+    // reicht, dass jede Höhe ein ganzes Vielfaches der kleinsten ist (Print.cpp 1596–1626).
+    const bool turm = cfg.has("enable_prime_tower") && cfg.opt_bool("enable_prime_tower");
+    if (!alle.empty() && model.objects.size() > 1 && turm) {
+        const double v = grund / plan.feinbereich;
+        if (std::abs(v - std::round(v)) > 1e-6) {
+            const std::string grund_text = "mehrere Objekte mit Reinigungsturm: Bambu verlangt Schichthöhen als ganze Vielfache "
+                                           "(Grundschicht " + mm(grund) + " / Feinbereich " + mm(plan.feinbereich) + " mm)";
+            if (!plan.feinbereich_auto)
+                fehler("\"feinbereich\": " + grund_text + ". Objekte einzeln drucken, \"feinbereich\" weglassen oder als Teiler der "
+                       "Grundschicht wählen");
+            plan.fein.hinweis = "kein Feinbereich: " + grund_text;
+            plan.feinbereich  = 0.;
+            alle.clear();
         }
     }
+
+    for (const Bereich &b : alle) {
+        ModelConfig &bereich = b.o->layer_config_ranges[t_layer_height_range(b.von, b.bis)];
+        bereich.set("layer_height", plan.feinbereich);
+        std::ostringstream m;
+        m << "Feinbereich " << b.o->name << ": Z " << b.von << " – " << b.bis << " mm, Schichthöhe " << plan.feinbereich
+          << " mm (Düse " << format_diameter_to_str(fein) << ")";
+        meldungen.push_back(m.str());
+        if (plan.feinbereich_auto) {
+            plan.fein.aktiv = true;
+            plan.fein.bereiche.push_back({b.o->name, b.von, b.bis});
+        }
+    }
+
+    // Prüfen, was wirklich gilt (Grundschicht, Feinbereich), mit den Größen der Teile.
+    const double h = cfg.opt_float("layer_height");
+    const bool einh = plan.feinbereich_auto && plan.fein.einheitlich;
+    std::vector<std::string> f = schicht_fehler(groessen, h, t, einh, einh);
+    if (!f.empty()) fehler("Schichthöhe " + mm(h) + " mm: " + verbinde(f));
+    if (plan.feinbereich > 0.) {
+        f = schicht_fehler(groessen, plan.feinbereich, t, true);
+        if (!f.empty()) fehler("\"feinbereich\" " + mm(plan.feinbereich) + " mm: " + verbinde(f));
+    }
+    if (plan.feinbereich_auto) {
+        plan.fein.grundschicht = h;
+        plan.fein.gedruckt_grund = je_duese(groessen, h, t);
+        if (plan.feinbereich > 0.) plan.fein.gedruckt_fein = je_duese(groessen, plan.feinbereich, t);
+        std::ostringstream m;
+        m << "Feinbereich auto: Grundschicht " << mm(h) << " mm (gedruckt";
+        for (const auto &[d, g] : plan.fein.gedruckt_grund) m << " " << format_diameter_to_str(d) << ":" << mm(g);
+        m << ")";
+        if (plan.feinbereich > 0.) {
+            m << ", Feinschicht " << mm(plan.feinbereich) << " mm (gedruckt";
+            for (const auto &[d, g] : plan.fein.gedruckt_fein) m << " " << format_diameter_to_str(d) << ":" << mm(g);
+            m << ")";
+        }
+        if (!plan.fein.hinweis.empty()) m << " – " << plan.fein.hinweis;
+        meldungen.insert(meldungen.begin(), m.str());
+    }
     return meldungen;
+}
+
+std::string feinbereich_json(const DuesenPlan &plan)
+{
+    const FeinErgebnis &e = plan.fein;
+    auto karte = [](const std::vector<std::pair<double, double>> &v) {
+        nlohmann::json j = nlohmann::json::object();
+        for (const auto &[d, h] : v) j[format_diameter_to_str(d)] = std::round(h * 1000.) / 1000.;
+        return j;
+    };
+    nlohmann::json j = {{"modus", "auto"},           {"aktiv", e.aktiv},
+                        {"einheitlich", e.einheitlich}, {"grundschicht", e.grundschicht},
+                        {"feinschicht", e.feinschicht},  {"feine_duese", e.feine_duese},
+                        {"gedruckt_grund", karte(e.gedruckt_grund)}, {"gedruckt_fein", karte(e.gedruckt_fein)},
+                        {"hinweis", e.hinweis},          {"bereiche", nlohmann::json::array()}};
+    for (const FeinBereich &b : e.bereiche) j["bereiche"].push_back({{"objekt", b.objekt}, {"von", b.von}, {"bis", b.bis}});
+    return j.dump();
+}
+
+std::vector<std::string> pruefe_ergebnis(const DuesenPlan &plan, const MultiNozzleUtils::NozzleGroupResultBase *ergebnis,
+                                         size_t filamente)
+{
+    std::vector<std::string> hinweise;
+    if (!ergebnis) {
+        // Ohne Bambus Gruppierung ist nicht prüfbar, welche Düse gedruckt hat; bei fester Zuordnung ist das ein Fehler.
+        if (plan.modus != Modus::AutoSpuelen) fehler("Düsenzuordnung nach dem Slicen fehlt (nozzle_group_result), Plan nicht prüfbar");
+        hinweise.push_back("Düsenzuordnung nach dem Slicen nicht verfügbar, ungeprüft");
+        return hinweise;
+    }
+    for (size_t i = 0; i < filamente; ++i) {
+        const std::string nr = "Filament " + std::to_string(i + 1);
+        const Duese *soll = nullptr;
+        if (plan.modus != Modus::AutoSpuelen && i < plan.filament_platz.size())
+            soll = duese_auf_platz(plan.duesen, plan.filament_platz[i]);
+        for (const MultiNozzleUtils::NozzleInfo &n : ergebnis->get_nozzles_for_filament(int(i))) {
+            const double d = string_to_double_decimal_point(n.diameter);
+            if (soll) {
+                if (!gleich(d, soll->durchmesser) || n.volume_type != soll->typ || n.extruder_id != soll->seite)
+                    fehler(nr + ": Bambu wählte Düse " + std::to_string(n.group_id) + " (" + n.diameter + " mm " +
+                           typ_text(n.volume_type) + ", " + seite_text(n.extruder_id) + "), Plan: Platz " +
+                           std::to_string(soll->platz) + " (" + format_diameter_to_str(soll->durchmesser) + " mm " +
+                           typ_text(soll->typ) + ", " + seite_text(soll->seite) + ")");
+                if (n.group_id != soll->platz)
+                    hinweise.push_back(nr + ": Platz " + std::to_string(n.group_id) + " statt " + std::to_string(soll->platz) +
+                                       " (gleiche Größe und Art, Bambu tauscht gleiche Düsen)");
+            } else {
+                // auto_spuelen: Düse muss es im Plan geben (Größe und Typ)
+                bool da = false;
+                for (const Duese &p : plan.duesen) da = da || (gleich(d, p.durchmesser) && n.volume_type == p.typ);
+                if (!da)
+                    fehler(nr + ": Bambu wählte Düse " + std::to_string(n.group_id) + " (" + n.diameter + " mm " +
+                           typ_text(n.volume_type) + "), die es im Plan nicht gibt");
+            }
+        }
+    }
+    return hinweise;
 }
 
 std::string plan_text(const DuesenPlan &plan, const DynamicPrintConfig &cfg)
@@ -581,6 +1002,17 @@ std::string plan_text(const DuesenPlan &plan, const DynamicPrintConfig &cfg)
     }
     if (plan.modus == Modus::AutoSpuelen)
         t << "  Filamente -> Düsen: Bambus Gruppierung (Auto For Flush, wenig Spülen); Ergebnis in slice_info.config (group_id)\n";
+    if (plan.filamentweiche) t << "  Filamentweiche: ja (has_filament_switcher, enable_filament_dynamic_map)\n";
+    // Diagnose: womit libslic3r rechnet (Profilvarianten nach Typ)
+    auto ints = [&cfg](const char *k) {
+        std::string r;
+        if (const auto *o = cfg.option(k)) r = o->serialize();
+        return r;
+    };
+    t << "  Werte: nozzle_volume_type=" << ints("nozzle_volume_type") << " extruder_nozzle_stats=" << ints("extruder_nozzle_stats")
+      << " filament_map=" << ints("filament_map") << " filament_volume_map=" << ints("filament_volume_map")
+      << " filament_nozzle_map=" << ints("filament_nozzle_map") << " filament_extruder_variant=" << ints("filament_extruder_variant")
+      << " print_extruder_variant=" << ints("print_extruder_variant") << "\n";
     if (plan.modus == Modus::JeFilament) {
         std::map<int, std::vector<size_t>> je_platz;
         for (size_t i = 0; i < plan.filament_platz.size(); ++i) je_platz[plan.filament_platz[i]].push_back(i + 1);
@@ -593,26 +1025,17 @@ std::string plan_text(const DuesenPlan &plan, const DynamicPrintConfig &cfg)
         return t.str();
     }
     if (plan.modus != Modus::Mehrdurchmesser) return t.str();
-    // Erwartung nach Bambus Regeln (PrintConfig.cpp layer_grid_*, AdaptiveLayerMerge.cpp adaptive_layer_band_size);
-    // die echten Höhen zeigt erst der G-Code.
-    const double primaer = primary_nozzle_diameter(cfg);
+    const int    teilung = raster_teilung(cfg);
     const double hoehe   = cfg.has("layer_height") ? cfg.opt_float("layer_height") : 0.;
-    if (primaer > 0. && hoehe > 0. && !benutzt.empty()) {
-        const int    teilung = std::max(1, int(primaer / 0.2 + 0.5));
-        const double raster  = hoehe / teilung;
-        const double kleinste = *benutzt.begin();
-        t << "  Schichtraster " << raster << " mm (Prozess " << hoehe << " mm / " << teilung << ")\n";
-        for (double d : benutzt) {
-            const double min_h = 0.2 * d, max_h = 0.7 * d;
-            int band = std::max(1, int(std::floor(d / kleinste + 0.5)));
-            while (band * raster + 1e-9 < min_h) ++band;
-            while (band > 1 && band * raster > max_h + 1e-9) --band;
-            const double h = band * raster;
-            t << "  erwartet Düse " << format_diameter_to_str(d) << ": " << band << " x " << raster << " = " << h
-              << " mm (Fenster " << min_h << "–" << max_h << ")" << (h + 1e-9 < min_h || h > max_h + 1e-9 ? "  WARNUNG: außerhalb" : "")
-              << "\n";
+    if (hoehe > 0.) {
+        t << "  Schichtraster " << mm(hoehe / teilung) << " mm (Einstellwert " << mm(hoehe) << " mm / " << teilung << ", Anker 0,2-Düse)\n";
+        for (double d : plan_groessen(plan)) {
+            const Schicht s = gedruckt(d, hoehe, teilung);
+            t << "  erwartet Düse " << format_diameter_to_str(d) << ": " << s.band << " x " << mm(s.raster) << " = " << mm(s.h)
+              << " mm (Fenster " << mm(s.min_h) << "–" << mm(s.max_h) << ")" << (ausserhalb(s.h, s.min_h, s.max_h) ? "  außerhalb" : "") << "\n";
         }
     }
+    if (plan.feinbereich_auto) t << "  Feinbereich: auto (wird mit den geladenen Teilen bestimmt)\n";
     if (plan.feinbereich > 0.) t << "  Feinbereich: " << plan.feinbereich << " mm im Z-Bereich der feinsten Düse\n";
     return t.str();
 }

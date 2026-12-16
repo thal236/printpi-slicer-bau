@@ -1,11 +1,13 @@
 // printpi-slicer – Düsenplan (T86): Düsen am H2C (links + Lager rechts) je Platz belegen.
 // Gleiche Größe: je Filament eine eigene Düse (Bambu "Nozzle Manual") oder automatisch mit wenig Spülen
-// ("Auto For Flush"), ohne Mehrdurchmesser-Modus. Mehrere Größen: Mehrdurchmesser-Modus (Patch 0001).
+// ("Auto For Flush"), ohne Mehrdurchmesser-Modus. Mehrere Größen: Mehrdurchmesser-Modus (Patch 0001), nur wenn der
+// Plan "modus": "mehrdurchmesser" sagt. Düsentypen Standard/High Flow je Düse (pp4), Filamentweiche (Track Switch).
 // Lizenz: AGPL-3.0 (wie Bambu Studio). Beschreibung der Schnittstelle: docs/T86_MEHR_GROESSEN.md
 #pragma once
 
 #include "libslic3r/PrintConfig.hpp"
 #include "libslic3r/Model.hpp"
+#include "libslic3r/MultiNozzleUtils.hpp"
 
 #include <string>
 #include <vector>
@@ -14,6 +16,9 @@ namespace printpi {
 
 // Merktext für printpi: steht in --help und --version, damit die Fähigkeit ohne Start erkennbar ist.
 inline constexpr const char *MERKTEXT_DUESEN_GLEICH = "printpi-duesen-gleich-v1";
+// pp4: verschiedene Größen und Typen (Standard/High Flow) in einem Druck, links ≠ rechts und mehrere Düsen im Lager,
+// dazu "filamentweiche" im Plan. Ohne diesen Merktext kann der Slicer nur gleiche Größe und Typ Standard.
+inline constexpr const char *MERKTEXT_DUESEN_MIX = "printpi-duesen-mix-v1";
 
 // Wie Filamente auf Düsen kommen.
 enum class Modus {
@@ -49,6 +54,24 @@ struct Zuordnung
     int filament = 1;
 };
 
+// Ergebnis des automatischen Feinbereichs ("feinbereich": "auto"), für printpi maschinenlesbar (feinbereich_json).
+struct FeinBereich
+{
+    std::string objekt;
+    double      von = 0., bis = 0.; // Z in mm, ab Objektunterkante
+};
+struct FeinErgebnis
+{
+    bool                     aktiv       = false; // Höhenbereich(e) gesetzt
+    bool                     einheitlich = false; // feiner Bereich fast über die ganze Höhe -> überall feine Schicht
+    double                   grundschicht = 0.;
+    double                   feinschicht  = 0.;
+    double                   feine_duese  = 0.;   // 0 = keine feinere Düse benutzt
+    std::vector<FeinBereich> bereiche;
+    std::vector<std::pair<double, double>> gedruckt_grund, gedruckt_fein; // je Düsengröße: gedruckte Höhe in mm
+    std::string              hinweis;
+};
+
 struct DuesenPlan
 {
     Modus                  modus = Modus::JeFilament;
@@ -60,6 +83,10 @@ struct DuesenPlan
     std::vector<Zuordnung> zuordnung;       // optional: Teile eines geladenen Modells (z. B. 3MF) zuordnen
     double                 schichthoehe = 0.; // 0 = aus dem Prozessprofil
     double                 feinbereich  = 0.; // > 0: diese Schichthöhe nur im Z-Bereich der Teile mit der feinsten Düse
+    bool                   feinbereich_auto = false; // "feinbereich": "auto" (E47): Grund-/Feinschicht und Bereich selbst wählen
+    FeinErgebnis           fein;            // Ergebnis bei feinbereich_auto
+    bool                   filamentweiche = false; // Filamentweiche (Track Switch) eingebaut und bereit: wie Bambu Studio
+                                                   // has_filament_switcher + enable_filament_dynamic_map
 };
 
 // JSON lesen und prüfen. Wirft std::invalid_argument mit deutscher Meldung.
@@ -70,8 +97,31 @@ DuesenPlan lese_duesenplan(const std::string &pfad);
 // eine eigene Düse. Wirft std::invalid_argument.
 void pruefe_gegen_drucker(DuesenPlan &plan, const Slic3r::DynamicPrintConfig &cfg, size_t filamente);
 
+// Düsentyp je Seite vor PresetBundle::construct_full_config: Bambu wählt dort die Profilvarianten (Drucker, Prozess,
+// Filament) nach nozzle_volume_type/extruder_nozzle_stats und Typ je Filament. Nur nötig, wenn der Plan einen anderen
+// Typ als Standard hat (sonst bleibt alles wie bisher). Gibt true zurück, wenn projekt/seiten/typen gesetzt wurden und
+// construct_full_config damit neu aufgerufen werden muss. Nach pruefe_gegen_drucker aufrufen.
+bool setze_typen_vorab(const DuesenPlan &plan, Slic3r::DynamicPrintConfig &projekt, std::vector<int> &seiten,
+                       std::vector<int> &typen, size_t filamente);
+
 // Schreibt Düsenliste je Platz, Modus und Zuordnung Filament -> Düse in cfg.
 void wende_duesenplan_an(const DuesenPlan &plan, Slic3r::DynamicPrintConfig &cfg, size_t filamente);
+
+// Filamentprofile gegen den Plan (nach construct_full_config und wende_duesenplan_an): im Mehrdurchmesser-Modus muss
+// compatible_printers jedes Filaments "<Druckermodell> <d> nozzle" seiner Düse enthalten (leer = für alle, nur Hinweis);
+// in allen Modi muss die gewählte Profilvariante (filament_extruder_variant) zum Düsentyp passen.
+// kompatibel[i] = compatible_printers des Filaments i. Gibt Hinweise zurück, wirft std::invalid_argument.
+std::vector<std::string> pruefe_filamentprofile(const DuesenPlan &plan, const Slic3r::DynamicPrintConfig &cfg,
+                                                const std::vector<std::vector<std::string>> &kompatibel);
+
+// Schichthöhen im Mehrdurchmesser-Modus (nach wende_duesenplan_an): erwartete Höhe je Düse und Feinbereich müssen im
+// Fenster 0,2–0,7 × Düse liegen, sonst std::invalid_argument (vorher nur WARNUNG im Plantext).
+void pruefe_schichten(const DuesenPlan &plan, const Slic3r::DynamicPrintConfig &cfg);
+
+// Nach dem Slicen: gewählte Düse je Filament (Bambus Gruppierung, = group_id in slice_info.config) gegen den Plan.
+// Andere Größe oder anderer Typ -> std::invalid_argument; nur anderer Platz bei gleicher Größe/Art -> Hinweis.
+std::vector<std::string> pruefe_ergebnis(const DuesenPlan &plan, const Slic3r::MultiNozzleUtils::NozzleGroupResultBase *ergebnis,
+                                         size_t filamente);
 
 // Lädt plan.teile als ein Objekt (Teile behalten ihre Lage zueinander) oder als einzelne Objekte.
 Slic3r::Model lade_teile(const DuesenPlan &plan);
@@ -80,8 +130,18 @@ Slic3r::Model lade_teile(const DuesenPlan &plan);
 void ordne_teile_zu(const DuesenPlan &plan, Slic3r::Model &model, size_t filamente);
 
 // plan.feinbereich: Schichthöhen-Bereich im Z-Bereich der Teile mit der feinsten Düse. Nach dem Platzieren aufrufen.
-// Gibt eine Zeile je gesetztem Bereich zurück.
-std::vector<std::string> setze_feinbereich(const DuesenPlan &plan, Slic3r::Model &model);
+// Bei "auto" (E47) mit den Größen der geladenen Teile: feine Düse = kleinste, wenn kleiner als 0,4; Grundschicht =
+// halbe kleinste grobe Düse, abwärts bis alle Düsen im Fenster drucken; Feinschicht = kleinster Einstellwert, bei dem
+// jede Düse gedruckt mindestens 0,08 mm und im Fenster 0,2–0,7 × Düse druckt (Bambu teilt durch das Raster).
+// Bei "auto": reicht der feine Bereich bei jedem betroffenen Objekt über (fast) die ganze Höhe (>= 90 %), gilt die feine
+// Schicht überall (layer_height in cfg) – „Feinbereich bringt nichts“. Gibt eine Zeile je Bereich/Hinweis zurück.
+// Mehrere Objekte mit Reinigungsturm: Feinbereich nur, wenn die Grundschicht ein ganzes Vielfaches ist (Bambu,
+// Print.cpp 1596–1626); sonst bei Zahl std::invalid_argument, bei "auto" kein Bereich mit Hinweis.
+// Wirft std::invalid_argument, wenn die Schichthöhen danach nicht ins Fenster passen.
+std::vector<std::string> setze_feinbereich(DuesenPlan &plan, Slic3r::Model &model, Slic3r::DynamicPrintConfig &cfg);
+
+// Eine Zeile JSON mit plan.fein (Grundschicht, Feinschicht, Bereiche, Hinweis) für printpi.
+std::string feinbereich_json(const DuesenPlan &plan);
 
 // Lesbarer Plan (Düsen, Zuordnung, erwartete Schichthöhen je Düse) für stderr.
 std::string plan_text(const DuesenPlan &plan, const Slic3r::DynamicPrintConfig &cfg);

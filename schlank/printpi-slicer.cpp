@@ -7,11 +7,13 @@
 //                  --filament <name[.json]> [--filament …] --out <datei.gcode|datei.gcode.3mf> <modell.stl|.3mf>
 //
 // Version 1: Platte 1 bzw. alle Objekte, Modell mittig aufs Bett, slicen, G-Code bzw. .gcode.3mf schreiben.
-// Keine Vorschaubilder.
-// --duesen <plan.json> (T86, Versuch): Düsen am H2C (links + Lager rechts) je Platz belegen – gleiche Größe mit
-// eigener Düse je Filament oder automatisch (wenig Spülen), mehrere Größen über den Mehrdurchmesser-Modus.
-// Siehe duesen.hpp und docs/T86_MEHR_GROESSEN.md. Ohne --duesen verhält sich das Programm wie bisher.
-// --version zeigt die Merktexte der Fähigkeiten (z. B. printpi-duesen-gleich-v1).
+// In die .gcode.3mf kommen Vorschaubilder aus dem eigenen Software-Renderer (vorschau.cpp, ohne OpenGL);
+// abschaltbar mit --ohne-vorschau.
+// --duesen <plan.json>: Düsen am H2C (links + Lager rechts) je Platz belegen – gleiche Größe mit eigener Düse je
+// Filament oder automatisch (wenig Spülen); pp4: mehrere Größen ("modus": "mehrdurchmesser", Patch 0001), Typen
+// Standard/High Flow je Düse, Filamentweiche. Siehe duesen.hpp, docs/T86_MEHR_GROESSEN.md, docs/PP4_BERICHT.md.
+// Ohne --duesen verhält sich das Programm wie bisher.
+// --version zeigt die Merktexte der Fähigkeiten (z. B. printpi-duesen-gleich-v1, printpi-duesen-mix-v1).
 
 #include "libslic3r/libslic3r.h"
 #include "libslic3r/Config.hpp"
@@ -30,6 +32,7 @@
 
 #include "nlohmann/json.hpp"
 
+#include "vorschau.hpp"
 #include "duesen.hpp"
 
 #include <boost/filesystem.hpp>
@@ -39,8 +42,10 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <iostream>
+#include <list>
 #include <map>
 #include <optional>
 #include <set>
@@ -54,7 +59,7 @@ namespace fs = boost::filesystem;
 namespace {
 
 // Exitcodes
-enum Exit { OK = 0, E_PARAM = 2, E_PROFIL = 3, E_MODELL = 4, E_BETT = 5, E_PRUEFUNG = 6, E_SLICEN = 7, E_EXPORT = 8 };
+enum Exit { OK = 0, E_PARAM = 2, E_PROFIL = 3, E_MODELL = 4, E_BETT = 5, E_PRUEFUNG = 6, E_SLICEN = 7, E_EXPORT = 8, E_DUESENPLAN_FEHLT = 9 };
 
 struct Fehler : std::runtime_error {
     int code;
@@ -62,7 +67,7 @@ struct Fehler : std::runtime_error {
 };
 
 // Merktexte der Fähigkeiten, fest im Programm (printpi sucht sie im Programmtext oder in --version/--help).
-const char *const FAEHIGKEITEN[] = {"printpi-duesen-v1", printpi::MERKTEXT_DUESEN_GLEICH};
+const char *const FAEHIGKEITEN[] = {"printpi-duesen-v1", printpi::MERKTEXT_DUESEN_GLEICH, printpi::MERKTEXT_DUESEN_MIX};
 
 std::string faehigkeiten_text()
 {
@@ -94,15 +99,18 @@ void hilfe()
         "  --process NAME      Prozessprofil\n"
         "  --filament NAME     Filamentprofil, mehrfach möglich (Filament 1, 2, ...)\n"
         "  --out DATEI         Ziel: .gcode oder .gcode.3mf\n"
-        "  --duesen DATEI      Düsenplan (JSON, T86-Versuch): Düsen je Platz mit Durchmesser/Typ, Filament -> Düse,\n"
-        "                      optional Teile aus eigenen Dateien (dann kein Modell nötig), Schichthöhe, Feinbereich.\n"
-        "                      \"modus\": je_filament (gleiche Größe, eigene Düse je Filament), auto_spuelen\n"
-        "                      (gleiche Größe, Bambu wählt mit wenig Spülen), mehrdurchmesser (mehrere Größen)\n"
+        "  --ohne-vorschau     keine Vorschaubilder in die .gcode.3mf schreiben\n"
+        "  --duesen DATEI      Düsenplan (JSON): Düsen je Platz mit Durchmesser/Typ (Standard, High Flow), Filament ->\n"
+        "                      Düse, optional Teile aus eigenen Dateien (dann kein Modell nötig), Schichthöhe, Feinbereich.\n"
+        "                      \"modus\": je_filament (Standard; gleiche Größe, eigene Düse je Filament), auto_spuelen\n"
+        "                      (gleiche Größe, Bambu wählt mit wenig Spülen), mehrdurchmesser (mehrere Größen, nur\n"
+        "                      ausdrücklich). \"filamentweiche\": true = Track Switch eingebaut und bereit\n"
         "  --log N             Protokollstufe 0..5 (Standard 1 = nur Fehler)\n"
         "  --version           Version und Fähigkeiten (Merktexte)\n"
         "  --help              diese Hilfe\n"
         "\n"
-        "Exitcodes: 0 ok, 2 Parameter, 3 Profil, 4 Modell, 5 Bett/Platz, 6 Prüfung, 7 Slicen, 8 Export\n"
+        "Exitcodes: 0 ok, 2 Parameter/Plan ungültig, 3 Profil, 4 Modell, 5 Bett/Platz, 6 Prüfung (Plan passt nicht zu\n"
+        "Drucker/Profil/Modell), 7 Slicen, 8 Export, 9 H2C mit mehreren Filamenten ohne --duesen\n"
         "Fähigkeiten: " << faehigkeiten_text() << "\n";
 }
 
@@ -410,8 +418,99 @@ void ergaenze_extruder(DynamicPrintConfig &cfg, size_t filamente)
     }
 }
 
+// ---------------------------------------------------------------------------------------------
+// Vorschaubilder wie Bambu Studio im Kommandozeilenmodus (BambuStudio.cpp, Abschnitt "thumbnails"), aber ohne OpenGL:
+//   plate_1.png (512x512, Iso, beleuchtet; store_bbs_3mf macht daraus selbst plate_1_small.png 128x128),
+//   plate_no_light_1.png (Iso, ohne Licht, Alpha = Filament), top_1.png und pick_1.png (Draufsicht aufs Bett).
+// Nur Modellteile (keine Modifier), Farbe je Teil aus filament_colour nach Extruder-Zuordnung, gemalte
+// Mehrfarb-Flächen (mmu_segmentation_facets) je Filament wie GLVolume::simple_render.
+// Die Netze werden nicht kopiert; nur gemalte Flächen brauchen eigene Dreieckslisten.
+// Gezeichnet werden nur Instanzen, die auch gedruckt werden (is_printable: druckbar und ganz im Druckraum), wie bei
+// Bambu (is_volume_in_plate_boundingbox). Ein Teil neben dem Bett würde sonst den Bildausschnitt verzerren.
+// Pick-Kennung = inst->id().id: dieselbe Zahl schreibt store_bbs_3mf als identify_id (ohne SaveStrategy::UseLoadedId)
+// und der G-Code als Objekt-Label (get_labeled_id, use_loaded_id_for_label bleibt hier false).
+// ---------------------------------------------------------------------------------------------
+struct Vorschaubilder {
+    ThumbnailData no_light, top, pick;
+};
+
+static_assert(sizeof(stl_vertex) == 3 * sizeof(float), "stl_vertex muss 3 float sein");
+static_assert(sizeof(stl_triangle_vertex_indices) == 3 * sizeof(int32_t), "Dreiecksindizes müssen 3 int32 sein");
+
+void als_thumbnail(printpi::vorschau::Bild &&bild, ThumbnailData &td)
+{
+    td.width  = bild.breite;
+    td.height = bild.hoehe;
+    td.pixels = std::move(bild.rgba); // Zeilen von unten nach oben wie glReadPixels
+}
+
+void rendere_vorschau(const Model &model, const DynamicPrintConfig &cfg, ThumbnailData &platte, Vorschaubilder &vb)
+{
+    namespace vs = printpi::vorschau;
+    vs::Szene szene;
+    if (const auto *farben = cfg.option<ConfigOptionStrings>("filament_colour"))
+        for (const std::string &f : farben->values) szene.filamentfarben.push_back(vs::lies_farbe(f));
+    if (const auto *flaeche = cfg.option<ConfigOptionPoints>("printable_area"); flaeche && !flaeche->values.empty()) {
+        BoundingBoxf bett(flaeche->values);
+        szene.bett_min_x = bett.min.x(), szene.bett_min_y = bett.min.y();
+        szene.bett_max_x = bett.max.x(), szene.bett_max_y = bett.max.y();
+    }
+
+    auto netz = [](const indexed_triangle_set &its, const Transform3d &m, int extruder, uint32_t id) {
+        vs::Netz n;
+        n.ecken        = its.vertices.empty() ? nullptr : its.vertices.front().data();
+        n.anz_ecken    = its.vertices.size();
+        n.dreiecke     = its.indices.empty() ? nullptr : its.indices.front().data();
+        n.anz_dreiecke = its.indices.size();
+        for (int r = 0; r < 3; ++r)
+            for (int c = 0; c < 4; ++c) n.matrix[4 * r + c] = m(r, c);
+        n.extruder  = extruder;
+        n.objekt_id = id & 0x00FFFFFF;
+        return n;
+    };
+
+    const size_t anz_farben = szene.filamentfarben.size();
+    std::list<std::vector<indexed_triangle_set>> gemalt; // muss bis nach dem Rendern leben (list: Adressen bleiben fest)
+    for (const ModelObject *obj : model.objects) {
+        for (const ModelVolume *vol : obj->volumes) {
+            if (!vol->is_model_part()) continue;
+            int ext = vol->extruder_id();
+            if (ext <= 0) ext = 1;
+            const std::vector<indexed_triangle_set> *teile = nullptr;
+            const bool wird_gedruckt = std::any_of(obj->instances.begin(), obj->instances.end(),
+                                                   [](const ModelInstance *i) { return i->is_printable(); });
+            if (!wird_gedruckt) continue;
+            if (!vol->mmu_segmentation_facets.empty() && anz_farben > 1) {
+                gemalt.emplace_back();
+                vol->mmu_segmentation_facets.get_facets(*vol, gemalt.back());
+                teile = &gemalt.back();
+            }
+            for (const ModelInstance *inst : obj->instances) {
+                if (!inst->is_printable()) continue;
+                const Transform3d m  = inst->get_matrix() * vol->get_matrix();
+                const uint32_t    id = uint32_t(inst->get_labeled_id()); // = identify_id in slice_info und Objekt-Label im G-Code
+                if (!teile) {
+                    szene.netze.push_back(netz(vol->mesh().its, m, ext, id));
+                    continue;
+                }
+                // Index 0 = ungemalt (Teil-Extruder), Index k = Filament k (zu groß -> Filament 1), wie GLVolume::simple_render
+                for (size_t k = 0; k < teile->size(); ++k) {
+                    if ((*teile)[k].indices.empty()) continue;
+                    int e = (k == 0) ? (size_t(ext) <= anz_farben ? ext : 1) : (k <= anz_farben ? int(k) : 1);
+                    szene.netze.push_back(netz((*teile)[k], m, e, id));
+                }
+            }
+        }
+    }
+
+    als_thumbnail(vs::rendere(szene, vs::Ansicht::Iso, vs::Modus::Licht, 512, 512, 2), platte);
+    als_thumbnail(vs::rendere(szene, vs::Ansicht::Iso, vs::Modus::OhneLicht, 512, 512), vb.no_light);
+    als_thumbnail(vs::rendere(szene, vs::Ansicht::Oben, vs::Modus::Licht, 512, 512, 2), vb.top);
+    als_thumbnail(vs::rendere(szene, vs::Ansicht::Oben, vs::Modus::Pick, 512, 512), vb.pick);
+}
+
 void schreibe_3mf(const std::string &ziel, const std::string &gcode, Model &model, DynamicPrintConfig &cfg, Print &print,
-                  GCodeProcessorResult &result)
+                  GCodeProcessorResult &result, bool mit_vorschau)
 {
     PlateData *pd = new PlateData();
     pd->plate_index = 0;
@@ -442,7 +541,24 @@ void schreibe_3mf(const std::string &ziel, const std::string &gcode, Model &mode
     pd->support_material_on_wipe_tower  = print.support_material_on_wipe_tower();
     pd->parse_filament_info(&result);
 
-    StoreParams sp;
+    StoreParams    sp;
+    Vorschaubilder vb;
+    if (mit_vorschau) {
+        try {
+            rendere_vorschau(model, cfg, pd->plate_thumbnail, vb);
+            // Kennzeichen wie im Bambu-CLI: store_bbs_3mf trägt die Dateien dann in model_settings.config ein.
+            pd->no_light_thumbnail_file = "valid_no_light";
+            pd->top_file                = "valid_top";
+            pd->pick_file               = "valid_pick";
+            sp.thumbnail_data           = {&pd->plate_thumbnail};
+            sp.no_light_thumbnail_data  = {&vb.no_light};
+            sp.top_thumbnail_data       = {&vb.top};
+            sp.pick_thumbnail_data      = {&vb.pick};
+        } catch (const std::exception &e) {
+            pd->plate_thumbnail.reset();
+            boost::nowide::cerr << "Hinweis: Vorschaubilder nicht erzeugt (" << e.what() << ")" << std::endl;
+        }
+    }
     sp.path            = ziel.c_str();
     sp.model           = &model;
     sp.plate_data_list = {pd};
@@ -460,6 +576,7 @@ int lauf(int argc, char **argv)
     std::string              profil_dir, resources, maschine, prozess, ziel, eingabe, duesen_datei;
     std::vector<std::string> filamente;
     int                      log_stufe = 1;
+    bool                     mit_vorschau = true;
 
     for (int i = 1; i < argc; ++i) {
         std::string a = argv[i];
@@ -476,6 +593,7 @@ int lauf(int argc, char **argv)
         else if (a == "--filament") filamente.push_back(wert("--filament"));
         else if (a == "--out") ziel = wert("--out");
         else if (a == "--log") log_stufe = std::stoi(wert("--log"));
+        else if (a == "--ohne-vorschau") mit_vorschau = false;
         else if (a == "--duesen") duesen_datei = wert("--duesen");
         else if (!a.empty() && a[0] == '-') throw Fehler(E_PARAM, "Unbekannte Option: " + a);
         else if (eingabe.empty()) eingabe = a;
@@ -502,6 +620,11 @@ int lauf(int argc, char **argv)
     bool        als_3mf    = boost::algorithm::ends_with(klein_ziel, ".3mf");
     if (!als_3mf && !boost::algorithm::ends_with(klein_ziel, ".gcode"))
         throw Fehler(E_PARAM, "--out muss auf .gcode oder .gcode.3mf enden: " + ziel);
+    {
+        // Keine alte Zieldatei stehen lassen: bricht dieser Lauf ab, gibt es danach keine Datei.
+        boost::system::error_code ec;
+        fs::remove(ziel, ec);
+    }
 
     set_logging_level(unsigned(std::max(0, log_stufe)));
     detect_platform();
@@ -533,14 +656,47 @@ int lauf(int argc, char **argv)
         cfg = PresetBundle::construct_full_config(drucker, prozess_p, bundle.project_config, filament_p, true, std::nullopt, std::nullopt);
         cfg.normalize_fdm();
         if (!plan) ergaenze_extruder(cfg, filament_p.size());
+        // H2C (Düsenlager) mit mehreren Filamenten ohne Düsenplan: Bambu stürzt dabei ab (pp3 und pp4, core dump bei
+        // „Detect overhangs for auto-lift“, 16.12.2026) – sauber abweisen.
+        if (!plan && filament_p.size() > 1)
+            if (const auto *lager = cfg.option<ConfigOptionIntsNullable>("extruder_max_nozzle_count"))
+                for (size_t s = 0; s < lager->values.size(); ++s)
+                    if (!lager->is_nil(s) && lager->values[s] > 1)
+                        throw Fehler(E_DUESENPLAN_FEHLT, "Drucker mit Düsenlager (" + cfg.opt_string("printer_model") + ") und " +
+                                                             std::to_string(filament_p.size()) + " Filamenten: nur mit --duesen (Düsenplan)");
+    } catch (const Fehler &) {
+        throw;
     } catch (const std::exception &e) {
         throw Fehler(E_PROFIL, std::string("Einstellungen nicht kombinierbar: ") + e.what());
+    }
+    if (plan && plan->modus == printpi::Modus::Mehrdurchmesser) {
+        // Mehrdurchmesser: Bambus Regelsatz und Schichtraster gehen von der 0,4-Variante des Druckers aus
+        // (multi_nozzle_rules.json, primary_nozzle_diameter); eine andere Variante ergäbe falsche Linienbreiten.
+        const auto *nd = cfg.option<ConfigOptionFloatsNullable>("nozzle_diameter");
+        if (nd == nullptr || nd->values.empty() || std::abs(nd->values.front() - 0.4) > 1e-3)
+            throw Fehler(E_PARAM, "Düsenplan mehrdurchmesser: --machine muss die 0,4-Variante sein (z. B. \"Bambu Lab H2C 0.4 nozzle\"), "
+                                  "nicht \"" + drucker.name + "\"; die Größen je Düse stehen im Plan");
     }
     if (plan) {
         // Nur Fehler aus dem Düsenplan (std::invalid_argument) sind Exit 6, alles andere bleibt Exit 3.
         try {
             printpi::pruefe_gegen_drucker(*plan, cfg, filament_p.size());
+            // Typen außer Standard: Profilvarianten neu wählen lassen (Typ je Seite und je Filament vorab).
+            DynamicPrintConfig projekt = bundle.project_config;
+            std::vector<int>   seiten, typen;
+            if (printpi::setze_typen_vorab(*plan, projekt, seiten, typen, filament_p.size())) {
+                cfg = PresetBundle::construct_full_config(drucker, prozess_p, projekt, filament_p, true, seiten, typen);
+                cfg.normalize_fdm();
+            }
             printpi::wende_duesenplan_an(*plan, cfg, filament_p.size());
+            std::vector<std::vector<std::string>> kompatibel;
+            for (const Preset &f : filament_p) {
+                const auto *o = f.config.option<ConfigOptionStrings>("compatible_printers");
+                kompatibel.push_back(o ? o->values : std::vector<std::string>());
+            }
+            for (const std::string &h : printpi::pruefe_filamentprofile(*plan, cfg, kompatibel))
+                boost::nowide::cerr << "Hinweis: " << h << std::endl;
+            printpi::pruefe_schichten(*plan, cfg);
         } catch (const std::invalid_argument &e) {
             throw Fehler(E_PRUEFUNG, e.what());
         } catch (const std::exception &e) {
@@ -558,16 +714,28 @@ int lauf(int argc, char **argv)
     Model model;
     try {
         model = teile_aus_plan ? printpi::lade_teile(*plan) : lade_modell(eingabe, hat_platten);
-        if (plan) printpi::ordne_teile_zu(*plan, model, filament_p.size());
     } catch (const std::invalid_argument &e) {
         throw Fehler(E_MODELL, e.what());
+    }
+    // Zuordnung Teil -> Filament passt nicht zum Modell: Plan-Prüfung (Exit 6), nicht Modellfehler.
+    try {
+        if (plan) printpi::ordne_teile_zu(*plan, model, filament_p.size());
+    } catch (const std::invalid_argument &e) {
+        throw Fehler(E_PRUEFUNG, e.what());
     }
     if (hat_platten)
         nur_platte_1(model, cfg);
     else
         platziere(model, cfg);
-    if (plan)
-        for (const std::string &m : printpi::setze_feinbereich(*plan, model)) boost::nowide::cerr << m << std::endl;
+    if (plan) {
+        try {
+            for (const std::string &m : printpi::setze_feinbereich(*plan, model, cfg)) boost::nowide::cerr << m << std::endl;
+        } catch (const std::invalid_argument &e) {
+            throw Fehler(E_PRUEFUNG, e.what());
+        }
+        // Maschinenlesbar für printpi (Plan vor dem Slicen/Drucken anzeigen), auf stdout wie die Ergebniszeilen.
+        if (plan->feinbereich_auto) std::printf("Feinbereich: %s\n", printpi::feinbereich_json(*plan).c_str());
+    }
 
     {
         Pointfs bett = cfg.option<ConfigOptionPoints>("printable_area")->values;
@@ -621,9 +789,20 @@ int lauf(int argc, char **argv)
     } catch (const std::exception &e) {
         throw Fehler(E_SLICEN, std::string("Slicen fehlgeschlagen: ") + e.what());
     }
+    if (plan) {
+        // Hat Bambu je Filament die geplante Düse (Größe, Typ, Seite) genommen? Quelle wie group_id in slice_info.config.
+        try {
+            for (const std::string &h : printpi::pruefe_ergebnis(*plan, result.nozzle_group_result.get(), filament_p.size()))
+                boost::nowide::cerr << "Hinweis: " << h << std::endl;
+        } catch (const std::invalid_argument &e) {
+            boost::system::error_code ec;
+            fs::remove(gcode_pfad, ec); // bei .gcode ist das die Zieldatei
+            throw Fehler(E_PRUEFUNG, e.what());
+        }
+    }
 
     if (als_3mf) {
-        schreibe_3mf(ziel, gcode_pfad, model, cfg, print, result);
+        schreibe_3mf(ziel, gcode_pfad, model, cfg, print, result, mit_vorschau);
         boost::system::error_code ec;
         fs::remove(gcode_pfad, ec);
     }
