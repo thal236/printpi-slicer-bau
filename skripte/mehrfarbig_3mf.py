@@ -5,7 +5,7 @@ Aufruf: mehrfarbig_3mf.py <ziel.3mf> [anzahl=4]        Würfel 15 mm nebeneinand
         mehrfarbig_3mf.py <ziel.3mf> tuerme [anzahl=2]  Objekte aus Block 15 x 15 x 10 (Teil 1) und Deckplatte 1,2 mm
                                                         oben (Teil 2); Filament je Teil legt der Düsenplan fest
 Als Modul: schreibe(ziel, objekte), objekte = Liste von Objekten, Objekt = Liste von Teilen (x0, y0, z0, x1, y1, z1,
-filament). Teile eines Objekts liegen in einem Netz, Grenzen über firstid/lastid (Bambu-Leser, bbs_3mf.cpp 4899–4927).
+filament). Je Teil ein Netz-Objekt, zusammengefasst über <components> (wie Bambu Studio).
 Selbst erzeugt, keine Fremdlizenz.
 """
 import sys
@@ -16,23 +16,29 @@ DREIECKE = ((0, 2, 6), (0, 6, 4), (1, 5, 7), (1, 7, 3), (0, 4, 5), (0, 5, 1),
 
 
 def schreibe(ziel, objekte):
+    # Wie Bambu Studio selbst: je Teil ein Netz-Objekt, das Objekt fasst sie als <components> zusammen; in
+    # model_settings.config verweist <part id> auf das Netz-Objekt (bbs_3mf.cpp _generate_volumes_new).
     res, items, einst = [], [], []
+    naechste = 1
     for n, teile in enumerate(objekte, start=1):
-        punkte, tri, parts = [], [], []
+        comps, parts = [], []
         for k, (x0, y0, z0, x1, y1, z1, fil) in enumerate(teile, start=1):
-            basis, erstes = len(punkte), len(tri)
-            punkte += [(x, y, z) for x in (x0, x1) for y in (y0, y1) for z in (z0, z1)]
-            tri += [(a + basis, b + basis, c + basis) for a, b, c in DREIECKE]
-            parts.append(f'    <part id="{k}" subtype="normal_part" firstid="{erstes}" lastid="{len(tri) - 1}">\n'
+            punkte = [(x, y, z) for x in (x0, x1) for y in (y0, y1) for z in (z0, z1)]
+            v = ''.join(f'<vertex x="{x}" y="{y}" z="{z}"/>' for x, y, z in punkte)
+            t = ''.join(f'<triangle v1="{a}" v2="{b}" v3="{c}"/>' for a, b, c in DREIECKE)
+            res.append(f'<object id="{naechste}" type="model"><mesh><vertices>{v}</vertices><triangles>{t}</triangles>'
+                       '</mesh></object>')
+            comps.append(f'<component objectid="{naechste}" transform="1 0 0 0 1 0 0 0 1 0 0 0"/>')
+            parts.append(f'    <part id="{naechste}" subtype="normal_part">\n'
                          f'      <metadata key="name" value="teil_{k}"/>\n'
                          f'      <metadata key="extruder" value="{fil}"/>\n    </part>\n')
-        v = ''.join(f'<vertex x="{x}" y="{y}" z="{z}"/>' for x, y, z in punkte)
-        t = ''.join(f'<triangle v1="{a}" v2="{b}" v3="{c}"/>' for a, b, c in tri)
-        res.append(f'<object id="{n}" type="model"><mesh><vertices>{v}</vertices><triangles>{t}</triangles></mesh></object>')
-        items.append(f'<item objectid="{n}" transform="1 0 0 0 1 0 0 0 1 {100 + (n - 1) * 25} 100 0" printable="1"/>')
-        einst.append(f'  <object id="{n}">\n    <metadata key="name" value="objekt_{n}"/>\n'
-                     f'    <metadata key="extruder" value="{teile[0][6]}"/>\n'
-                     + (''.join(parts) if len(teile) > 1 else '') + '  </object>\n')
+            naechste += 1
+        oid = naechste
+        naechste += 1
+        res.append(f'<object id="{oid}" type="model"><components>{"".join(comps)}</components></object>')
+        items.append(f'<item objectid="{oid}" transform="1 0 0 0 1 0 0 0 1 {100 + (n - 1) * 25} 100 0" printable="1"/>')
+        einst.append(f'  <object id="{oid}">\n    <metadata key="name" value="objekt_{n}"/>\n'
+                     f'    <metadata key="extruder" value="{teile[0][6]}"/>\n' + ''.join(parts) + '  </object>\n')
     modell = ('<?xml version="1.0" encoding="UTF-8"?>\n<model unit="millimeter" xml:lang="en-US" '
               'xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02" '
               'xmlns:BambuStudio="http://schemas.bambulab.com/package/2021">\n'
