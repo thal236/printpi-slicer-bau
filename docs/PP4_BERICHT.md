@@ -176,6 +176,7 @@ Mehrfarb-Fall „kaputt wie pp3“.
 | 3 | fehlendes `nozzle_group_result` bei `je_filament`/`mehrdurchmesser`: Exit 6 | – |
 | 4 | H2C mit mehreren Filamenten ohne `--duesen`: Exit 9 mit klarer Meldung statt Absturz; „kaputt wie pp3“ ganz entfernt; Vergleich `--erwarteter-abbruch h2c_mehrfarbig=9`: jeder neue Lauf Exit 9, jeder pp3-Lauf Exit 9 oder ≥ 128, Exitcodes je Lauf in `<fall>.exit`, Eingabe vorher `test -s` | h2c_mehrfarbig |
 | 5 | Auswertung prüft **alle** Schichthöhen je Werkzeug (außer der ersten Schicht) gegen 0,2–0,7 × d; bei `auto` muss die gemeldete Feinschicht an der feinen Düse vorkommen | alle Mix-Fälle |
+| 5a | Befund dabei: Brücken melden als `LAYER_HEIGHT` die Fadendicke (≈ Düse), nicht ausgewertet. Turm und Stützen folgen der Schichtung aller Objekte: die 0,6-Düse druckt am Turm im Feinbereich 0,04 mm (M3F, FA4), bei P6 Stützen-Kontaktschicht 0,1 mm an der 0,6-Düse – unter Bambus Fenster, nur Hinweis (am Gerät ungetestet) | M3F, FA4, P6 |
 | 6 | mehrere Objekte + Reinigungsturm: Feinbereich nur bei ganzzahligem Verhältnis, sonst `auto` ohne Bereich mit Hinweis, Zahl Exit 6 | FA5 (2 Objekte, `auto`), NG10 (2 Objekte, Zahl 0,08 bei Grund 0,2 = 2,5: Exit 6) |
 | 7 | Vorhersage mit Anker 0,2 und Bambus Band-Regel | `plan_text`, `pruefe_schichten` |
 | 8 | feine Düse bei `auto` aus den geladenen Teilen | FA1–FA5 |

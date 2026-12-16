@@ -77,6 +77,10 @@ def auswerten(gcode):
     breiten = defaultdict(Counter)        # werkzeug -> Counter(Breite)
     schichten = defaultdict(Counter)      # werkzeug -> Counter(Schichthöhe) beim Extrudieren
     erste = defaultdict(Counter)          # dasselbe nur für die erste Schicht (eigene Höhe, von Prüfungen ausgenommen)
+    # Brücken melden als LAYER_HEIGHT die Fadendicke (≈ Düse), Turm und Stützen folgen der Schichtung aller Objekte:
+    # diese Höhen getrennt zählen (nur Hinweis), nicht als Schichthöhe des Werkzeugs.
+    neben = defaultdict(Counter)          # werkzeug -> Counter((Merkmal, Höhe))
+    merkmal = None
     nr_schicht = 0
     rueckzug = defaultdict(Counter)       # werkzeug -> Counter(Rückzuglänge, nur G1 E-… ohne XY)
     merkmale = Counter()                  # ; FEATURE: …
@@ -90,7 +94,8 @@ def auswerten(gcode):
                 schicht = zeile.split(':', 1)[1].strip()
                 nr_schicht += 1
             elif zeile.startswith('; FEATURE: '):
-                merkmale[zeile.split(':', 1)[1].strip()] += 1
+                merkmal = zeile.split(':', 1)[1].strip()
+                merkmale[merkmal] += 1
             elif zeile.startswith('; FLUSH_START'):
                 spuelen += 1
             continue
@@ -127,14 +132,16 @@ def auswerten(gcode):
         if e > 0 and hat_xy:
             if breite:
                 breiten[werkzeug][breite] += 1
-            if schicht:
+            if schicht and merkmal and (merkmal == 'Bridge' or merkmal == 'Prime tower' or merkmal.startswith('Support')):
+                neben[werkzeug][(merkmal, schicht)] += 1
+            elif schicht:
                 schichten[werkzeug][schicht] += 1
                 if nr_schicht == 1:
                     erste[werkzeug][schicht] += 1
         elif e < 0 and not hat_xy:
             rueckzug[werkzeug][f'{-e:g}'] += 1
     return {'t': t_folge, 'h': h_folge, 'm620_h': m620_h, 'ankuendigung': ankuendigung, 'breiten': breiten,
-            'schichten': schichten, 'erste': erste, 'rueckzug': rueckzug, 'merkmale': merkmale, 'spuelen': spuelen}
+            'schichten': schichten, 'erste': erste, 'neben': neben, 'rueckzug': rueckzug, 'merkmale': merkmale, 'spuelen': spuelen}
 
 
 def kopf(info):
@@ -362,7 +369,11 @@ for fall in sorted(d for d in os.listdir(ordner) if os.path.isdir(os.path.join(o
             if b is None or not 0.9 * d - 1e-3 <= b <= 1.5 * d + 1e-3:
                 fehler.append(f'T{w}: häufigste Linienbreite {b} passt nicht zu Düse {d}')
             # Alle Schichten je Werkzeug (auch grobe Düsen im Feinbereich und Bereichsränder) im Fenster 0,2–0,7 × d;
-            # nur die erste Schicht ist ausgenommen (eigene Höhe initial_layer_print_height).
+            # ausgenommen die erste Schicht (initial_layer_print_height) und Brücke/Turm/Stützen (nur Hinweis).
+            for (mk, k), n in sorted(a['neben'][w].items()):
+                h = zahl(k)
+                if mk != 'Bridge' and h is not None and not 0.2 * d - 5e-3 <= h <= 0.7 * d + 5e-3:
+                    hinweise.append(f'T{w}: {mk} {h} mm ({n}×) außerhalb {0.2 * d:.2f}–{0.7 * d:.2f}')
             for k, n in sorted(a['schichten'][w].items()):
                 h = zahl(k)
                 if n <= a['erste'][w][k]:
