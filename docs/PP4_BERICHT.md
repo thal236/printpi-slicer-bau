@@ -41,7 +41,8 @@ Nur Slicen über GitHub Actions, kein Druck, kein Release. PR #9 (Zweig `claude/
   0,2–0,7 × d druckt (0,2 + 0,6 ohne 0,4: 0,28 statt 0,3). Feinschicht = kleinster Einstellwert ab 0,08 mm, bei dem
   alle Düsen im Fenster drucken und an der feinsten schon das Raster im Fenster liegt; nur im Z-Bereich der Teile an
   der feinen Düse. Reichen diese bei jedem Objekt über ≥ 90 % der Höhe: „Feinbereich bringt nichts“, überall die
-  feine Schicht. Mehrere Objekte mit Reinigungsturm und Grundschicht kein ganzes Vielfaches der Feinschicht: kein
+  feine Schicht, dann so gewählt, dass jede Düse gedruckt ≥ 0,08 mm druckt (z. B. 0,16 bei 0,2 + 0,4). Im
+  Teil-Feinbereich sind gedruckt 0,04 mm an der 0,2-Düse erlaubt (am Gerät ungetestet). Mehrere Objekte mit Reinigungsturm und Grundschicht kein ganzes Vielfaches der Feinschicht: kein
   Bereich, Hinweis (bei Zahl statt `auto`: Exit 6) – Bambu verlangt dann gleiche Schichthöhen (Print.cpp 1596–1626).
   Ergebnis auf stdout, eine Zeile:
   `Feinbereich: {"modus":"auto","aktiv":…,"einheitlich":…,"grundschicht":…,"feinschicht":…,"feine_duese":…,"gedruckt_grund":{"0.2":0.1,…},"gedruckt_fein":{…},"hinweis":"…","bereiche":[{"objekt":"…","von":…,"bis":…}]}`
@@ -170,10 +171,10 @@ Mehrfarb-Fall „kaputt wie pp3“.
 
 | Punkt | Umsetzung | Prüffall |
 |---|---|---|
-| 1 | **zurückgestellt** (Nutzer entscheidet): Feinschicht-Untergrenze 0,08 gilt weiter für den Einstellwert, gedruckt an der 0,2-Düse also 0,04 | M3F, FA1 unverändert |
+| 1 | Nutzerentscheidung: im Teil-Feinbereich gedruckt 0,04 mm an der 0,2-Düse erlaubt (im Bambu-Fenster; **am Gerät ungetestet**); bei „bringt nichts“ (einheitlich feine Schicht) gedruckt an jeder Düse ≥ 0,08 mm; JSON nennt `gedruckt_grund`/`gedruckt_fein` je Düse | M3F, FA1 (Fein 0,08 → 0,04 gedruckt), FA2 (einheitlich 0,16 → 0,08 an 0,2) |
 | 2 | Grundschicht bei `auto` abwärts, bis alle Düsen im Fenster drucken | FA4 (0,6 + 0,2 + 0,6): Grund 0,28, Fein 0,08 |
 | 3 | fehlendes `nozzle_group_result` bei `je_filament`/`mehrdurchmesser`: Exit 6 | – |
-| 4 | H2C mit mehreren Filamenten ohne `--duesen`: Exit 9 mit klarer Meldung statt Absturz; Vergleich `--erwarteter-abbruch h2c_mehrfarbig=9`: jeder neue Lauf Exit 9, jeder pp3-Lauf Exit 9 oder ≥ 128, Exitcodes je Lauf in `<fall>.exit`, Eingabe vorher `test -s` | h2c_mehrfarbig |
+| 4 | H2C mit mehreren Filamenten ohne `--duesen`: Exit 9 mit klarer Meldung statt Absturz; „kaputt wie pp3“ ganz entfernt; Vergleich `--erwarteter-abbruch h2c_mehrfarbig=9`: jeder neue Lauf Exit 9, jeder pp3-Lauf Exit 9 oder ≥ 128, Exitcodes je Lauf in `<fall>.exit`, Eingabe vorher `test -s` | h2c_mehrfarbig |
 | 5 | Auswertung prüft **alle** Schichthöhen je Werkzeug (außer der ersten Schicht) gegen 0,2–0,7 × d; bei `auto` muss die gemeldete Feinschicht an der feinen Düse vorkommen | alle Mix-Fälle |
 | 6 | mehrere Objekte + Reinigungsturm: Feinbereich nur bei ganzzahligem Verhältnis, sonst `auto` ohne Bereich mit Hinweis, Zahl Exit 6 | FA5 (2 Objekte, `auto`), NG10 (2 Objekte, Zahl 0,08 bei Grund 0,2 = 2,5: Exit 6) |
 | 7 | Vorhersage mit Anker 0,2 und Bambus Band-Regel | `plan_text`, `pruefe_schichten` |

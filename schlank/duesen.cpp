@@ -626,7 +626,9 @@ namespace {
 // round(d / 0,2) Rasterschichten, verkleinert/vergrößert bis ins Fenster 0,2–0,7 × d (adaptive_layer_band_size,
 // AdaptiveLayerMerge.cpp 105–122).
 constexpr double ANKER        = 0.2;
-constexpr double MIN_EINSTELL = 0.08; // E47: Feinschicht-Einstellwert nie darunter (gedruckt: Befund 1 zurückgestellt)
+constexpr double MIN_EINSTELL = 0.08; // E47: Feinschicht-Einstellwert nie darunter (Teil-Feinbereich: gedruckt 0,04 an
+                                      // der 0,2-Düse erlaubt, Nutzerentscheidung 16.12.2026)
+constexpr double MIN_GEDRUCKT = 0.08; // einheitlich feine Schicht („bringt nichts“): gedruckt an jeder Düse mindestens
 constexpr double EPS          = 1e-4; // wie Slic3r::EPSILON in adaptive_layer_band_size
 
 struct Schicht
@@ -661,7 +663,8 @@ std::string mm(double x) { return float_to_string_decimal_point(std::round(x * 1
 
 // Fehlertexte für Einstellwert h an allen Größen. fein (Feinbereich, Regel wie bisher): an der feinsten Düse muss
 // schon das Raster h / Teilung im Fenster liegen (0,07 -> 0,035 an der 0,2-Düse ist zu fein).
-std::vector<std::string> schicht_fehler(const std::set<double> &groessen, double h, int teilung, bool fein)
+std::vector<std::string> schicht_fehler(const std::set<double> &groessen, double h, int teilung, bool fein,
+                                        bool einheitlich = false)
 {
     std::vector<std::string> f;
     for (double d : groessen) {
@@ -671,6 +674,9 @@ std::vector<std::string> schicht_fehler(const std::set<double> &groessen, double
         else if (fein && d == *groessen.begin() && ausserhalb(s.raster, s.min_h, s.max_h))
             f.push_back("Düse " + format_diameter_to_str(d) + " mm: Schichtraster " + mm(s.raster) + " mm außerhalb " + mm(s.min_h) + "–" +
                         mm(s.max_h) + " mm");
+        else if (einheitlich && s.h + EPS < MIN_GEDRUCKT)
+            f.push_back("Düse " + format_diameter_to_str(d) + " mm druckt " + mm(s.h) + " mm, unter " + mm(MIN_GEDRUCKT) +
+                        " mm (einheitlich feine Schicht)");
     }
     return f;
 }
@@ -706,17 +712,17 @@ void bestimme_auto(DuesenPlan &plan, const std::set<double> &groessen, int teilu
     for (double d : groessen)
         if (!gleich(d, dmin)) grob.insert(d);
     const bool fein = dmin < 0.4 - 1e-3;
-    auto suche = [&](double von, double bis, double schritt, bool mit_minimum) {
+    auto suche = [&](double von, double bis, double schritt, bool fein, bool einheitlich = false) {
         for (double h = von; schritt > 0 ? h <= bis + 1e-9 : h >= bis - 1e-9; h += schritt) {
             const double r = std::round(h * 100.) / 100.;
-            if (schicht_fehler(groessen, r, teilung, mit_minimum).empty()) return r;
+            if (schicht_fehler(groessen, r, teilung, fein, einheitlich).empty()) return r;
         }
         return 0.;
     };
     if (fein && grob.empty()) {
         // Nur die feine Düse: überall die feinste erlaubte Schicht.
         e.feine_duese = dmin;
-        e.feinschicht = e.grundschicht = vorgabe > 0. ? vorgabe : suche(MIN_EINSTELL, 1.0, 0.01, true);
+        e.feinschicht = e.grundschicht = vorgabe > 0. ? vorgabe : suche(MIN_EINSTELL, 1.0, 0.01, true, true);
         e.einheitlich = true;
         e.hinweis     = "Feinbereich bringt nichts: nur die feine Düse benutzt, einheitlich feine Schicht";
     } else {
@@ -845,11 +851,19 @@ std::vector<std::string> setze_feinbereich(DuesenPlan &plan, Model &model, Dynam
         }
 
     if (plan.feinbereich_auto && !alle.empty() && alles_fein) {
-        // Feiner Bereich fast über die ganze Höhe: ein Höhenbereich brächte nichts, überall die feine Schicht.
+        // Feiner Bereich fast über die ganze Höhe: ein Höhenbereich brächte nichts, überall die feine Schicht – dann
+        // gedruckt an jeder Düse mindestens 0,08 mm (Nutzerentscheidung 16.12.2026).
+        double einheitlich = 0.;
+        for (double x = plan.feinbereich; x <= grund + 1e-9 && einheitlich <= 0.; x += 0.01) {
+            const double r = std::round(x * 100.) / 100.;
+            if (schicht_fehler(groessen, r, t, true, true).empty()) einheitlich = r;
+        }
+        if (einheitlich <= 0.) einheitlich = grund;
         plan.fein.einheitlich  = true;
-        plan.fein.grundschicht = plan.feinbereich;
+        plan.fein.feinschicht  = einheitlich;
+        plan.fein.grundschicht = einheitlich;
         plan.fein.hinweis      = "Feinbereich bringt nichts: feine Teile reichen über (fast) die ganze Höhe, einheitlich feine Schicht";
-        plan.schichthoehe      = plan.feinbereich;
+        plan.schichthoehe      = einheitlich;
         plan.feinbereich       = 0.;
         alle.clear();
         cfg.set_key_value("layer_height", new ConfigOptionFloat(plan.schichthoehe));
@@ -887,7 +901,8 @@ std::vector<std::string> setze_feinbereich(DuesenPlan &plan, Model &model, Dynam
 
     // Prüfen, was wirklich gilt (Grundschicht, Feinbereich), mit den Größen der Teile.
     const double h = cfg.opt_float("layer_height");
-    std::vector<std::string> f = schicht_fehler(groessen, h, t, plan.feinbereich_auto && plan.fein.einheitlich);
+    const bool einh = plan.feinbereich_auto && plan.fein.einheitlich;
+    std::vector<std::string> f = schicht_fehler(groessen, h, t, einh, einh);
     if (!f.empty()) fehler("Schichthöhe " + mm(h) + " mm: " + verbinde(f));
     if (plan.feinbereich > 0.) {
         f = schicht_fehler(groessen, plan.feinbereich, t, true);
