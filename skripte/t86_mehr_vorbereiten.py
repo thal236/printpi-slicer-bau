@@ -47,7 +47,7 @@ pp4 Probe-Slices (docs/PP4_BERICHT.md; Mehrdurchmesser braucht Patch 0001, im pp
   W2   Filamentweiche + mehrdurchmesser (wie P1)
 "feinbereich": "auto" (E47, 16.12.2026):
   FA1  wie M3 (Schrift 0,2 oben auf dem Würfel) -> Feinbereich nur oben, Grundschicht 0,2, Feinschicht 0,08
-  FA2  Sockel 0,4 + Würfel 0,2 (feines Teil über fast die ganze Höhe) -> „Feinbereich bringt nichts“, einheitlich 0,08
+  FA2  Sockel 0,4 + Würfel 0,2 (feines Teil über fast die ganze Höhe) -> „Feinbereich bringt nichts“, einheitlich 0,16 (gedruckt 0,08 an 0,2, 0,16 an 0,4)
   FA3  wie P1 (0,4 + 0,6, keine feinere Düse) -> kein Bereich
   FA4  0,2 + 0,6 ohne 0,4 (links 0,6) -> Grundschicht 0,28 (0,3 ließe die 0,2-Düse 0,15 > 0,14 drucken), Feinschicht 0,08
   FA5  zwei Objekte (Block 0,4 + Deckplatte 0,2) mit Reinigungsturm -> kein Bereich, Hinweis „mehrere Objekte“

@@ -33,9 +33,10 @@ ERWARTET_FEHLER = {'N1': 'Mehrdurchmesser-Regelsatz', 'N2': 'Plätze', 'NG1': 'z
                    'NG7': 'feinbereich" 0.07', 'NG8': '0,4-Variante', 'NG9': 'unbekannter Schlüssel',
                    'NG10': 'mehrere Objekte mit Reinigungsturm'}
 # "feinbereich": "auto" – erwartete Werte (Schrift oben ab Z 21,2; Würfel 1,2–21,2 von 21,2 = 94 %)
-# Feinschicht = Einstellwert (>= 0,08); Bambu teilt durch 2, gedruckt an der 0,2-Düse 0,04 (Befund 1, zurückgestellt).
+# Feinschicht = Einstellwert (>= 0,08); Bambu teilt durch 2: im Teil-Feinbereich gedruckt 0,04 an der 0,2-Düse erlaubt
+# (am Gerät ungetestet); einheitlich feine Schicht („bringt nichts“): gedruckt an jeder Düse >= 0,08 (Nutzer 16.12.2026).
 FEIN_AUTO = {'FA1': {'aktiv': True, 'einheitlich': False, 'grundschicht': 0.2, 'feinschicht': 0.08, 'nur_oben': 21.0},
-             'FA2': {'aktiv': False, 'einheitlich': True, 'feinschicht': 0.08, 'grundschicht': 0.08,
+             'FA2': {'aktiv': False, 'einheitlich': True, 'feinschicht': 0.16, 'grundschicht': 0.16,
                      'hinweis': 'bringt nichts'},
              'FA3': {'aktiv': False, 'einheitlich': False, 'feine_duese': 0.0, 'grundschicht': 0.2,
                      'hinweis': 'kein Feinbereich'},
@@ -307,6 +308,14 @@ for fall in sorted(d for d in os.listdir(ordner) if os.path.isdir(os.path.join(o
                         if h_soll is None or all(h is None or abs(h - h_soll) > 5e-3 for h in vorhanden):
                             fehler.append(f'T{w}: gemeldete Feinschicht {h_soll} kommt an der feinen Düse nicht vor '
                                           f'({kurz(a["schichten"][w])})')
+                    if fb.get('einheitlich'):
+                        for k, n in a['schichten'][w].items():
+                            h = zahl(k)
+                            if h is not None and h + 1e-4 < 0.08 and n > a['erste'][w][k]:
+                                fehler.append(f'T{w}: einheitlich, aber Schicht {h} mm gedruckt (< 0,08)')
+                for dk, hg in (fb.get('gedruckt_grund') or {}).items():
+                    if fb.get('einheitlich') and hg + 1e-4 < 0.08:
+                        fehler.append(f'einheitlich: Düse {dk} gedruckt {hg} mm laut JSON (< 0,08)')
     # Stützen und Turm
     if fall in STUETZEN_TURM:
         for merkmal in ('Support', 'Prime tower'):
