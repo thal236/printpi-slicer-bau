@@ -2,7 +2,7 @@
 """Bisherige Drucke gleich? Das neue Programm inhaltlich gegen das Release pp3 vergleichen.
 
 Aufruf: pp3_vergleich.py <bericht.md> --faelle <fall> [<fall> …] --neu <ordner> [<ordner> …]
-                         --alt <ordner-pp3> [<ordner-pp3> …] [--wie-pp3-kaputt <fall> …]
+                         --alt <ordner-pp3> [<ordner-pp3> …] [--erwarteter-abbruch <fall>=<exit> …]
 
 Bambu Studio slict den H2C schon gegen sich selbst nicht deterministisch (pp3 gegen pp3: 160–210 Zeilen Unterschied,
 gesehen 15.12.2026). Darum kein Byte-Vergleich, sondern Kennwerte je Fall <name>.gcode.3mf (Entscheidung 15.12.2026):
@@ -15,14 +15,16 @@ gesehen 15.12.2026). Darum kein Byte-Vergleich, sondern Kennwerte je Fall <name>
 - Temperaturbefehle (M104/M109/M140/M190/M141/M191, als Menge mit Anzahl) und Startbefehle (bis
   ; MACHINE_START_GCODE_END bzw. erste Schicht, ohne M73 Fortschritt/Restzeit) gleich
 - CONFIG_BLOCK Schlüssel für Schlüssel gleich (alle Einstellungen, mit denen geslict wurde)
-- übrige Befehle (alles außer G0–G3 Fahrten, G17–G19 Bogenebene und M73 Fortschritt) als Menge mit Anzahl gleich, z. B. Rückzug,
+- übrige Befehle (alles außer G0–G3 Fahrten, G17 XY-Bogenebene und M73 Fortschritt; G17 schwankt schon pp3 gegen pp3) als Menge mit Anzahl gleich, z. B. Rückzug,
   M620/M621, M900, Lüfter
 Zeitstempel, Kommentare und Reihenfolge innerhalb einer Schicht zählen nicht.
 Ein Fall ist „gleich“, wenn jeder neue Lauf mit mindestens einem pp3-Lauf in allen Kennwerten übereinstimmt.
 Sonst „ABWEICHUNG“ -> Exit 1 (bau.yml sperrt dann das Release). Ein Fall aus --faelle, der fehlt, und ein fehlender
-Kennwert gelten ebenfalls als ABWEICHUNG. Ausnahme nur für Fälle aus --wie-pp3-kaputt: liefert dort kein pp3-Lauf
-und kein neuer Lauf ein Ergebnis (bekannter Absturz schon in pp3), heißt das „kaputt wie pp3 (Befund)“ und sperrt
-nicht; liefert pp3 ein Ergebnis und neu nicht, bleibt es ABWEICHUNG.
+Kennwert gelten ebenfalls als ABWEICHUNG. Ausnahme nur für Fälle aus --erwarteter-abbruch <fall>=<exit>: dort muss
+JEDER neue Lauf mit genau diesem Exitcode enden (sauberer Abbruch) und JEDER pp3-Lauf entweder ebenso oder mit
+einem Signal/Absturz (Exit >= 128); Exitcodes aus <ordner>/<fall>.exit. Alles andere ist ABWEICHUNG. (Fall
+h2c_mehrfarbig: pp3 stürzt ab, neu weist mit Exit 9 ab.) Dass die Eingabe vorhanden und nicht leer ist, prüft
+bau.yml vorher.
 Eingaben werden nur gelesen (zip + XML + Text), nie ausgeführt.
 """
 import os
@@ -36,13 +38,21 @@ bericht = sys.argv[1]
 args = sys.argv[2:]
 faelle = args[args.index('--faelle') + 1:args.index('--neu')]
 neue = args[args.index('--neu') + 1:args.index('--alt')]
-ende = args.index('--wie-pp3-kaputt') if '--wie-pp3-kaputt' in args else len(args)
+ende = args.index('--erwarteter-abbruch') if '--erwarteter-abbruch' in args else len(args)
 alte = args[args.index('--alt') + 1:ende]
-kaputt = set(args[ende + 1:])
+abbruch = {x.split('=')[0]: int(x.split('=')[1]) for x in args[ende + 1:]}
+
+
+def exitcode(ordner, fall):
+    try:
+        with open(os.path.join(ordner, fall + '.exit'), encoding='utf-8') as d:
+            return int(d.read().strip())
+    except (OSError, ValueError):
+        return None
 
 TEMP = re.compile(r'^M(104|109|140|190|141|191)\b')
 WERKZEUG = re.compile(r'^T\d+\b')
-FAHRT = re.compile(r'^(G[0-3]|G1[7-9]|M73)\b')  # Fahrten, Bögen samt Ebene, Fortschritt
+FAHRT = re.compile(r'^(G[0-3]|G17|M73)\b')  # Fahrten, Bögen samt XY-Ebene (G17 schwankt pp3 gegen pp3), Fortschritt
 ZUORDNUNG = ('filament_maps', 'multi_nozzle_diameter_mode', 'nozzle_diameters', 'nozzle_volume_type',
              'extruder_type', 'has_filament_switcher', 'enable_filament_dynamic_map')
 # Kennwerte, ohne die ein Lauf nicht vergleichbar ist
@@ -162,8 +172,16 @@ for f in sorted(vorhanden - set(faelle)):
 for f in faelle:
     alt_k = [k for k in (kennwerte(os.path.join(o, f + '.gcode.3mf')) for o in alte) if k]
     neu_k = [k for k in (kennwerte(os.path.join(o, f + '.gcode.3mf')) for o in neue) if k]
-    if f in kaputt and not alt_k and not neu_k:
-        kopf.append(f'| {f} | | | | 0/0 | kaputt wie pp3 (Befund, kein Ergebnis in pp3 und neu) | |')
+    if f in abbruch:
+        soll = abbruch[f]
+        neu_x = [exitcode(o, f) for o in neue]
+        alt_x = [exitcode(o, f) for o in alte]
+        ok = (all(x == soll for x in neu_x) and all(x is not None and (x == soll or x >= 128) for x in alt_x)
+              and not neu_k)
+        kopf.append(f"| {f} | | | | Exit neu {neu_x} / pp3 {alt_x} | "
+                    f"{'erwarteter Abbruch' if ok else 'ABWEICHUNG'} | {'' if ok else f'erwartet neu Exit {soll}, pp3 Exit {soll} oder >= 128'} |")
+        if not ok:
+            schlecht.append(f)
         continue
     if not alt_k or len(neu_k) < len(neue):
         kopf.append(f'| {f} | | | | {len(neu_k)}/{len(alt_k)} | FEHLT = ABWEICHUNG | |')

@@ -30,14 +30,19 @@ ordner, bericht = sys.argv[1], sys.argv[2]
 ERWARTET_FEHLER = {'N1': 'Mehrdurchmesser-Regelsatz', 'N2': 'Plätze', 'NG1': 'zu viele Filamente',
                    'NG2': 'Druckerprofil ist für', 'NG3': 'gibt es rechts nicht',
                    'NG4': 'nur mit einem Düsentyp', 'NG5': 'gleicher Größe', 'NG6': 'passt nicht zur Düse',
-                   'NG7': 'Schichten an der Düse', 'NG8': '0,4-Variante', 'NG9': 'unbekannter Schlüssel'}
+                   'NG7': 'feinbereich" 0.07', 'NG8': '0,4-Variante', 'NG9': 'unbekannter Schlüssel',
+                   'NG10': 'mehrere Objekte mit Reinigungsturm'}
 # "feinbereich": "auto" – erwartete Werte (Schrift oben ab Z 21,2; Würfel 1,2–21,2 von 21,2 = 94 %)
+# Feinschicht = Einstellwert (>= 0,08); Bambu teilt durch 2, gedruckt an der 0,2-Düse 0,04 (Befund 1, zurückgestellt).
 FEIN_AUTO = {'FA1': {'aktiv': True, 'einheitlich': False, 'grundschicht': 0.2, 'feinschicht': 0.08, 'nur_oben': 21.0},
-             'FA2': {'aktiv': False, 'einheitlich': True, 'feinschicht': 0.08, 'hinweis': 'bringt nichts'},
+             'FA2': {'aktiv': False, 'einheitlich': True, 'feinschicht': 0.08, 'grundschicht': 0.08,
+                     'hinweis': 'bringt nichts'},
              'FA3': {'aktiv': False, 'einheitlich': False, 'feine_duese': 0.0, 'grundschicht': 0.2,
-                     'hinweis': 'kein Feinbereich'}}
+                     'hinweis': 'kein Feinbereich'},
+             'FA4': {'aktiv': True, 'einheitlich': False, 'grundschicht': 0.28, 'feinschicht': 0.08, 'nur_oben': 21.0},
+             'FA5': {'aktiv': False, 'einheitlich': False, 'grundschicht': 0.2, 'hinweis': 'mehrere Objekte'}}
 # Fälle, die die Düsenplan-Prüfung mit Exit 6 abweisen muss (NG5 scheitert schon beim Lesen: Exit 2)
-EXIT_6 = {'NG1', 'NG2', 'NG3', 'NG4', 'NG6', 'NG7'}
+EXIT_6 = {'NG1', 'NG2', 'NG3', 'NG4', 'NG6', 'NG7', 'NG10'}
 EXIT_2 = {'NG5', 'NG8', 'NG9'}
 # Fälle mit Stützen und Reinigungsturm
 STUETZEN_TURM = {'P6'}
@@ -70,6 +75,8 @@ def auswerten(gcode):
     schicht = None
     breiten = defaultdict(Counter)        # werkzeug -> Counter(Breite)
     schichten = defaultdict(Counter)      # werkzeug -> Counter(Schichthöhe) beim Extrudieren
+    erste = defaultdict(Counter)          # dasselbe nur für die erste Schicht (eigene Höhe, von Prüfungen ausgenommen)
+    nr_schicht = 0
     rueckzug = defaultdict(Counter)       # werkzeug -> Counter(Rückzuglänge, nur G1 E-… ohne XY)
     merkmale = Counter()                  # ; FEATURE: …
     t_folge, h_folge, m620_h, ankuendigung = [], [], [], Counter()
@@ -80,6 +87,7 @@ def auswerten(gcode):
                 breite = zeile.split(':', 1)[1].strip()
             elif zeile.startswith('; LAYER_HEIGHT: '):
                 schicht = zeile.split(':', 1)[1].strip()
+                nr_schicht += 1
             elif zeile.startswith('; FEATURE: '):
                 merkmale[zeile.split(':', 1)[1].strip()] += 1
             elif zeile.startswith('; FLUSH_START'):
@@ -120,10 +128,12 @@ def auswerten(gcode):
                 breiten[werkzeug][breite] += 1
             if schicht:
                 schichten[werkzeug][schicht] += 1
+                if nr_schicht == 1:
+                    erste[werkzeug][schicht] += 1
         elif e < 0 and not hat_xy:
             rueckzug[werkzeug][f'{-e:g}'] += 1
     return {'t': t_folge, 'h': h_folge, 'm620_h': m620_h, 'ankuendigung': ankuendigung, 'breiten': breiten,
-            'schichten': schichten, 'rueckzug': rueckzug, 'merkmale': merkmale, 'spuelen': spuelen}
+            'schichten': schichten, 'erste': erste, 'rueckzug': rueckzug, 'merkmale': merkmale, 'spuelen': spuelen}
 
 
 def kopf(info):
@@ -286,14 +296,17 @@ for fall in sorted(d for d in os.listdir(ordner) if os.path.isdir(os.path.join(o
                         fehler.append(f'Feinbereich {k}={fb.get(k)} (erwartet {v})')
                 elif fb.get(k) != v:
                     fehler.append(f'Feinbereich {k}={fb.get(k)} (erwartet {v})')
-            # Feine Düse: häufigste Schichthöhe dort = Feinschicht / 2 (Bambus Teilung an der 0,4-Hauptdüse)
+            # Gedruckt (G-Code): an der feinen Düse kommt die gemeldete feine Höhe (gedruckt_fein) vor.
             if fb.get('aktiv') or fb.get('einheitlich'):
-                fz_h = (fb['feinschicht'] / 2) if fb.get('feine_duese') else None
+                soll_h = (fb.get('gedruckt_fein') or fb.get('gedruckt_grund') or {})
                 for w, pl in enumerate(plan.get('filamente') or []):
-                    if fz_h and abs(platz_d.get(pl, 0) - fb['feine_duese']) < 1e-6 and a['schichten'][w]:
-                        h = zahl(a['schichten'][w].most_common(1)[0][0])
-                        if h is None or abs(h - fz_h) > 5e-3:
-                            fehler.append(f'T{w}: häufigste Schichthöhe {h} an der feinen Düse (erwartet {fz_h})')
+                    d = platz_d.get(pl, 0)
+                    if fb.get('feine_duese') and abs(d - fb['feine_duese']) < 1e-6 and a['schichten'][w]:
+                        h_soll = soll_h.get(format(d, 'g'))
+                        vorhanden = [zahl(k) for k in a['schichten'][w]]
+                        if h_soll is None or all(h is None or abs(h - h_soll) > 5e-3 for h in vorhanden):
+                            fehler.append(f'T{w}: gemeldete Feinschicht {h_soll} kommt an der feinen Düse nicht vor '
+                                          f'({kurz(a["schichten"][w])})')
     # Stützen und Turm
     if fall in STUETZEN_TURM:
         for merkmal in ('Support', 'Prime tower'):
@@ -339,10 +352,14 @@ for fall in sorted(d for d in os.listdir(ordner) if os.path.isdir(os.path.join(o
             b = zahl(a['breiten'][w].most_common(1)[0][0])
             if b is None or not 0.9 * d - 1e-3 <= b <= 1.5 * d + 1e-3:
                 fehler.append(f'T{w}: häufigste Linienbreite {b} passt nicht zu Düse {d}')
-            if a['schichten'][w]:
-                h = zahl(a['schichten'][w].most_common(1)[0][0])
+            # Alle Schichten je Werkzeug (auch grobe Düsen im Feinbereich und Bereichsränder) im Fenster 0,2–0,7 × d;
+            # nur die erste Schicht ist ausgenommen (eigene Höhe initial_layer_print_height).
+            for k, n in sorted(a['schichten'][w].items()):
+                h = zahl(k)
+                if n <= a['erste'][w][k]:
+                    continue
                 if h is None or not 0.2 * d - 5e-3 <= h <= 0.7 * d + 5e-3:
-                    fehler.append(f'T{w}: häufigste Schichthöhe {h} außerhalb {0.2 * d:.2f}–{0.7 * d:.2f} (Düse {d})')
+                    fehler.append(f'T{w}: Schichthöhe {h} ({n}×) außerhalb {0.2 * d:.2f}–{0.7 * d:.2f} (Düse {d})')
         text = (f"Exit {code}, Größen {sorted(benutzt)}, group_id {[gruppen.get(i + 1, '?') for i in range(len(filamente))]}, "
                 f"Plan {filamente}, {wechsel} Wechsel")
     else:

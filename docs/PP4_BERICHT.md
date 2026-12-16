@@ -31,19 +31,35 @@ Nur Slicen über GitHub Actions, kein Druck, kein Release. PR #9 (Zweig `claude/
 ```
 
 - `"modus"`: `je_filament` (Vorgabe), `auto_spuelen`/`auto`, `mehrdurchmesser` (nur ausdrücklich).
-- `"typ"`: `Standard`, `High Flow` (links auch `E3D High Flow`); anderes wird mit Exit 6 abgewiesen.
+- `"typ"`: `Standard`, `High Flow` (links auch `E3D High Flow`); unbekannter Text: Exit 2 (Plan ungültig); ein
+  bekannter Typ, den der Modus noch nicht kann: Exit 6.
+- `null` bei `schichthoehe`, `feinbereich`, `teile_einzeln`, `filamente`, `modus`: wie weggelassen.
 - `"filamentweiche"`: `true`, wenn der Drucker die Weiche eingebaut **und** bereit meldet (`aux` Bit 29 und Bereitschaft).
-- `"feinbereich": "auto"` (E47, nur `mehrdurchmesser`): feine Düse = kleinste benutzte Größe, wenn kleiner als 0,4.
-  Grundschicht = halbe kleinste grobe Düse (ohne `"schichthoehe"`; ohne feine Düse: halbe kleinste Düse),
-  Feinschicht = kleinste Höhe, die nach Bambus Teilung an der feinen Düse im Fenster bleibt, nie unter 0,08 mm,
-  nur im Z-Bereich der Teile an der feinen Düse. Reichen diese bei jedem Objekt über ≥ 90 % der Höhe:
-  „Feinbereich bringt nichts“, überall die feine Schicht. Ergebnis auf stdout, eine Zeile:
-  `Feinbereich: {"modus":"auto","aktiv":…,"einheitlich":…,"grundschicht":…,"feinschicht":…,"feine_duese":…,"hinweis":"…","bereiche":[{"objekt":"…","von":…,"bis":…}]}`
+- `"feinbereich": "auto"` (E47, nur `mehrdurchmesser`): bestimmt mit den **geladenen Teilen** (nicht dem Plan):
+  feine Düse = kleinste benutzte Größe, wenn kleiner als 0,4. Grundschicht = halbe kleinste grobe Düse (ohne
+  `"schichthoehe"`; ohne feine Düse: halbe kleinste Düse), in 0,01-Schritten abwärts, bis **jede** Düse im Fenster
+  0,2–0,7 × d druckt (0,2 + 0,6 ohne 0,4: 0,28 statt 0,3). Feinschicht = kleinster Einstellwert ab 0,08 mm, bei dem
+  alle Düsen im Fenster drucken und an der feinsten schon das Raster im Fenster liegt; nur im Z-Bereich der Teile an
+  der feinen Düse. Reichen diese bei jedem Objekt über ≥ 90 % der Höhe: „Feinbereich bringt nichts“, überall die
+  feine Schicht. Mehrere Objekte mit Reinigungsturm und Grundschicht kein ganzes Vielfaches der Feinschicht: kein
+  Bereich, Hinweis (bei Zahl statt `auto`: Exit 6) – Bambu verlangt dann gleiche Schichthöhen (Print.cpp 1596–1626).
+  Ergebnis auf stdout, eine Zeile:
+  `Feinbereich: {"modus":"auto","aktiv":…,"einheitlich":…,"grundschicht":…,"feinschicht":…,"feine_duese":…,"gedruckt_grund":{"0.2":0.1,…},"gedruckt_fein":{…},"hinweis":"…","bereiche":[{"objekt":"…","von":…,"bis":…}]}`
+  (`gedruckt_*` = erwartete gedruckte Höhe je Düse nach Bambus Raster).
+- Erwartete Schichten je Düse wie Bambu: Raster = Einstellwert / round(Hauptdüse / 0,2), Anker immer die 0,2-Düse
+  (PrintConfig.cpp 461–469), Band je Düse round(d / 0,2) Rasterschichten, angepasst ins Fenster
+  (AdaptiveLayerMerge.cpp 105–122).
 - Unbekannte Schlüssel im Plan (auch in `duesen`, `filamente`, `teile`, `zuordnung`): Exit 2.
 - `mehrdurchmesser` nur mit `--machine` in der 0,4-Variante (Exit 2); Filamentprofil muss zur Düse passen
-  (`compatible_printers` enthält „<Modell> <d> nozzle“) und die Variante zum Düsentyp (Exit 6).
-- Nach dem Slicen: gewählte Düse je Filament (Größe, Typ, Seite) gegen den Plan, Abweichung Exit 6; nur anderer
-  Platz bei gleicher Größe/Art ist ein Hinweis (Bambu tauscht gleiche Düsen, printpi nimmt `group_id` aus der Datei).
+  (`compatible_printers` enthält „<Modell> <d> nozzle“; leere Liste ist auch Exit 6) und die Variante zum Düsentyp
+  (Exit 6).
+- Nach dem Slicen: gewählte Düse je Filament (Größe, Typ, Seite) gegen den Plan, Abweichung Exit 6; fehlt Bambus
+  Zuordnung (`nozzle_group_result`) bei `je_filament`/`mehrdurchmesser`: Exit 6. Nur anderer Platz bei gleicher
+  Größe/Art ist ein Hinweis – Bambu tauscht gleiche Düsen. **printpi MUSS darum das `nozzle_mapping` beim Druckstart
+  aus `group_id` in `slice_info.config` der Datei nehmen, nie aus dem Plan.**
+- Exitcodes: 2 Plan ungültig, 4 Modell nicht lesbar, 6 Plan passt nicht zu Drucker/Profil/Modell (auch `zuordnung`
+  auf ein Teil, das es nicht gibt), 9 H2C (Düsenlager) mit mehreren Filamenten ohne `--duesen`. Bricht ein Lauf ab,
+  steht danach keine Zieldatei da (`--out` wird vorher gelöscht, bei Exit 6 nach dem Slicen auch die `.gcode`).
 
 ## Filamentweiche (Track Switch) – was 02.09.02.65 braucht
 
@@ -149,6 +165,25 @@ fehlte (Eingabe leer). 49690448418 – Düsenfälle ok, pp3-Vergleich: Mehrfarb-
 übrige 9 Fälle gleich. **49698542932 – grün:** alle Bauten, alle Düsenfälle ok, pp3-Vergleich 10 Fälle gleich,
 Mehrfarb-Fall „kaputt wie pp3“.
 
+
+## Zweite Fable-Durchsicht (16.12.2026, Stand f1d74d3)
+
+| Punkt | Umsetzung | Prüffall |
+|---|---|---|
+| 1 | **zurückgestellt** (Nutzer entscheidet): Feinschicht-Untergrenze 0,08 gilt weiter für den Einstellwert, gedruckt an der 0,2-Düse also 0,04 | M3F, FA1 unverändert |
+| 2 | Grundschicht bei `auto` abwärts, bis alle Düsen im Fenster drucken | FA4 (0,6 + 0,2 + 0,6): Grund 0,28, Fein 0,08 |
+| 3 | fehlendes `nozzle_group_result` bei `je_filament`/`mehrdurchmesser`: Exit 6 | – |
+| 4 | H2C mit mehreren Filamenten ohne `--duesen`: Exit 9 mit klarer Meldung statt Absturz; Vergleich `--erwarteter-abbruch h2c_mehrfarbig=9`: jeder neue Lauf Exit 9, jeder pp3-Lauf Exit 9 oder ≥ 128, Exitcodes je Lauf in `<fall>.exit`, Eingabe vorher `test -s` | h2c_mehrfarbig |
+| 5 | Auswertung prüft **alle** Schichthöhen je Werkzeug (außer der ersten Schicht) gegen 0,2–0,7 × d; bei `auto` muss die gemeldete Feinschicht an der feinen Düse vorkommen | alle Mix-Fälle |
+| 6 | mehrere Objekte + Reinigungsturm: Feinbereich nur bei ganzzahligem Verhältnis, sonst `auto` ohne Bereich mit Hinweis, Zahl Exit 6 | FA5 (2 Objekte, `auto`), NG10 (2 Objekte, Zahl 0,08 bei Grund 0,2 = 2,5: Exit 6) |
+| 7 | Vorhersage mit Anker 0,2 und Bambus Band-Regel | `plan_text`, `pruefe_schichten` |
+| 8 | feine Düse bei `auto` aus den geladenen Teilen | FA1–FA5 |
+| 9 | `--out` wird vor dem Lauf gelöscht; bei Exit 6 nach dem Slicen auch die `.gcode` | – |
+| 10 | Exitcodes vereinheitlicht (oben), `null` wie weggelassen | – |
+| 11 | `steps.v.outputs.tag` und `matrix.variante` über `env` | – |
+| 12 | leere `compatible_printers` im Mix: Exit 6 | – |
+| 13 | im Befehlsvergleich nur G17 ausgenommen (pp3 gegen pp3 mit G18/G19 gleich, geprüft an Lauf 49698542932) | alle |
+| 14 | Doku: printpi nimmt `nozzle_mapping` aus `group_id` (Plan-Format oben) | – |
 
 ## Offene Gerätefragen (nur am H2C klärbar, jeweils nach Freigabe)
 

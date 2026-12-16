@@ -381,7 +381,7 @@ Ohne `--duesen` ändert sich nichts. Mit `--duesen`:
 | `teile[]` | optional: Modell aus mehreren Dateien, je Teil ein Filament. Ohne `teile_einzeln` wird daraus **ein** Objekt aus Teilen (Lage zueinander wie in den Dateien, z. B. Schrift auf dem Würfel); mit `teile_einzeln: true` einzelne Objekte. Dann keine Modelldatei auf der Kommandozeile. Pfade relativ zur Plan-Datei. |
 | `zuordnung[]` | optional, für ein geladenes Modell (z. B. 3MF mit Teilen): Objekt/Teil (1-basiert) → Filament. |
 | `schichthoehe` | optional, überschreibt `layer_height` des Prozesses (Bezugshöhe für die 0,4-Bezugsdüse). |
-| `feinbereich` | optional: diese Schichthöhe nur im Z-Bereich der Teile, die die **feinste** Düse druckt (Höhenbereich im Modell, `layer_config_ranges`). Bambu teilt sie an der feinen Düse durch das Raster der 0,4-Hauptdüse (0,08 → 0,04 mm); liegt das außerhalb 0,2–0,7 × Düse: Exit 6. `"auto"` (pp4, E47): der Slicer wählt selbst, siehe unten. |
+| `feinbereich` | optional: diese Schichthöhe nur im Z-Bereich der Teile, die die **feinste** Düse druckt (Höhenbereich im Modell, `layer_config_ranges`). Bambu teilt sie an der feinen Düse durch das Raster der 0,4-Hauptdüse (0,08 → 0,04 mm); liegt das außerhalb 0,2–0,7 × Düse: Exit 6. Mehrere Objekte mit Reinigungsturm: Grundschicht muss ein ganzes Vielfaches sein, sonst Exit 6. `"auto"` (pp4, E47): der Slicer wählt selbst, siehe docs/PP4_BERICHT.md. |
 
 Was die CLI daraus macht (alles Bambu-Schlüssel, keine neuen):
 
@@ -396,8 +396,8 @@ Was die CLI daraus macht (alles Bambu-Schlüssel, keine neuen):
 - Teile: `extruder` je Volumen. Prüfungen mit klaren Fehlern (Exit 2 Plan, 6 Drucker): Plätze je Seite gegen
   `extruder_max_nozzle_count`, Anzahl `filamente` = Anzahl `--filament`, Regelsatz vorhanden (sonst Hinweis auf
   Patch 0001).
-- Auf stderr ein Plan mit **erwarteten** Schichthöhen je Düse (Raster = Prozesshöhe / (Bezugsdüse/0,2), Band je
-  Düse im Fenster 0,2–0,7 × d). Die echten Werte zeigt erst der G-Code.
+- Auf stderr ein Plan mit **erwarteten** Schichthöhen je Düse (Raster = Prozesshöhe / round(Bezugsdüse/0,2), Anker
+  0,2-Düse; Band round(d/0,2) Rasterschichten, angepasst ins Fenster 0,2–0,7 × d). Die echten Werte zeigt erst der G-Code.
 
 **Schichthöhe:** Mit dem Modus gilt ein gemeinsames Raster an der feinsten möglichen Düse (0,2): Prozess 0,20 mm →
 Raster 0,10 mm. Die 0,2-Düse druckt 0,10, die 0,4-Düse 2 × 0,10 = 0,20, die 0,6-Düse 3 × 0,10 = 0,30 mm in einem Zug.
