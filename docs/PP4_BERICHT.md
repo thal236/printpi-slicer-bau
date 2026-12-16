@@ -33,6 +33,17 @@ Nur Slicen über GitHub Actions, kein Druck, kein Release. PR #9 (Zweig `claude/
 - `"modus"`: `je_filament` (Vorgabe), `auto_spuelen`/`auto`, `mehrdurchmesser` (nur ausdrücklich).
 - `"typ"`: `Standard`, `High Flow` (links auch `E3D High Flow`); anderes wird mit Exit 6 abgewiesen.
 - `"filamentweiche"`: `true`, wenn der Drucker die Weiche eingebaut **und** bereit meldet (`aux` Bit 29 und Bereitschaft).
+- `"feinbereich": "auto"` (E47, nur `mehrdurchmesser`): feine Düse = kleinste benutzte Größe, wenn kleiner als 0,4.
+  Grundschicht = halbe kleinste grobe Düse (ohne `"schichthoehe"`; ohne feine Düse: halbe kleinste Düse),
+  Feinschicht = kleinste Höhe, die nach Bambus Teilung an der feinen Düse im Fenster bleibt, nie unter 0,08 mm,
+  nur im Z-Bereich der Teile an der feinen Düse. Reichen diese bei jedem Objekt über ≥ 90 % der Höhe:
+  „Feinbereich bringt nichts“, überall die feine Schicht. Ergebnis auf stdout, eine Zeile:
+  `Feinbereich: {"modus":"auto","aktiv":…,"einheitlich":…,"grundschicht":…,"feinschicht":…,"feine_duese":…,"hinweis":"…","bereiche":[{"objekt":"…","von":…,"bis":…}]}`
+- Unbekannte Schlüssel im Plan (auch in `duesen`, `filamente`, `teile`, `zuordnung`): Exit 2.
+- `mehrdurchmesser` nur mit `--machine` in der 0,4-Variante (Exit 2); Filamentprofil muss zur Düse passen
+  (`compatible_printers` enthält „<Modell> <d> nozzle“) und die Variante zum Düsentyp (Exit 6).
+- Nach dem Slicen: gewählte Düse je Filament (Größe, Typ, Seite) gegen den Plan, Abweichung Exit 6; nur anderer
+  Platz bei gleicher Größe/Art ist ein Hinweis (Bambu tauscht gleiche Düsen, printpi nimmt `group_id` aus der Datei).
 
 ## Filamentweiche (Track Switch) – was 02.09.02.65 braucht
 
@@ -103,6 +114,39 @@ Weitere Befunde aus den Läufen (nicht neu durch pp4):
   49356991186; pp3 wurde damals von Hand als gleichwertig veröffentlicht.
 - pi gegen voll: Würfel jetzt 65/59 Zeilen Unterschied (umgestellte Zeilen), vorher gleich – vermutlich dieselbe
   Bambu-Schwankung, beim nächsten Release ansehen.
+
+
+## Nach der Fable-Durchsicht (16.12.2026) und Feinbereich „auto“ (E47)
+
+Umgesetzt auf `claude/pp4`:
+
+| Punkt | Umsetzung | Prüffall |
+|---|---|---|
+| M1 | Mehrdurchmesser: Filamentprofil muss zur Düse passen (`compatible_printers`), Profilvariante je Filament zum Düsentyp (alle Modi) – sonst Exit 6 | NG6 (0,4-Profil auf 0,2-Düse) |
+| M2 | Nach dem Slicen: Düse je Filament (Größe, Typ, Seite) gegen den Plan, Abweichung Exit 6; anderer Platz bei gleicher Größe/Art nur Hinweis | alle Mix-Fälle (P5/U1: Hinweis) |
+| M3 | pp3-Vergleich: feste Fallliste (fehlend = Abweichung), fehlender Kennwert = Abweichung, T-Befehle je Werkzeug, Einstellungen Schlüssel für Schlüssel, alle Befehle außer G0–G3/G17–G19/M73; neuer Fall H2C mehrfarbig ohne `--duesen` | 11 Fälle |
+| K3 | Auswertung prüft die Filament-Profilvariante je Filament | alle Fälle |
+| K4 | unbekannte Plan-Schlüssel -> Exit 2 | NG9 |
+| K5 | Schichthöhe/Feinbereich außerhalb 0,2–0,7 × Düse -> Exit 6 (vorher nur WARNUNG) | NG7 (Feinbereich 0,07) |
+| K6 | `mehrdurchmesser` nur mit `--machine` 0,4-Variante, sonst Exit 2 | NG8 |
+| Workflow | `inputs.tag` über `env` statt direkt im Skript | – |
+| E47 | `"feinbereich": "auto"` (siehe Plan-Format) | FA1 Schrift oben: Bereich nur Z 21,2–22,4, Grund 0,2 / Fein 0,08; FA2 Würfel 0,2 über 94 % der Höhe: „bringt nichts“, einheitlich 0,08; FA3 0,4 + 0,6: kein Bereich, Grund 0,2 |
+
+K1, K7, K8 nicht bearbeitet (Inhalt lag mir nicht vor).
+
+**K2 (pi gegen voll):** mit den Kennwerten von `pp3_vergleich.py` inhaltlich gleich (Würfel 100 Schichten, 955 s;
+Pilz 250 Schichten, 9351/9348 s) – die 65/59 Zeilen sind nur Reihenfolge. schlank gegen voll weicht in Einstellungen
+(Profil-Laden, z. B. `compatible_printers_condition`, `filament_dev_*`) und beim Pilz in wenigen Befehlen ab
+(`M204`, `G29`) – bekannter Stand seit pp3, nicht durch pp4.
+
+**Befund H2C mehrfarbig ohne Düsenplan:** pp3 und pp4 stürzen beide ab (core dump bei „Detect overhangs for
+auto-lift“, 4 Würfel, 4 Filamente, `filament_map` aus dem Profil). Kein Rückschritt durch pp4, aber: printpi muss
+beim H2C mit mehreren Filamenten immer `--duesen` senden. Der Vergleich führt den Fall mit `--wie-pp3-kaputt`; sobald
+pp3 dort ein Ergebnis liefert, gilt wieder der normale Vergleich.
+
+**Läufe:** 49680215372 – alle Düsenfälle ok (FA1–FA3, NG6–NG9 neu), pp3-Vergleich 9 Fälle gleich, Mehrfarb-Modell
+fehlte (Eingabe leer). 49690448418 – Düsenfälle ok, pp3-Vergleich: Mehrfarb-Fall stürzt in pp3 und neu ab (s. o.),
+übrige 9 Fälle gleich. Ergebnis des Laufs nach diesem Stand: siehe PR #9.
 
 
 ## Offene Gerätefragen (nur am H2C klärbar, jeweils nach Freigabe)

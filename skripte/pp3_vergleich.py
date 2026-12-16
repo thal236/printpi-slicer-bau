@@ -2,7 +2,7 @@
 """Bisherige Drucke gleich? Das neue Programm inhaltlich gegen das Release pp3 vergleichen.
 
 Aufruf: pp3_vergleich.py <bericht.md> --faelle <fall> [<fall> …] --neu <ordner> [<ordner> …]
-                         --alt <ordner-pp3> [<ordner-pp3> …]
+                         --alt <ordner-pp3> [<ordner-pp3> …] [--wie-pp3-kaputt <fall> …]
 
 Bambu Studio slict den H2C schon gegen sich selbst nicht deterministisch (pp3 gegen pp3: 160–210 Zeilen Unterschied,
 gesehen 15.12.2026). Darum kein Byte-Vergleich, sondern Kennwerte je Fall <name>.gcode.3mf (Entscheidung 15.12.2026):
@@ -20,7 +20,9 @@ gesehen 15.12.2026). Darum kein Byte-Vergleich, sondern Kennwerte je Fall <name>
 Zeitstempel, Kommentare und Reihenfolge innerhalb einer Schicht zählen nicht.
 Ein Fall ist „gleich“, wenn jeder neue Lauf mit mindestens einem pp3-Lauf in allen Kennwerten übereinstimmt.
 Sonst „ABWEICHUNG“ -> Exit 1 (bau.yml sperrt dann das Release). Ein Fall aus --faelle, der fehlt, und ein fehlender
-Kennwert gelten ebenfalls als ABWEICHUNG.
+Kennwert gelten ebenfalls als ABWEICHUNG. Ausnahme nur für Fälle aus --wie-pp3-kaputt: liefert dort kein pp3-Lauf
+und kein neuer Lauf ein Ergebnis (bekannter Absturz schon in pp3), heißt das „kaputt wie pp3 (Befund)“ und sperrt
+nicht; liefert pp3 ein Ergebnis und neu nicht, bleibt es ABWEICHUNG.
 Eingaben werden nur gelesen (zip + XML + Text), nie ausgeführt.
 """
 import os
@@ -34,7 +36,9 @@ bericht = sys.argv[1]
 args = sys.argv[2:]
 faelle = args[args.index('--faelle') + 1:args.index('--neu')]
 neue = args[args.index('--neu') + 1:args.index('--alt')]
-alte = args[args.index('--alt') + 1:]
+ende = args.index('--wie-pp3-kaputt') if '--wie-pp3-kaputt' in args else len(args)
+alte = args[args.index('--alt') + 1:ende]
+kaputt = set(args[ende + 1:])
 
 TEMP = re.compile(r'^M(104|109|140|190|141|191)\b')
 WERKZEUG = re.compile(r'^T\d+\b')
@@ -158,6 +162,9 @@ for f in sorted(vorhanden - set(faelle)):
 for f in faelle:
     alt_k = [k for k in (kennwerte(os.path.join(o, f + '.gcode.3mf')) for o in alte) if k]
     neu_k = [k for k in (kennwerte(os.path.join(o, f + '.gcode.3mf')) for o in neue) if k]
+    if f in kaputt and not alt_k and not neu_k:
+        kopf.append(f'| {f} | | | | 0/0 | kaputt wie pp3 (Befund, kein Ergebnis in pp3 und neu) | |')
+        continue
     if not alt_k or len(neu_k) < len(neue):
         kopf.append(f'| {f} | | | | {len(neu_k)}/{len(alt_k)} | FEHLT = ABWEICHUNG | |')
         schlecht.append(f)
