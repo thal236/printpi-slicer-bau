@@ -187,6 +187,11 @@ Mehrfarb-Fall „kaputt wie pp3“.
 | 13 | im Befehlsvergleich nur G17 ausgenommen (pp3 gegen pp3 mit G18/G19 gleich, geprüft an Lauf 49698542932) | alle |
 | 14 | Doku: printpi nimmt `nozzle_mapping` aus `group_id` (Plan-Format oben) | – |
 
+**Läufe (zweite Durchsicht):** 49708961062 – FA5/NG10 Testmodell falsch (Teile per firstid/lastid, Bambu liest
+`<components>`), korrigiert. 49717069587 – Schichtprüfung schlug bei Brücken (Fadendicke als `LAYER_HEIGHT`) und Turm
+an, getrennt. **49722292848 – grün:** alle Bauten, alle Düsenfälle (FA1–FA5, NG1–NG10) ok, pp3-Vergleich gleich,
+`h2c_mehrfarbig`: pp3 Exit 139 (Absturz), pp4 Exit 9 (saubere Abweisung) – erwarteter Abbruch.
+
 ## Offene Gerätefragen (nur am H2C klärbar, jeweils nach Freigabe)
 
 1. Nimmt die heutige H2C-Firmware Dateien mit `multi_nozzle_diameter_mode = 1` an (oder HMS wie H3C 0502-4010)?
