@@ -179,6 +179,8 @@ void ergaenze_projekt_je_filament(DynamicPrintConfig &cfg, size_t n)
 
 } // namespace
 
+void projekt_je_filament(DynamicPrintConfig &cfg, size_t n) { ergaenze_projekt_je_filament(cfg, n); }
+
 const char *modus_text(Modus m)
 {
     switch (m) {
