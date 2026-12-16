@@ -54,6 +54,23 @@ struct Zuordnung
     int filament = 1;
 };
 
+// Ergebnis des automatischen Feinbereichs ("feinbereich": "auto"), für printpi maschinenlesbar (feinbereich_json).
+struct FeinBereich
+{
+    std::string objekt;
+    double      von = 0., bis = 0.; // Z in mm, ab Objektunterkante
+};
+struct FeinErgebnis
+{
+    bool                     aktiv       = false; // Höhenbereich(e) gesetzt
+    bool                     einheitlich = false; // feiner Bereich fast über die ganze Höhe -> überall feine Schicht
+    double                   grundschicht = 0.;
+    double                   feinschicht  = 0.;
+    double                   feine_duese  = 0.;   // 0 = keine feinere Düse benutzt
+    std::vector<FeinBereich> bereiche;
+    std::string              hinweis;
+};
+
 struct DuesenPlan
 {
     Modus                  modus = Modus::JeFilament;
@@ -65,6 +82,8 @@ struct DuesenPlan
     std::vector<Zuordnung> zuordnung;       // optional: Teile eines geladenen Modells (z. B. 3MF) zuordnen
     double                 schichthoehe = 0.; // 0 = aus dem Prozessprofil
     double                 feinbereich  = 0.; // > 0: diese Schichthöhe nur im Z-Bereich der Teile mit der feinsten Düse
+    bool                   feinbereich_auto = false; // "feinbereich": "auto" (E47): Grund-/Feinschicht und Bereich selbst wählen
+    FeinErgebnis           fein;            // Ergebnis bei feinbereich_auto
     bool                   filamentweiche = false; // Filamentweiche (Track Switch) eingebaut und bereit: wie Bambu Studio
                                                    // has_filament_switcher + enable_filament_dynamic_map
 };
@@ -109,9 +128,20 @@ Slic3r::Model lade_teile(const DuesenPlan &plan);
 // Setzt das Filament je Teil (aus plan.teile bzw. plan.zuordnung). Wirft std::invalid_argument.
 void ordne_teile_zu(const DuesenPlan &plan, Slic3r::Model &model, size_t filamente);
 
+// "feinbereich": "auto" (vor wende_duesenplan_an, nach pruefe_gegen_drucker): feine Düse = kleinste benutzte Größe,
+// wenn kleiner als 0,4 und kleiner als alle anderen. Grundschicht (ohne "schichthoehe") = halbe kleinste grobe Düse,
+// Feinschicht = kleinste Höhe, die nach Bambus Teilung an der feinen Düse im Fenster 0,2–0,7 × Düse bleibt, nie unter
+// 0,08 mm. Setzt plan.schichthoehe/feinbereich und plan.fein. Gibt Protokollzeilen zurück.
+std::vector<std::string> bestimme_feinbereich_auto(DuesenPlan &plan, const Slic3r::DynamicPrintConfig &cfg);
+
 // plan.feinbereich: Schichthöhen-Bereich im Z-Bereich der Teile mit der feinsten Düse. Nach dem Platzieren aufrufen.
-// Gibt eine Zeile je gesetztem Bereich zurück.
-std::vector<std::string> setze_feinbereich(const DuesenPlan &plan, Slic3r::Model &model);
+// Bei "auto": reicht der feine Bereich bei jedem betroffenen Objekt über (fast) die ganze Höhe (>= 90 %), gilt die feine
+// Schicht überall (layer_height in cfg) – „Feinbereich bringt nichts“. Gibt eine Zeile je Bereich/Hinweis zurück.
+// Wirft std::invalid_argument, wenn die Schichthöhen danach nicht ins Fenster passen.
+std::vector<std::string> setze_feinbereich(DuesenPlan &plan, Slic3r::Model &model, Slic3r::DynamicPrintConfig &cfg);
+
+// Eine Zeile JSON mit plan.fein (Grundschicht, Feinschicht, Bereiche, Hinweis) für printpi.
+std::string feinbereich_json(const DuesenPlan &plan);
 
 // Lesbarer Plan (Düsen, Zuordnung, erwartete Schichthöhen je Düse) für stderr.
 std::string plan_text(const DuesenPlan &plan, const Slic3r::DynamicPrintConfig &cfg);

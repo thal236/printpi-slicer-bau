@@ -120,7 +120,7 @@ jobs:
           rm -rf /tmp/res-ohne && cp -r /tmp/t86paket/printpi-slicer/resources /tmp/res-ohne
           git -C bs show HEAD:resources/info/multi_nozzle_rules.json > /tmp/res-ohne/info/multi_nozzle_rules.json
           F=ergebnis/t86
-          FAELLE="G4 G4X G4R G4A G3L G4T P1 M3 M3F M2 P3 P3L P3A P4 P5 P6 U1 U2 U3 W1 W2 N1 N2 NG1 NG2 NG3 NG4 NG5 NG6 NG7 NG8 NG9"
+          FAELLE="G4 G4X G4R G4A G3L G4T P1 M3 M3F M2 P3 P3L P3A P4 P5 P6 U1 U2 U3 W1 W2 FA1 FA2 FA3 N1 N2 NG1 NG2 NG3 NG4 NG5 NG6 NG7 NG8 NG9"
           python3 -I skripte/t86_mehr_vorbereiten.py "$F" $FAELLE
           for f in $FAELLE; do
             mapfile -t FIL < "$F/$f/filamente.txt"

@@ -665,6 +665,7 @@ int lauf(int argc, char **argv)
         // Nur Fehler aus dem Düsenplan (std::invalid_argument) sind Exit 6, alles andere bleibt Exit 3.
         try {
             printpi::pruefe_gegen_drucker(*plan, cfg, filament_p.size());
+            for (const std::string &m : printpi::bestimme_feinbereich_auto(*plan, cfg)) boost::nowide::cerr << m << std::endl;
             // Typen außer Standard: Profilvarianten neu wählen lassen (Typ je Seite und je Filament vorab).
             DynamicPrintConfig projekt = bundle.project_config;
             std::vector<int>   seiten, typen;
@@ -706,8 +707,15 @@ int lauf(int argc, char **argv)
         nur_platte_1(model, cfg);
     else
         platziere(model, cfg);
-    if (plan)
-        for (const std::string &m : printpi::setze_feinbereich(*plan, model)) boost::nowide::cerr << m << std::endl;
+    if (plan) {
+        try {
+            for (const std::string &m : printpi::setze_feinbereich(*plan, model, cfg)) boost::nowide::cerr << m << std::endl;
+        } catch (const std::invalid_argument &e) {
+            throw Fehler(E_PRUEFUNG, e.what());
+        }
+        // Maschinenlesbar für printpi (Plan vor dem Slicen/Drucken anzeigen), auf stdout wie die Ergebniszeilen.
+        if (plan->feinbereich_auto) std::printf("Feinbereich: %s\n", printpi::feinbereich_json(*plan).c_str());
+    }
 
     {
         Pointfs bett = cfg.option<ConfigOptionPoints>("printable_area")->values;

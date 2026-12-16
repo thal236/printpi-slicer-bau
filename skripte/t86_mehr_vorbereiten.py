@@ -45,6 +45,10 @@ pp4 Probe-Slices (docs/PP4_BERICHT.md; Mehrdurchmesser braucht Patch 0001, im pp
   U3   wie U2, auto_spuelen mit Filamentweiche
   W1   Filamentweiche, je_filament gleiche Größe (wie G4)
   W2   Filamentweiche + mehrdurchmesser (wie P1)
+"feinbereich": "auto" (E47, 16.12.2026):
+  FA1  wie M3 (Schrift 0,2 oben auf dem Würfel) -> Feinbereich nur oben, Grundschicht 0,2, Feinschicht 0,08
+  FA2  Sockel 0,4 + Würfel 0,2 (feines Teil über fast die ganze Höhe) -> „Feinbereich bringt nichts“, einheitlich 0,08
+  FA3  wie P1 (0,4 + 0,6, keine feinere Düse) -> kein Bereich
 """
 import json
 import os
@@ -155,6 +159,11 @@ faelle = {
     'NG7': {'modus': mix, 'duesen': drei, 'filamente': [0, 1, 2], 'teile': teile, 'schichthoehe': 0.28,
             'feinbereich': 0.07},
     'NG8': {'modus': mix, 'duesen': [duese('links', 0, 0.4), duese('rechts', 1, 0.6)], 'filamente': [0, 1], 'teile': teile2},
+    'FA1': {'modus': mix, 'duesen': drei, 'filamente': [0, 1, 2], 'teile': teile, 'feinbereich': 'auto'},
+    'FA2': {'modus': mix, 'duesen': [duese('links', 0, 0.4), duese('rechts', 1, 0.2)], 'filamente': [0, 1],
+            'teile': teile2, 'feinbereich': 'auto'},
+    'FA3': {'modus': mix, 'duesen': [duese('links', 0, 0.4), duese('rechts', 1, 0.6)], 'filamente': [0, 1],
+            'teile': teile2, 'feinbereich': 'auto'},
     'NG5': {'duesen': [duese('links', 0, 0.4), duese('rechts', 1, 0.6)], 'filamente': [0, 1], 'teile': teile2},
     'M3': {'modus': mix, 'duesen': drei, 'filamente': [0, 1, 2], 'teile': teile},
     'M3F': {'modus': mix, 'duesen': drei, 'filamente': [0, 1, 2], 'teile': teile, 'schichthoehe': 0.28, 'feinbereich': 0.08},
