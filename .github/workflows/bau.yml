@@ -193,9 +193,9 @@ jobs:
               slice "$B" "$V/$z" "$f" "${H2C[@]}" "${ARGS[@]}" --duesen "$V/faelle/$f/plan.json"
             done
           done
-          # H2C mehrfarbig ohne --duesen (Rückfall-Pfad von Patch 0002): Modell mit 4 Teilen und Filamentzuordnung
-          # aus dem ersten pp3-Lauf von G4 (3MF mit model_settings.config), für alle Läufe dieselbe Eingabe.
-          cp "$V/alt/G4.gcode.3mf" /tmp/mehrfarbig.3mf
+          # H2C mehrfarbig ohne --duesen (Rückfall-Pfad von Patch 0002): 4 Würfel, je eigenes Filament (Bambu-3MF mit
+          # model_settings.config, skripte/mehrfarbig_3mf.py), für alle Läufe dieselbe Eingabe.
+          python3 -I skripte/mehrfarbig_3mf.py /tmp/mehrfarbig.3mf 4
           for z in alt alt2 alt3 neu neu2; do
             B=$ALT; [[ "$z" == neu* ]] && B=$NEU
             slice "$B" "$V/$z" h2c_mehrfarbig "${H2C[@]}" --filament "Bambu PLA Basic @BBL H2C" \
