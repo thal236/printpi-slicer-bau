@@ -233,6 +233,25 @@ jobs:
           rm -f "$V"/*/pilz_x1c.gcode.3mf
           exit $RC
 
+      # Mehrteil-Probe (E53 printpi): mehrere Modelldateien, Anzahl, Überlauf auf mehrere Platten, eine Platte je Teil,
+      # Filament je Teil (X1C/AMS, H2C). Nur Bericht (Exit-Code, Platten, Objekte und Filament je Platte), bricht den Bau
+      # nicht ab. Schneller ohne Neubau: mehrteil.yml mit den Programmen eines Release.
+      - name: Mehrteil-Probe (Bericht)
+        if: always() && (matrix.variante == 'schlank' || matrix.variante == 'voll')
+        env:
+          VARIANTE: ${{ matrix.variante }}
+        run: |
+          if [ "$VARIANTE" = schlank ]; then
+            rm -rf /tmp/mtpaket && mkdir -p /tmp/mtpaket && tar -C /tmp/mtpaket -xJf /tmp/paket2.tar.xz
+            BIN=/tmp/mtpaket/printpi-slicer/printpi-slicer
+          else
+            BIN=$(find bs/build -maxdepth 3 -type f -perm -u+x \( -iname 'bambu-studio' -o -iname 'BambuStudio' \) | head -1)
+          fi
+          bash skripte/mehrteil_probe.sh "$VARIANTE" "$BIN" bs/resources/profiles/BBL ergebnis/mehrteil
+          python3 -I skripte/mehrteil.py auswerten ergebnis/mehrteil ergebnis/mehrteil/bericht.md
+          cat ergebnis/mehrteil/bericht.md >> "$GITHUB_STEP_SUMMARY"
+          rm -f ergebnis/mehrteil/*/*.gcode.3mf
+
       # Vorschaubilder der Probe-Slices (Würfel, Pilz): plate_1.png 512x512, plate_1_small.png, no_light, top, pick
       # müssen in der .gcode.3mf stehen und dürfen nicht leer/ganz durchsichtig sein. Bilder landen in ergebnis/vorschau.
       - name: Vorschaubilder prüfen

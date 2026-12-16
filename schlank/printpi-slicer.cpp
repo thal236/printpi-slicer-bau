@@ -664,6 +664,9 @@ int lauf(int argc, char **argv)
                     if (!lager->is_nil(s) && lager->values[s] > 1)
                         throw Fehler(E_DUESENPLAN_FEHLT, "Drucker mit Düsenlager (" + cfg.opt_string("printer_model") + ") und " +
                                                              std::to_string(filament_p.size()) + " Filamenten: nur mit --duesen (Düsenplan)");
+        // Mehrere Filamente ohne Düsenplan (X1C/P1S mit AMS): Projektwerte je Filament auffüllen (sonst Exit 7
+        // „grouping result does not cover filament 1“). Mit einem Filament bleibt alles wie bisher.
+        if (!plan && filament_p.size() > 1) printpi::projekt_je_filament(cfg, filament_p.size());
     } catch (const Fehler &) {
         throw;
     } catch (const std::exception &e) {

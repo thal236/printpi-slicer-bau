@@ -1,0 +1,84 @@
+# Mehrteil-Probe (E53 printpi): Projekt aus mehreren Modelldateien mit den fertigen Programmen eines Release slicen
+# (schlank und voll), ohne Neubau. Proben und Auswertung: skripte/mehrteil_probe.sh, skripte/mehrteil.py.
+# Dieselben Proben laufen auch in bau.yml mit dem frisch gebauten Programm.
+# Start: gh workflow run mehrteil.yml [-f release=v02.09.02.65-pp4]
+name: mehrteil
+
+on:
+  workflow_dispatch:
+    inputs:
+      release:
+        description: "Release-Tag mit voll- und schlank-Paket"
+        required: false
+        default: "v02.09.02.65-pp4"
+      lauf:
+        description: "Optional: Run-ID eines bau-Laufs; schlank dann aus dessen Artefakt programm-schlank"
+        required: false
+        default: ""
+  pull_request:
+    paths: [".github/workflows/mehrteil.yml", "skripte/mehrteil.py", "skripte/mehrteil_probe.sh"]
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  probe:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      # voll braucht Bibliotheken aus den Bambu-Abhängigkeiten (z. B. libavcodec.so.61 aus FFmpeg), die nicht im
+      # Paket stecken: aus dem Abhängigkeits-Cache von bau.yml holen (gleicher Schlüssel).
+      - name: Abhängigkeiten aus dem Cache (für voll)
+        uses: actions/cache/restore@v4
+        with:
+          path: bs/deps/build/destdir
+          key: deps-v02.09.02.65-arm64-${{ hashFiles('skripte/deps.sh', 'skripte/compiler-filter.sh') }}
+      - name: Programme holen
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REL: ${{ inputs.release || 'v02.09.02.65-pp4' }}
+          REPO: ${{ github.repository }}
+          LAUF: ${{ inputs.lauf }}
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/rel /tmp/schlank /tmp/voll
+          gh release download "$REL" -R "$REPO" -p '*-arm64.tar.xz' -D /tmp/rel
+          tar -C /tmp/schlank -xJf /tmp/rel/*schlank-arm64.tar.xz
+          tar -C /tmp/voll -xJf /tmp/rel/*voll-arm64.tar.xz
+          if [ -n "$LAUF" ]; then
+            rm -rf /tmp/schlank && mkdir -p /tmp/schlank /tmp/art
+            gh run download "$LAUF" -R "$REPO" -n programm-schlank -D /tmp/art
+            tar -C /tmp/schlank -xJf "$(find /tmp/art -name paket2.tar.xz | head -1)"
+            echo "schlank aus bau-Lauf $LAUF"
+          fi
+          ls /tmp/schlank/printpi-slicer /tmp/voll/printpi-slicer
+          # voll sucht resources/ neben dem Ordner des Programms (Linux: <bin>/../resources)
+          ln -s /tmp/voll/printpi-slicer/resources /tmp/voll/resources
+          # Laufzeitbibliotheken für voll (GTK usw.): offizielles Skript der passenden Bambu-Version
+          TAG="${REL%-pp*}"
+          git clone --depth 1 --branch "$TAG" https://github.com/bambulab/BambuStudio.git /tmp/bs
+          cd /tmp/bs && sudo ./BuildLinux.sh -u > /tmp/pakete.log 2>&1 || tail -20 /tmp/pakete.log
+          export LD_LIBRARY_PATH="$GITHUB_WORKSPACE/bs/deps/build/destdir/usr/local/lib"
+          ldd /tmp/voll/printpi-slicer/bambu-studio | grep 'not found' || echo "voll: alle Bibliotheken gefunden"
+      - name: Proben schlank
+        run: |
+          bash skripte/mehrteil_probe.sh schlank /tmp/schlank/printpi-slicer/printpi-slicer \
+            /tmp/schlank/printpi-slicer/resources/profiles/BBL ergebnis/mehrteil/schlank
+      - name: Proben voll
+        run: |
+          export LD_LIBRARY_PATH="$GITHUB_WORKSPACE/bs/deps/build/destdir/usr/local/lib"
+          bash skripte/mehrteil_probe.sh voll /tmp/voll/printpi-slicer/bambu-studio \
+            /tmp/voll/printpi-slicer/resources/profiles/BBL ergebnis/mehrteil/voll
+      - name: Auswerten
+        if: always()
+        run: |
+          python3 -I skripte/mehrteil.py auswerten ergebnis/mehrteil/schlank ergebnis/mehrteil/bericht.md ergebnis/mehrteil/voll
+          cat ergebnis/mehrteil/bericht.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mehrteil
+          path: ergebnis/mehrteil/
+          retention-days: 30
