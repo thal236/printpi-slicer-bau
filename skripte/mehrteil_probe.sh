@@ -16,16 +16,8 @@ flach filament "Bambu PLA Basic @BBL X1C" x1c_f1
 flach machine "Bambu Lab H2C 0.4 nozzle" h2c_m
 flach process "0.20mm Standard @BBL H2C" h2c_p
 flach filament "Bambu PLA Basic @BBL H2C" h2c_f1
-# zweites Filament: gleiches Profil, andere Farbe (sonst nicht unterscheidbar)
-for f in x1c h2c; do
-  python3 -I - "$F/${f}_f1.json" "$F/${f}_f2.json" <<'PY'
-import json, sys
-d = json.load(open(sys.argv[1]))
-d['filament_colour'] = ['#D02020']
-d['name'] = d.get('name', 'PLA') + ' rot'
-json.dump(d, open(sys.argv[2], 'w'), indent=1)
-PY
-done
+# zweites Filament: dasselbe Profil (Farbe ist ein Projektwert, kein Filamentwert)
+cp "$F/x1c_f1.json" "$F/x1c_f2.json"; cp "$F/h2c_f1.json" "$F/h2c_f2.json"
 
 lauf() { # <probe> <kurz> <args…>
   local name="$1" kurz="$2"; shift 2

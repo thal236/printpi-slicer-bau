@@ -23,6 +23,13 @@ jobs:
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
+      # voll braucht Bibliotheken aus den Bambu-Abhängigkeiten (z. B. libavcodec.so.61 aus FFmpeg), die nicht im
+      # Paket stecken: aus dem Abhängigkeits-Cache von bau.yml holen (gleicher Schlüssel).
+      - name: Abhängigkeiten aus dem Cache (für voll)
+        uses: actions/cache/restore@v4
+        with:
+          path: bs/deps/build/destdir
+          key: deps-v02.09.02.65-arm64-${{ hashFiles('skripte/deps.sh', 'skripte/compiler-filter.sh') }}
       - name: Programme holen
         env:
           GH_TOKEN: ${{ github.token }}
@@ -41,6 +48,7 @@ jobs:
           TAG="${REL%-pp*}"
           git clone --depth 1 --branch "$TAG" https://github.com/bambulab/BambuStudio.git /tmp/bs
           cd /tmp/bs && sudo ./BuildLinux.sh -u > /tmp/pakete.log 2>&1 || tail -20 /tmp/pakete.log
+          export LD_LIBRARY_PATH="$GITHUB_WORKSPACE/bs/deps/build/destdir/usr/local/lib"
           ldd /tmp/voll/printpi-slicer/bambu-studio | grep 'not found' || echo "voll: alle Bibliotheken gefunden"
       - name: Proben schlank
         run: |
@@ -48,6 +56,7 @@ jobs:
             /tmp/schlank/printpi-slicer/resources/profiles/BBL ergebnis/mehrteil/schlank
       - name: Proben voll
         run: |
+          export LD_LIBRARY_PATH="$GITHUB_WORKSPACE/bs/deps/build/destdir/usr/local/lib"
           bash skripte/mehrteil_probe.sh voll /tmp/voll/printpi-slicer/bambu-studio \
             /tmp/voll/printpi-slicer/resources/profiles/BBL ergebnis/mehrteil/voll
       - name: Auswerten

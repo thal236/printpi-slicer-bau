@@ -104,6 +104,11 @@ void pruefe_gegen_drucker(DuesenPlan &plan, const Slic3r::DynamicPrintConfig &cf
 bool setze_typen_vorab(const DuesenPlan &plan, Slic3r::DynamicPrintConfig &projekt, std::vector<int> &seiten,
                        std::vector<int> &typen, size_t filamente);
 
+// Projektwerte je Filament (filament_colour, Spülmengen) auf n Filamente auffüllen. Auch ohne Düsenplan nötig, sobald
+// mehr als ein Filament angegeben ist (X1C mit AMS): sonst zählt Bambu nur 1 Filament und das Slicen bricht mit
+// „grouping result does not cover filament 1“ ab (Mehrteil-Probe 16.12.2026).
+void projekt_je_filament(Slic3r::DynamicPrintConfig &cfg, size_t n);
+
 // Schreibt Düsenliste je Platz, Modus und Zuordnung Filament -> Düse in cfg.
 void wende_duesenplan_an(const DuesenPlan &plan, Slic3r::DynamicPrintConfig &cfg, size_t filamente);
 

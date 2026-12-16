@@ -162,31 +162,38 @@ def meta(el):
     return {m.get('key'): m.get('value') for m in el.findall('metadata')}
 
 
+def werkzeuge_je_objekt(gcode):
+    """G-Code einer Platte -> {label_id: {Filament (1-basiert), ...}}: aktives Werkzeug (T<n> bzw. M620 S<n>A, n < 255) beim Drucken
+    zwischen „; start printing object, unique label id: N“ und „; stop printing object“."""
+    werkzeug, obj, je = None, None, {}
+    for z in gcode.splitlines():
+        m = re.match(r'T(\d+)\b', z) or re.match(r'M620 S(\d+)A', z)  # X1C mit einem Filament: nur M620 S0A
+        if m and int(m.group(1)) < 255:
+            werkzeug = int(m.group(1)) + 1
+        elif z.startswith('; start printing object, unique label id:'):
+            obj = z.rsplit(':', 1)[1].strip()
+        elif z.startswith('; stop printing object'):
+            obj = None
+        elif obj is not None and werkzeug is not None and re.match(r'G[123] .*E\d', z):
+            je.setdefault(obj, set()).add(werkzeug)
+    return je
+
+
 def lies_3mf(pfad):
-    """-> (platten, gcode_dateien); platten = [{nr, objekte: [(name, filament)], filamente: [id:g]}]."""
+    """-> (platten, gcode_dateien); platten = [{nr, objekte: [(name, filament)], filamente: [id:g]}].
+    Filament je Objekt aus dem G-Code (Werkzeug beim Drucken des Objekts), Objekte aus slice_info.config."""
     with zipfile.ZipFile(pfad) as z:
         namen = z.namelist()
         gcodes = sorted(n for n in namen if re.fullmatch(r'Metadata/plate_\d+\.gcode', n))
-        ext = {}
-        if 'Metadata/model_settings.config' in namen:
-            ms = ET.fromstring(z.read('Metadata/model_settings.config'))
-            for o in ms.findall('object'):
-                m = meta(o)
-                f = m.get('extruder')
-                if f is None:
-                    for p in o.findall('part'):
-                        f = meta(p).get('extruder')
-                        if f:
-                            break
-                teile_f = sorted({meta(p).get('extruder') or f or '1' for p in o.findall('part')})
-                ext[m.get('name')] = f or '1' if len(teile_f) <= 1 else '/'.join(teile_f)
         platten = []
         if 'Metadata/slice_info.config' in namen:
             si = ET.fromstring(z.read('Metadata/slice_info.config'))
             for p in si.findall('plate'):
                 m = meta(p)
-                objekte = [(o.get('name'), ext.get(o.get('name'), '?')) for o in p.findall('object')
-                           if o.get('skipped', 'false') != 'true']
+                g = f'Metadata/plate_{m.get("index")}.gcode'
+                je = werkzeuge_je_objekt(z.read(g).decode('utf-8', 'replace')) if g in namen else {}
+                objekte = [(o.get('name'), '+'.join(str(f) for f in sorted(je.get(o.get('identify_id'), ()))) or '?')
+                           for o in p.findall('object') if o.get('skipped', 'false') != 'true']
                 fil = [f"{f.get('id')}:{float(f.get('used_g') or 0):.1f}g" for f in p.findall('filament')]
                 platten.append({'nr': m.get('index'), 'objekte': objekte, 'filamente': fil})
     return platten, gcodes
@@ -216,7 +223,8 @@ def auswerten(ordner_liste, bericht):
                 os.path.join(d, 'slice.log')) else ''
             meldung = ''
             for z in log.splitlines():
-                if re.search(r'FEHLER|error|Error|failed|Hinweis|passen nicht', z) and 'BOOST' not in z:
+                if (re.search(r'FEHLER|error|Error|failed|Hinweis|passen nicht', z) and 'BOOST' not in z
+                        and not re.search(r'pre_start_fan_time|Invalid T command \(T(6|10)', z)):
                     meldung = z.strip()[:160]
                     if 'FEHLER' in z or 'failed' in z:
                         break
