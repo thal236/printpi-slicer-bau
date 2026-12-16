@@ -146,7 +146,8 @@ pp3 dort ein Ergebnis liefert, gilt wieder der normale Vergleich.
 
 **Läufe:** 49680215372 – alle Düsenfälle ok (FA1–FA3, NG6–NG9 neu), pp3-Vergleich 9 Fälle gleich, Mehrfarb-Modell
 fehlte (Eingabe leer). 49690448418 – Düsenfälle ok, pp3-Vergleich: Mehrfarb-Fall stürzt in pp3 und neu ab (s. o.),
-übrige 9 Fälle gleich. Ergebnis des Laufs nach diesem Stand: siehe PR #9.
+übrige 9 Fälle gleich. **49698542932 – grün:** alle Bauten, alle Düsenfälle ok, pp3-Vergleich 10 Fälle gleich,
+Mehrfarb-Fall „kaputt wie pp3“.
 
 
 ## Offene Gerätefragen (nur am H2C klärbar, jeweils nach Freigabe)
