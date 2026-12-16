@@ -6,6 +6,9 @@
 V="$1"; BIN="$2"; P="$3"; Z="$4"
 mkdir -p "$Z"
 Z="$(cd "$Z" && pwd)"
+# absolut, weil jede Probe in ihrem Ordner läuft
+P="$(cd "$P" && pwd)"
+case "$BIN" in /*) ;; *) BIN="$PWD/$BIN" ;; esac
 M=/tmp/mehrteil-modelle
 rm -rf "$M" && python3 -I skripte/mehrteil.py vorbereiten "$M"
 F=/tmp/mehrteil-flach && mkdir -p "$F"
