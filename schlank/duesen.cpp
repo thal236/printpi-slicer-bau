@@ -143,12 +143,14 @@ int filament_des_teils(const ModelObject &o, const ModelVolume &v)
     return 1;
 }
 
+} // namespace
+
 // Projektwerte je Filament. Ohne Projektdatei kommen sie aus PresetBundle::project_config mit Platz für 1 Filament
 // (filament_colour) bzw. 4 Filamente an 1 Extruder (flush_volumes_matrix). Bambu zählt die Filamente aber über
 // filament_colour (ToolOrdering::get_recommended_filament_maps: filament_nums = filament_colour.size()); sonst bricht
 // das Slicen mit „grouping result does not cover filament 1“ ab. Auffüllen wie
 // PresetBundle::update_multi_material_filament_presets: Spülmenge je Paar = flush_volumes_vector (Standard 140 + 140).
-void ergaenze_projekt_je_filament(DynamicPrintConfig &cfg, size_t n)
+void ergaenze_projekt_je_filament(DynamicPrintConfig &cfg, size_t n) // auch ohne Düsenplan (printpi-slicer.cpp)
 {
     if (n == 0) return;
     static const char *const farben[] = {"#FFFFFF", "#000000", "#C12E1F", "#0A2989", "#F4EE2A", "#00AE42", "#FF6A13", "#8E9089"};
@@ -176,8 +178,6 @@ void ergaenze_projekt_je_filament(DynamicPrintConfig &cfg, size_t n)
                     matrix[d * n * n + i * n + j] = i == j ? 0. : vektor[2 * i] + vektor[2 * j + 1];
     }
 }
-
-} // namespace
 
 const char *modus_text(Modus m)
 {

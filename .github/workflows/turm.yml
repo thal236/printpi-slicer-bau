@@ -6,9 +6,15 @@ on:
   push:
     branches: [claude/t94-probe]
     paths: [".github/workflows/turm.yml", "skripte/turm_probe.py"]
+  workflow_dispatch:
+    inputs:
+      bau_lauf:
+        description: Statt Release v02.09.02.65-pp4 das Programm eines bau.yml-Laufs (Run-ID, Artefakt programm-schlank)
+        default: ""
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
   probe:
@@ -20,11 +26,17 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
+          LAUF: ${{ inputs.bau_lauf || '' }}
         run: |
           set -euo pipefail
           mkdir -p /tmp/rel /tmp/schlank
-          gh release download v02.09.02.65-pp4 -R "$REPO" -p '*schlank-arm64.tar.xz' -D /tmp/rel
-          tar -C /tmp/schlank -xJf /tmp/rel/*schlank-arm64.tar.xz
+          if [ -n "$LAUF" ]; then
+            gh run download "$LAUF" -R "$REPO" -n programm-schlank -D /tmp/rel
+            tar -C /tmp/schlank -xJf "$(find /tmp/rel -name paket2.tar.xz | head -1)"
+          else
+            gh release download v02.09.02.65-pp4 -R "$REPO" -p '*schlank-arm64.tar.xz' -D /tmp/rel
+            tar -C /tmp/schlank -xJf /tmp/rel/*schlank-arm64.tar.xz
+          fi
           ldd /tmp/schlank/printpi-slicer/printpi-slicer | grep 'not found' || echo "alle Bibliotheken gefunden"
       - name: Proben
         run: |

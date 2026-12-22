@@ -1,6 +1,6 @@
 # Mehrfarbig-Probe Ein-Extruder (X1C, P1S, A1; Gegenprobe H2C, H2D): volle Fehlermeldung, Gruppierungs-Log, gdb-Spur.
 # Nimmt das schlanke Programm eines Release (Eingabe `release`) oder eines Bau-Laufs (Eingabe `bau_lauf`, Artefakt
-# printpi-slicer-schlank*). Auswertung: skripte/mehrfarbig_probe.py.
+# programm-schlank, paket2 = wie im Release). Auswertung: skripte/mehrfarbig_probe.py.
 name: mehrfarbig
 
 on:
@@ -37,10 +37,9 @@ jobs:
           sudo apt-get install -y -q gdb >/dev/null 2>&1 || echo "gdb nicht installiert"
           mkdir -p /tmp/rel /tmp/schlank
           if [ -n "$LAUF" ]; then
-            gh run download "$LAUF" -R "$REPO" -p 'printpi-slicer-schlank*' -D /tmp/rel
-            find /tmp/rel -maxdepth 3 | head -20
-            T=$(find /tmp/rel -name '*schlank*.tar.xz' | head -1)
-            if [ -n "$T" ]; then tar -C /tmp/schlank -xJf "$T"; else cp -r /tmp/rel/*/. /tmp/schlank/; fi
+            gh run download "$LAUF" -R "$REPO" -n programm-schlank -D /tmp/rel
+            tar -C /tmp/schlank -xJf "$(find /tmp/rel -name paket2.tar.xz | head -1)"
+            cat /tmp/rel/quelle.txt 2>/dev/null || true
           else
             gh release download "$REL" -R "$REPO" -p '*schlank-arm64.tar.xz' -D /tmp/rel
             tar -C /tmp/schlank -xJf /tmp/rel/*schlank-arm64.tar.xz
