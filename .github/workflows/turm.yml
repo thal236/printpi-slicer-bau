@@ -1,0 +1,39 @@
+# Turm-Probe (T94 printpi, E61): mehrfarbig ohne Reinigungsturm slicen, je Drucker (X1C, P1S, A1, H2D, H2C).
+# Nimmt das schlanke Programm des Release, kein Neubau. Auswertung: skripte/turm_probe.py.
+name: turm
+
+on:
+  push:
+    branches: [claude/t94-probe]
+    paths: [".github/workflows/turm.yml", "skripte/turm_probe.py"]
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Programm holen
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/rel /tmp/schlank
+          gh release download v02.09.02.65-pp4 -R "$REPO" -p '*schlank-arm64.tar.xz' -D /tmp/rel
+          tar -C /tmp/schlank -xJf /tmp/rel/*schlank-arm64.tar.xz
+          ldd /tmp/schlank/printpi-slicer/printpi-slicer | grep 'not found' || echo "alle Bibliotheken gefunden"
+      - name: Proben
+        run: |
+          python3 -I skripte/turm_probe.py /tmp/schlank/printpi-slicer/printpi-slicer \
+            /tmp/schlank/printpi-slicer/resources/profiles/BBL ergebnis/turm
+          cat ergebnis/turm/turm.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: turm
+          path: ergebnis/turm/
+          retention-days: 30
