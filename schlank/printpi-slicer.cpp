@@ -130,6 +130,10 @@ void hilfe()
         "  --version           Version und Fähigkeiten (Merktexte)\n"
         "  --help              diese Hilfe\n"
         "\n"
+        "Ausgabe (stdout): Fertig, Geschaetzte Druckzeit, Filament, Rechenzeit; mit Turm zusätzlich\n"
+        "  \"Turm: x0 x1 y0 y1\" (Grundfläche mit Rand, mm). Gesetzte Turm-Position auf einem Teil oder neben dem\n"
+        "  Bett = Exit 6\n"
+        "\n"
         "Exitcodes: 0 ok, 2 Parameter/Plan ungültig, 3 Profil, 4 Modell, 5 Bett/Platz, 6 Prüfung (Plan passt nicht zu\n"
         "Drucker/Profil/Modell), 7 Slicen, 8 Export, 9 H2C mit mehreren Filamenten ohne --duesen\n"
         "Fähigkeiten: " << faehigkeiten_text() << "\n";
@@ -456,6 +460,39 @@ void platziere(Model &model, const DynamicPrintConfig &cfg)
         for (auto &ap : teile) ap.apply();
     }
     for (ModelObject *o : model.objects) o->ensure_on_bed();
+}
+
+// Turm nach dem Slicen prüfen (Grundfläche mit Rand aus Print::first_layer_wipe_tower_corners, Bettkoordinaten).
+// Bambu prüft das beim Slicen nach Schichten nicht (nur die Oberfläche beim Verschieben); ohne Prüfung druckt der
+// Turm still durch ein Teil. Ausgabe „Turm: x0 x1 y0 y1“ (mm) auf stdout, damit printpi den Platz kennt.
+// Turm-Position vom Benutzer (turm_gesetzt): Turm außerhalb des Betts oder auf einem Teil = Exit 6; sonst nur Hinweis.
+void pruefe_turm(const Print &print, const Model &model, const DynamicPrintConfig &cfg, bool turm_gesetzt)
+{
+    const std::vector<Point> ecken = print.first_layer_wipe_tower_corners();
+    if (ecken.empty()) return;
+    BoundingBoxf turm;
+    for (const Point &p : ecken) turm.merge(Vec2d(unscale<double>(p.x()), unscale<double>(p.y())));
+    std::printf("Turm: %.1f %.1f %.1f %.1f\n", turm.min.x(), turm.max.x(), turm.min.y(), turm.max.y());
+    auto melde = [turm_gesetzt](const std::string &t) {
+        if (turm_gesetzt) throw Fehler(E_PRUEFUNG, t);
+        boost::nowide::cerr << "Hinweis: " << t << std::endl;
+    };
+    const BoundingBoxf bett  = bett_flaeche(cfg);
+    const double       toler = 0.1;
+    if (turm.min.x() < bett.min.x() - toler || turm.max.x() > bett.max.x() + toler || turm.min.y() < bett.min.y() - toler ||
+        turm.max.y() > bett.max.y() + toler)
+        melde("Turm ragt über das Bett (Turm X " + float_to_string_decimal_point(turm.min.x(), 1) + "–" +
+              float_to_string_decimal_point(turm.max.x(), 1) + ", Y " + float_to_string_decimal_point(turm.min.y(), 1) + "–" +
+              float_to_string_decimal_point(turm.max.y(), 1) + " mm)");
+    for (const ModelObject *o : model.objects)
+        for (size_t i = 0; i < o->instances.size(); ++i) {
+            if (!o->instances[i]->is_printable()) continue;
+            const BoundingBoxf3 b = o->instance_bounding_box(i); // in Bettkoordinaten
+            if (b.min.x() < turm.max.x() && b.max.x() > turm.min.x() && b.min.y() < turm.max.y() && b.max.y() > turm.min.y())
+                melde("Turm liegt auf Teil \"" + o->name + "\" (Turm X " + float_to_string_decimal_point(turm.min.x(), 1) + "–" +
+                      float_to_string_decimal_point(turm.max.x(), 1) + ", Y " + float_to_string_decimal_point(turm.min.y(), 1) + "–" +
+                      float_to_string_decimal_point(turm.max.y(), 1) + " mm)");
+        }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -817,6 +854,8 @@ int lauf(int argc, char **argv)
         wende_projektwerte_an(cfg, werte, "3MF");
         wende_projektwerte_an(cfg, lader.projektwerte(), "Prozessdatei");
     }
+    const bool turm_gesetzt = projekt_3mf.has("wipe_tower_x") || projekt_3mf.has("wipe_tower_y") ||
+                              lader.projektwerte().has("wipe_tower_x") || lader.projektwerte().has("wipe_tower_y");
 
     {
         Pointfs bett = cfg.option<ConfigOptionPoints>("printable_area")->values;
@@ -859,6 +898,7 @@ int lauf(int argc, char **argv)
     std::string          gcode_pfad = als_3mf ? (fs::temp_directory_path() / fs::unique_path("printpi-%%%%%%%%.gcode")).string() : ziel;
     try {
         print.process();
+        pruefe_turm(print, model, cfg, turm_gesetzt);
         // auto_spuelen: Bambus Gruppierung hat die Zuordnung Filament -> Extruder/Düse erst beim Slicen bestimmt.
         // In cfg übernehmen (wie das Original-CLI in die Platte), damit filament_maps in slice_info.config zu group_id passt.
         if (plan && plan->modus == printpi::Modus::AutoSpuelen) {
@@ -867,6 +907,8 @@ int lauf(int argc, char **argv)
             cfg.option<ConfigOptionInts>("filament_nozzle_map", true)->values = print.get_filament_nozzle_maps();
         }
         gcode_pfad = print.export_gcode(gcode_pfad, &result, nullptr);
+    } catch (const Fehler &) {
+        throw;
     } catch (const std::exception &e) {
         throw Fehler(E_SLICEN, std::string("Slicen fehlgeschlagen: ") + e.what());
     }
