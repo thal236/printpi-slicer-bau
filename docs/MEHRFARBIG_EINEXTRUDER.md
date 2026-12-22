@@ -105,3 +105,19 @@ Workflows: `.github/workflows/mehrfarbig.yml` (Skript `skripte/mehrfarbig_probe.
 Bambu-Log, gdb-Spur bei Absturz) und `.github/workflows/turm.yml` (Skript `skripte/turm_probe.py`, unverändert
 vom Zweig `claude/t94-probe`). Beide nehmen ohne Eingabe das Release pp4, mit `bau_lauf` das Programm eines
 Bau-Laufs (Artefakt `programm-schlank`, Paket wie im Release).
+
+## H3C und P3C (Werkzeugwechsler), Probe 23.12.2026 mit pp5
+
+Lauf `h3c-p3c.yml` 51194224313 (Programm aus Bau-Lauf 51181892326 = Release v02.09.02.65-pp5). Profile: H3C
+330 × 320 mm, Düsenlager 9; P3C 256 × 256 mm, Düsenlager 7 (`extruder_max_nozzle_count`), im Profil je 1 Extruder.
+
+| Fall | Ergebnis |
+|---|---|
+| 1 Filament | Exit 0 (Log: `Invalid T command (T65535)`, 2 Werkzeugbefehle M620) |
+| 2 Filamente ohne Plan, Turm an/aus | Exit 9 „Drucker mit Düsenlager … nur mit --duesen“ |
+| 2 Filamente, Plan eine Düse bzw. zwei Düsen | Exit 6 „Düsenplan: nur für Drucker mit zwei Extrudern (H2C)“ |
+| Spül-Optionen (Infill, Stützen, Faktor, Turm hinten) | nicht messbar, weil mehrfarbig nicht slict |
+
+**Ergebnis:** pp5 kann H3C/P3C nur einfarbig. Mehrfarbig braucht eine eigene Änderung (Werkzeug je Filament für
+Ein-Extruder-Drucker mit Düsenlager: Sperre Exit 9 lockern bzw. Düsenplan ohne „links/rechts“). printpi sperrt
+mehrfarbig dort mit Grund.
