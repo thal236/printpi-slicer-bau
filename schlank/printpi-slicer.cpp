@@ -14,6 +14,9 @@
 // Standard/High Flow je Düse, Filamentweiche. Siehe duesen.hpp, docs/T86_MEHR_GROESSEN.md, docs/PP4_BERICHT.md.
 // Ohne --duesen verhält sich das Programm wie bisher.
 // --version zeigt die Merktexte der Fähigkeiten (z. B. printpi-duesen-gleich-v1, printpi-duesen-mix-v1).
+// Projektwerte (printpi-projektwerte-v1): Spülmengen-Faktor (flush_multiplier) und Turm-Position (wipe_tower_x/y)
+// sind in Bambu keine Prozess-, sondern Projektwerte. Sie dürfen in der --process-Datei stehen (früher als „ungültige
+// Schlüssel“ verworfen) oder kommen mit --projekt-aus-3mf aus Metadata/project_settings.config der 3MF.
 
 #include "libslic3r/libslic3r.h"
 #include "libslic3r/Config.hpp"
@@ -29,6 +32,7 @@
 #include "libslic3r/Utils.hpp"
 #include "libslic3r/Platform.hpp"
 #include "libslic3r/Log.hpp"
+#include "libslic3r/LocalesUtils.hpp"
 
 #include "nlohmann/json.hpp"
 
@@ -67,7 +71,21 @@ struct Fehler : std::runtime_error {
 };
 
 // Merktexte der Fähigkeiten, fest im Programm (printpi sucht sie im Programmtext oder in --version/--help).
-const char *const FAEHIGKEITEN[] = {"printpi-duesen-v1", printpi::MERKTEXT_DUESEN_GLEICH, printpi::MERKTEXT_DUESEN_MIX};
+const char *const FAEHIGKEITEN[] = {"printpi-duesen-v1", printpi::MERKTEXT_DUESEN_GLEICH, printpi::MERKTEXT_DUESEN_MIX,
+                                    "printpi-projektwerte-v1"};
+
+// Projektwerte (PresetBundle s_project_options), die printpi setzen darf. Sie stehen nicht im Prozessprofil; Bambu
+// Studio speichert sie im Projekt (project_settings.config). Spülmengen-Faktor je Extruder (Print.cpp: Spülmenge ×
+// flush_multiplier[Extruder], bei prime_volume_mode Fast flush_multiplier_fast), Turm-Ecke vorn links je Platte.
+const char *const PROJEKT_SCHLUESSEL[] = {"flush_multiplier", "flush_multiplier_fast", "prime_volume_mode",
+                                          "wipe_tower_x", "wipe_tower_y", "wipe_tower_rotation_angle"};
+
+bool ist_projekt_schluessel(const std::string &k)
+{
+    for (const char *p : PROJEKT_SCHLUESSEL)
+        if (k == p) return true;
+    return false;
+}
 
 std::string faehigkeiten_text()
 {
@@ -100,6 +118,9 @@ void hilfe()
         "  --filament NAME     Filamentprofil, mehrfach möglich (Filament 1, 2, ...)\n"
         "  --out DATEI         Ziel: .gcode oder .gcode.3mf\n"
         "  --ohne-vorschau     keine Vorschaubilder in die .gcode.3mf schreiben\n"
+        "  --projekt-aus-3mf   Projektwerte aus Metadata/project_settings.config der 3MF übernehmen (Spülmengen-Faktor\n"
+        "                      flush_multiplier[_fast], prime_volume_mode, Turm-Position wipe_tower_x/y, Drehung); Werte\n"
+        "                      aus der --process-Datei gehen vor\n"
         "  --duesen DATEI      Düsenplan (JSON): Düsen je Platz mit Durchmesser/Typ (Standard, High Flow), Filament ->\n"
         "                      Düse, optional Teile aus eigenen Dateien (dann kein Modell nötig), Schichthöhe, Feinbereich.\n"
         "                      \"modus\": je_filament (Standard; gleiche Größe, eigene Düse je Filament), auto_spuelen\n"
@@ -165,6 +186,13 @@ public:
         fs::path datei = finde_angabe(t, angabe);
         Profil   p     = lade_datei(t, datei, 0);
         DynamicPrintConfig cfg = p.config;
+        // Projektwerte in der Prozessdatei: nicht als „ungültig“ verwerfen, sondern getrennt merken (projektwerte()).
+        if (t == Preset::TYPE_PRINT)
+            for (const std::string &k : cfg.keys())
+                if (ist_projekt_schluessel(k)) {
+                    m_projekt.set_key_value(k, cfg.option(k)->clone());
+                    cfg.erase(k);
+                }
         Preset::normalize(cfg);
         std::string falsch = Preset::remove_invalid_keys(cfg, standard(t));
         if (!falsch.empty())
@@ -178,6 +206,9 @@ public:
             boost::nowide::cerr << "Hinweis: keine filament_id für " << p.name << std::endl;
         return preset;
     }
+
+    // Projektwerte aus der Prozessdatei (leer, wenn keine darin stehen).
+    const DynamicPrintConfig &projektwerte() const { return m_projekt; }
 
 private:
     // Name -> Datei: erst <name>.json im Unterordner, sonst alle Dateien (auch Unterordner) durchsuchen.
@@ -275,12 +306,47 @@ private:
     PresetBundle                                          &m_bundle;
     std::map<std::string, Profil>                          m_cache;
     std::map<Preset::Type, std::map<std::string, fs::path>> m_index;
+    DynamicPrintConfig                                     m_projekt;
 };
+
+// Projektwerte setzen (nach Düsenplan, vor dem Slicen). Spülmengen-Faktor: ein Wert gilt für alle Extruder (Bambu
+// rechnet je Extruder, H2C/H2D haben zwei; ToolOrdering füllt fehlende sonst mit 1). Bereich wie Bambus
+// Spül-Dialog 0 … 3. Turm-Ecke (vorn links) muss auf dem Bett liegen.
+void wende_projektwerte_an(DynamicPrintConfig &cfg, const DynamicPrintConfig &werte, const std::string &quelle)
+{
+    if (werte.empty()) return;
+    const auto  *nd        = cfg.option<ConfigOptionFloatsNullable>("nozzle_diameter");
+    const size_t extruder  = nd && !nd->values.empty() ? nd->values.size() : 1;
+    std::string  text;
+    for (const std::string &k : werte.keys()) {
+        cfg.set_key_value(k, werte.option(k)->clone());
+        if (k == "flush_multiplier" || k == "flush_multiplier_fast") {
+            auto &v = cfg.option<ConfigOptionFloats>(k)->values;
+            if (v.empty()) throw Fehler(E_PARAM, "Projektwert " + k + " ohne Zahl (" + quelle + ")");
+            for (double f : v)
+                if (!(f > 0. && f <= 3.)) throw Fehler(E_PARAM, "Projektwert " + k + " außerhalb 0 … 3: " + werte.opt_serialize(k) + " (" + quelle + ")");
+            v.resize(extruder, v.back());
+        }
+        text += (text.empty() ? "" : ", ") + k + "=" + cfg.opt_serialize(k);
+    }
+    if (cfg.opt_bool("enable_prime_tower")) {
+        BoundingBoxf bett(cfg.option<ConfigOptionPoints>("printable_area")->values);
+        const auto  *x = cfg.option<ConfigOptionFloats>("wipe_tower_x");
+        const auto  *y = cfg.option<ConfigOptionFloats>("wipe_tower_y");
+        if (x && y && !x->values.empty() && !y->values.empty()) {
+            const double px = x->get_at(0), py = y->get_at(0);
+            if (px < bett.min.x() || px > bett.max.x() || py < bett.min.y() || py > bett.max.y())
+                throw Fehler(E_PARAM, "Turm-Position wipe_tower_x/y = " + float_to_string_decimal_point(px) + "/" +
+                                          float_to_string_decimal_point(py) + " liegt nicht auf dem Bett (" + quelle + ")");
+        }
+    }
+    boost::nowide::cerr << "Projektwerte (" << quelle << "): " << text << std::endl;
+}
 
 // ---------------------------------------------------------------------------------------------
 // Modell laden und aufs Bett stellen
 // ---------------------------------------------------------------------------------------------
-Model lade_modell(const std::string &pfad, bool &hat_platten)
+Model lade_modell(const std::string &pfad, bool &hat_platten, DynamicPrintConfig *projekt_3mf = nullptr)
 {
     std::string klein = boost::algorithm::to_lower_copy(pfad);
     Model       model;
@@ -300,6 +366,9 @@ Model lade_modell(const std::string &pfad, bool &hat_platten)
             // Original-CLI (need_arrange = false). Achtung: der Leser füllt PlateData::objects_and_instances nicht
             // (nur obj_inst_map mit Datei-IDs); welche Teile auf Platte 1 liegen, entscheidet nur_platte_1() nach Lage.
             hat_platten = !platten.empty();
+            if (projekt_3mf)
+                for (const char *k : PROJEKT_SCHLUESSEL)
+                    if (datei_cfg.has(k)) projekt_3mf->set_key_value(k, datei_cfg.option(k)->clone());
             if (platten.size() > 1)
                 boost::nowide::cerr << "Hinweis: 3MF hat " << platten.size() << " Platten, Version 1 slict nur Platte 1." << std::endl;
             release_PlateData_list(platten);
@@ -577,6 +646,7 @@ int lauf(int argc, char **argv)
     std::vector<std::string> filamente;
     int                      log_stufe = 1;
     bool                     mit_vorschau = true;
+    bool                     projekt_aus_3mf = false;
 
     for (int i = 1; i < argc; ++i) {
         std::string a = argv[i];
@@ -594,6 +664,7 @@ int lauf(int argc, char **argv)
         else if (a == "--out") ziel = wert("--out");
         else if (a == "--log") log_stufe = std::stoi(wert("--log"));
         else if (a == "--ohne-vorschau") mit_vorschau = false;
+        else if (a == "--projekt-aus-3mf") projekt_aus_3mf = true;
         else if (a == "--duesen") duesen_datei = wert("--duesen");
         else if (!a.empty() && a[0] == '-') throw Fehler(E_PARAM, "Unbekannte Option: " + a);
         else if (eingabe.empty()) eingabe = a;
@@ -710,10 +781,11 @@ int lauf(int argc, char **argv)
     if (plan) boost::nowide::cerr << printpi::plan_text(*plan, cfg);
 
     // Modell
-    bool  hat_platten = false;
-    Model model;
+    bool               hat_platten = false;
+    Model              model;
+    DynamicPrintConfig projekt_3mf;
     try {
-        model = teile_aus_plan ? printpi::lade_teile(*plan) : lade_modell(eingabe, hat_platten);
+        model = teile_aus_plan ? printpi::lade_teile(*plan) : lade_modell(eingabe, hat_platten, projekt_aus_3mf ? &projekt_3mf : nullptr);
     } catch (const std::invalid_argument &e) {
         throw Fehler(E_MODELL, e.what());
     }
@@ -735,6 +807,15 @@ int lauf(int argc, char **argv)
         }
         // Maschinenlesbar für printpi (Plan vor dem Slicen/Drucken anzeigen), auf stdout wie die Ergebniszeilen.
         if (plan->feinbereich_auto) std::printf("Feinbereich: %s\n", printpi::feinbereich_json(*plan).c_str());
+    }
+    // Projektwerte: erst aus der 3MF (nur mit --projekt-aus-3mf), dann aus der Prozessdatei (geht vor).
+    if (projekt_aus_3mf && !teile_aus_plan && projekt_3mf.empty())
+        boost::nowide::cerr << "Hinweis: --projekt-aus-3mf, aber keine Projektwerte in der Datei" << std::endl;
+    {
+        DynamicPrintConfig werte = projekt_3mf;
+        for (const std::string &k : lader.projektwerte().keys()) werte.erase(k);
+        wende_projektwerte_an(cfg, werte, "3MF");
+        wende_projektwerte_an(cfg, lader.projektwerte(), "Prozessdatei");
     }
 
     {

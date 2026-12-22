@@ -1,0 +1,59 @@
+# Spül-Probe (printpi: Spülen ins Infill/Objekt/Stützen, Spülmengen-Faktor, Turm nach hinten).
+# Baut schlank aus diesem Zweig (bau.yml, ohne Release) und slict die Fälle mit dem neuen Programm und dem Release
+# v02.09.02.65-pp4 (alt). Auswertung: skripte/spuel_probe.py, Bericht: docs/SPUEL_OPTIONEN.md.
+name: spuelen
+
+on:
+  push:
+    branches: [claude/spuel-optionen]
+    paths: [".github/workflows/spuelen.yml", "skripte/spuel_probe.py", "schlank/**"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  bau:
+    # bau.yml enthält einen Release-Job (contents: write); er läuft hier nie (veroeffentlichen: false).
+    permissions:
+      contents: write
+    uses: ./.github/workflows/bau.yml
+    with:
+      tag: v02.09.02.65
+      varianten: '["schlank"]'
+      veroeffentlichen: false
+
+  probe:
+    needs: bau
+    if: always()
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: programm-schlank
+          path: /tmp/art
+      - name: Programme holen (neu aus dem Bau, alt aus dem Release)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/rel /tmp/alt /tmp/neu
+          gh release download v02.09.02.65-pp4 -R "$REPO" -p '*schlank-arm64.tar.xz' -D /tmp/rel
+          tar -C /tmp/alt -xJf /tmp/rel/*schlank-arm64.tar.xz
+          tar -C /tmp/neu -xJf "$(find /tmp/art -name paket2.tar.xz | head -1)"
+          /tmp/neu/printpi-slicer/printpi-slicer --version
+          /tmp/neu/printpi-slicer/printpi-slicer --version | grep -q printpi-projektwerte-v1
+      - name: Proben
+        run: |
+          python3 -I skripte/spuel_probe.py /tmp/neu/printpi-slicer/printpi-slicer \
+            /tmp/neu/printpi-slicer/resources/profiles/BBL ergebnis/spuelen /tmp/alt/printpi-slicer/printpi-slicer
+          cat ergebnis/spuelen/spuel.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: spuelen
+          path: ergebnis/spuelen/
+          retention-days: 30
