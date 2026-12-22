@@ -143,6 +143,11 @@ std::vector<std::string> setze_feinbereich(DuesenPlan &plan, Slic3r::Model &mode
 // Eine Zeile JSON mit plan.fein (Grundschicht, Feinschicht, Bereiche, Hinweis) für printpi.
 std::string feinbereich_json(const DuesenPlan &plan);
 
+// Projektwerte je Filament (filament_colour, filament_multi_colour, filament_colour_type, flush_volumes_vector/-matrix,
+// flush_multiplier) auf n Filamente auffüllen. Nötig für JEDEN Druck mit mehreren Filamenten, auch ohne Düsenplan
+// (X1C, P1S, A1, H2D): Bambu zählt die Filamente über filament_colour.
+void ergaenze_projekt_je_filament(Slic3r::DynamicPrintConfig &cfg, size_t n);
+
 // Lesbarer Plan (Düsen, Zuordnung, erwartete Schichthöhen je Düse) für stderr.
 std::string plan_text(const DuesenPlan &plan, const Slic3r::DynamicPrintConfig &cfg);
 
