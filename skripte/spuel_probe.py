@@ -35,6 +35,16 @@ DRUCKER = {
     "X1C_ein_filament": (X1C, 1, None),
     "X1C_zwei_filamente": (X1C, 2, None),
 }
+# H3C/P3C (Werkzeugwechsler): beide Filamente auf einer Düse (Plan) und ohne Plan
+for _m in ("H3C", "P3C"):
+    _p = (f"Bambu Lab {_m} 0.4 nozzle", f"0.20mm Standard @BBL {_m}", f"Bambu PLA Basic @BBL {_m}")
+    DRUCKER[f"{_m}_eine_duese"] = (_p, 2, {"modus": "je_filament",
+                                           "duesen": [{"seite": "links", "platz": 0, "durchmesser": 0.4}],
+                                           "filamente": [0, 0]})
+    DRUCKER[f"{_m}_ohne_plan"] = (_p, 2, None)
+# Nur bestimmte Drucker (Umgebung NUR="H3C_eine_duese P3C_eine_duese"), sonst alle
+if os.environ.get("NUR"):
+    DRUCKER = {k: v for k, v in DRUCKER.items() if k in os.environ["NUR"].split()}
 
 
 def quader(b, t, h, x=0, y=0, z=0):
