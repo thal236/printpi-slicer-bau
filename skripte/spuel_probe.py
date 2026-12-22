@@ -46,12 +46,16 @@ SAEULE_PLATTE = [(8, 8, 10, 11, 11, 0), (30, 30, 2, 0, 0, 10)]  # Pilz: Säule +
 MODELLE = {
     "zwei": [([(30, 30, 10, 0, 0, 0)], 60, 90, 1), ([(30, 30, 10, 0, 0, 0)], 120, 90, 2)],
     "pilz": [(SAEULE_PLATTE, 60, 90, 1), (SAEULE_PLATTE, 120, 90, 2)],
+    # dazu ein Spülobjekt (Opferteil, Filament 1): nur dieses bekommt flush_into_objects
+    "zwei_opfer": [([(30, 30, 10, 0, 0, 0)], 60, 90, 1), ([(30, 30, 10, 0, 0, 0)], 120, 90, 2),
+                   ([(20, 20, 10, 0, 0, 0)], 90, 140, 1)],
 }
 
 
 def modell_3mf(ziel, objekte, objekt_werte=None, projekt=None):
     """Je Objekt Filament in model_settings.config (wie Bambu Studio), Lage über das <item>. projekt: Werte für
-    Metadata/project_settings.config (JSON wie Bambu, Vektoren als Liste von Texten)."""
+    Metadata/project_settings.config (JSON wie Bambu, Vektoren als Liste von Texten). objekt_werte: ein dict für alle
+    Objekte oder eine Liste (je Objekt ein dict)."""
     res, items, einst = [], [], []
     for i, (teile, x, y, fil) in enumerate(objekte, start=1):
         v, tr = [], []
@@ -64,7 +68,8 @@ def modell_3mf(ziel, objekte, objekt_werte=None, projekt=None):
         res.append(f'<object id="{i}" type="model"><mesh><vertices>{vs}</vertices><triangles>{ts}</triangles>'
                    f'</mesh></object>')
         items.append(f'<item objectid="{i}" transform="1 0 0 0 1 0 0 0 1 {x} {y} 0" printable="1"/>')
-        zusatz = "".join(f'    <metadata key="{k}" value="{w}"/>\n' for k, w in (objekt_werte or {}).items())
+        ow = objekt_werte[i - 1] if isinstance(objekt_werte, list) else (objekt_werte or {})
+        zusatz = "".join(f'    <metadata key="{k}" value="{w}"/>\n' for k, w in ow.items())
         einst.append(f'  <object id="{i}">\n    <metadata key="name" value="teil_{i}"/>\n'
                      f'    <metadata key="extruder" value="{fil}"/>\n{zusatz}  </object>\n')
     modell = ('<?xml version="1.0" encoding="UTF-8"?>\n<model unit="millimeter" xml:lang="en-US" '
@@ -95,24 +100,37 @@ def flach(profile, typ, name, aus):
     return r.returncode == 0, (r.stdout + r.stderr)[-300:]
 
 
-def auswerten(text):
+def auswerten(text, debug=None):
+    """Schacht = Extrusion im Werkzeugwechsel (zwischen M620 S<n>A und M621 S<n>A, dort spült Bambu in den Schacht).
+    Turm-Lage aus Extrusion mit Rolle Turm innerhalb „; WIPE_TOWER_START“ … „; WIPE_TOWER_END“ (falls vorhanden)."""
     wechsel = turm = 0
     turm_e = schacht_e = 0.0
     xs, ys = [], []
     x = y = None
     im_turm = im_spuelen = False
-    for z in text.splitlines():
+    zeilen = text.splitlines()
+    mit_marken = any(z.startswith("; WIPE_TOWER_START") for z in zeilen)
+    im_block = not mit_marken
+    marken = {}
+    for z in zeilen:
+        if debug is not None and z.startswith(";"):
+            w = z[1:].strip().split(" ")[0].split(":")[0][:30]
+            marken[w] = marken.get(w, 0) + 1
+        if z.startswith("; WIPE_TOWER_START"):
+            im_block = True
+        elif z.startswith("; WIPE_TOWER_END"):
+            im_block = False
         if z.startswith("; FEATURE:"):
             im_turm = "tower" in z.lower()
             turm += im_turm
             continue
-        if z.startswith("; FLUSH_START"):
-            im_spuelen = True
-        elif z.startswith("; FLUSH_END"):
-            im_spuelen = False
-        m = re.match(r"M620 S(\d+)A", z)
-        if m and int(m.group(1)) < 255:
-            wechsel += 1
+        m = re.match(r"M62([01]) S(\d+)A", z)
+        if m and int(m.group(2)) < 255:
+            if m.group(1) == "0":
+                wechsel += 1
+                im_spuelen = True
+            else:
+                im_spuelen = False
             continue
         if not (z.startswith("G1 ") or z.startswith("G0 ") or z.startswith("G2 ") or z.startswith("G3 ")):
             continue
@@ -126,16 +144,25 @@ def auswerten(text):
         if e > 0:
             if im_spuelen:
                 schacht_e += e
-            elif im_turm and x is not None and y is not None:
+            elif im_turm and im_block and x is not None and y is not None:
                 turm_e += e
                 xs.append(x)
                 ys.append(y)
     lage = [round(min(xs), 1), round(max(xs), 1), round(min(ys), 1), round(max(ys), 1)] if xs else None
+    if debug is not None:
+        with open(debug, "w", encoding="utf-8") as fh:
+            fh.write(f"Marken WIPE_TOWER: {mit_marken}\n")
+            for w, n in sorted(marken.items(), key=lambda t: -t[1])[:40]:
+                fh.write(f"{n:6d} ;{w}\n")
+            for i, z in enumerate(zeilen):
+                if z.startswith("; FEATURE:") and "tower" in z.lower():
+                    fh.write("\n".join(zeilen[max(0, i - 15):i + 40]) + "\n")
+                    break
     return {"werkzeugwechsel": wechsel, "turm_abschnitte": turm, "turm_mm": round(turm_e, 1),
             "schacht_mm": round(schacht_e, 1), "turm_lage": lage}
 
 
-def slicen(binr, profile, profile_drucker, prozess, nfil, plan_datei, modell, aus, log, flag):
+def slicen(binr, profile, profile_drucker, prozess, nfil, plan_datei, modell, aus, log, flag, debug=None):
     ma, _, fi = profile_drucker
     args = [binr, "--profile-dir", profile, "--machine", ma, "--process", prozess]
     for _ in range(nfil):
@@ -153,14 +180,16 @@ def slicen(binr, profile, profile_drucker, prozess, nfil, plan_datei, modell, au
             rc = "Zeit"
     text = open(log, encoding="utf-8", errors="replace").read()
     fil = re.search(r"Filament: (\d+(?:\.\d+)?) mm", text)
+    tf = re.search(r"^Turm: (\S+) (\S+) (\S+) (\S+)$", text, re.M)
     erg = {"exit": rc, "filament_mm": float(fil.group(1)) if fil else None,
            "hinweise": [z.strip()[:220] for z in text.splitlines()
-                        if re.search(r"(?i)projektwert|ungültige|warnung|FEHLER|hinweis: --projekt", z)][:6]}
+                        if re.search(r"(?i)projektwert|ungültige|warnung|FEHLER|hinweis: (--projekt|turm)", z)][:6],
+           "turm_flaeche": [float(v) for v in tf.groups()] if tf else None}
     if rc == 0 and os.path.exists(aus):
         with zipfile.ZipFile(aus) as z:
             g = sorted(n for n in z.namelist() if n.endswith(".gcode"))
             if g:
-                erg.update(auswerten(z.read(g[0]).decode("utf-8", "replace")))
+                erg.update(auswerten(z.read(g[0]).decode("utf-8", "replace"), debug))
     return erg
 
 
@@ -168,9 +197,12 @@ def faelle(bett, turm):
     """Fälle: (Name, Option, Weg, Modell, Prozess-Abweichungen, Objektwerte, Projektwerte 3MF, --projekt-aus-3mf).
     bett = (min_x, max_x, min_y, max_y); turm = (Breite, Tiefe) aus dem Bezugslauf (Turm-Lage)."""
     bx0, bx1, by0, by1 = bett
-    tb, tt = turm
-    hx, hy = round(bx0 + 15, 1), round(by1 - tt - 15, 1)  # hinten links (Rand 15 mm)
-    rx, ry = round(bx1 - tb - 15, 1), hy  # hinten rechts
+    tx0, tx1, ty0, ty1, wx, wy = turm  # Turm-Fläche im Bezugslauf und die Position dort (wipe_tower_x/y)
+    tb, tt = tx1 - tx0, ty1 - ty0
+    rand = 5.0
+    # Position so wählen, dass die Fläche (mit Rand und Versatz zur gesetzten Ecke) rand mm vor der Bettkante endet
+    hx, hy = round(wx, 1), round(by1 - rand - (ty1 - wy), 1)  # hinten links (x wie Standard)
+    rx, ry = round(bx1 - rand - (tx1 - wx), 1), hy  # hinten rechts
     aus = {"enable_prime_tower": "0"}
     return [
         ("B_an", "Bezug", "–", "zwei", {}, {}, None, False),
@@ -182,8 +214,11 @@ def faelle(bett, turm):
          dict(aus, flush_into_infill="1"), {}, None, False),
         ("I_aus_objekt", "Spülen ins Infill", "Objektwert, Turm aus", "zwei", aus, {"flush_into_infill": "1"},
          None, False),
-        ("O_prozess", "Spülen ins Objekt", "Prozessdatei", "zwei", {"flush_into_objects": "1"}, {}, None, False),
-        ("O_objekt", "Spülen ins Objekt", "Objektwert", "zwei", {}, {"flush_into_objects": "1"}, None, False),
+        ("O_prozess", "Spülen ins Objekt", "Prozessdatei (alle Teile!)", "zwei", {"flush_into_objects": "1"}, {},
+         None, False),
+        ("O_bezug", "Spülen ins Objekt", "Bezug mit Spülobjekt, ohne Wert", "zwei_opfer", {}, {}, None, False),
+        ("O_opfer", "Spülen ins Objekt", "Objektwert nur am Spülobjekt", "zwei_opfer", {},
+         [{}, {}, {"flush_into_objects": "1"}], None, False),
         ("S_bezug", "Spülen in Stützen", "Bezug Stützen an (Standard flush_into_support=1)", "pilz",
          {"enable_support": "1"}, {}, None, False),
         ("S_prozess0", "Spülen in Stützen", "Prozessdatei = 0", "pilz",
@@ -217,7 +252,7 @@ def faelle(bett, turm):
          {"wipe_tower_x": [str(rx)], "wipe_tower_y": [str(ry)]}, True),
         ("T_aussen", "Turm nach hinten", "Prozessdatei y=bett+50 (ungültig)", "zwei",
          {"wipe_tower_x": [str(hx)], "wipe_tower_y": [str(round(by1 + 50, 1))]}, {}, None, False),
-        ("T_mitte", "Turm nach hinten", "Prozessdatei Bettmitte (auf den Objekten)", "zwei",
+        ("T_mitte", "Turm nach hinten", "Prozessdatei Bettmitte (auf den Objekten, ungültig)", "zwei",
          {"wipe_tower_x": [str(round((bx0 + bx1) / 2 - tb / 2, 1))],
           "wipe_tower_y": [str(round((by0 + by1) / 2 - tt / 2, 1))]}, {}, None, False),
     ]
@@ -246,7 +281,11 @@ def main():
         if plan:
             plan_datei = os.path.join(d, "plan.json")
             json.dump(plan, open(plan_datei, "w", encoding="utf-8"))
-        turm = (35.0, 35.0)  # bis zur Messung im Bezugslauf
+        wx0 = float(str(grund.get("wipe_tower_x", ["15"])[0] if isinstance(grund.get("wipe_tower_x"), list)
+                        else grund.get("wipe_tower_x", 15)))
+        wy0 = float(str(grund.get("wipe_tower_y", ["220"])[0] if isinstance(grund.get("wipe_tower_y"), list)
+                        else grund.get("wipe_tower_y", 220)))
+        turm = (wx0, wx0 + 60, wy0, wy0 + 30, wx0, wy0)  # bis zur Messung im Bezugslauf
         liste = faelle(bett, turm)
         i = 0
         while i < len(liste):
@@ -262,29 +301,34 @@ def main():
                 if pn == "alt" and flag:
                     continue  # altes Programm kennt --projekt-aus-3mf nicht
                 aus = os.path.join(d, f"{name}.{pn}.gcode.3mf")
+                dbg = os.path.join(d, f"{name}.{pn}.gcode-auszug.txt") if name == "B_an" else None
                 erg = slicen(pbin, profile, prof, pd, nfil, plan_datei, mpfad, aus,
-                             os.path.join(d, f"{name}.{pn}.log"), flag)
+                             os.path.join(d, f"{name}.{pn}.log"), flag, dbg)
+                if dbg and os.path.exists(dbg) and kurz == "H2C_eine_duese" and pn == "neu":
+                    print(open(dbg, encoding="utf-8").read()[:6000], flush=True)
                 erg.update({"drucker": kurz, "fall": name, "option": option, "weg": weg, "programm": pn,
                             "bett": bett})
                 ergebnisse.append(erg)
                 print(f"== {kurz} {name} ({pn}): Exit {erg['exit']}, {erg.get('filament_mm')} mm, "
+                      f"{erg.get('werkzeugwechsel', '-')} Wechsel, Fläche {erg.get('turm_flaeche')}, "
                       f"Turm {erg.get('turm_abschnitte', '-')} / {erg.get('turm_mm', '-')} mm, "
                       f"Schacht {erg.get('schacht_mm', '-')} mm, Lage {erg.get('turm_lage')}", flush=True)
-                if name == "B_an" and pn == "neu" and erg.get("turm_lage"):
-                    x0, x1, y0, y1 = erg["turm_lage"]
-                    turm = (round(x1 - x0 + 2, 1), round(y1 - y0 + 2, 1))
+                if name == "B_an" and pn == "neu" and erg.get("turm_flaeche"):
+                    turm = tuple(erg["turm_flaeche"]) + (wx0, wy0)
                     liste = liste[:i + 1] + faelle(bett, turm)[i + 1:]
             i += 1
     kopf = ["| Drucker | Fall | Option | Weg | Programm | Exit | Filament mm | Wechsel | Turm-Abschnitte | Turm mm | "
-            "Schacht mm | Turm X min–max / Y min–max | Hinweise |", "|" + "---|" * 13]
+            "Schacht mm | Turm-Extrusion X / Y | Turm-Fläche (Programm) X / Y | Hinweise |", "|" + "---|" * 14]
     zeilen = list(kopf)
     for e in ergebnisse:
         lage = e.get("turm_lage")
         lage_t = f"{lage[0]}–{lage[1]} / {lage[2]}–{lage[3]}" if lage else "–"
+        tf = e.get("turm_flaeche")
+        tf_t = f"{tf[0]}–{tf[1]} / {tf[2]}–{tf[3]}" if tf else "–"
         zeilen.append(f"| {e['drucker']} | {e['fall']} | {e.get('option', '')} | {e.get('weg', '')} | "
                       f"{e['programm']} | {e['exit']} | {e.get('filament_mm') or '-'} | "
                       f"{e.get('werkzeugwechsel', '-')} | {e.get('turm_abschnitte', '-')} | {e.get('turm_mm', '-')} | "
-                      f"{e.get('schacht_mm', '-')} | {lage_t} | "
+                      f"{e.get('schacht_mm', '-')} | {lage_t} | {tf_t} | "
                       f"{'; '.join(e.get('hinweise') or []).replace('|', '/')[:300]} |")
     betten = sorted({(e['drucker'], tuple(e['bett'])) for e in ergebnisse if 'bett' in e})
     zeilen.append("")
