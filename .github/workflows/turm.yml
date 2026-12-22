@@ -1,0 +1,51 @@
+# Turm-Probe (T94 printpi, E61): mehrfarbig ohne Reinigungsturm slicen, je Drucker (X1C, P1S, A1, H2D, H2C).
+# Nimmt das schlanke Programm des Release, kein Neubau. Auswertung: skripte/turm_probe.py.
+name: turm
+
+on:
+  push:
+    branches: [claude/t94-probe]
+    paths: [".github/workflows/turm.yml", "skripte/turm_probe.py"]
+  workflow_dispatch:
+    inputs:
+      bau_lauf:
+        description: Statt Release v02.09.02.65-pp4 das Programm eines bau.yml-Laufs (Run-ID, Artefakt programm-schlank)
+        default: ""
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  probe:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Programm holen
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          LAUF: ${{ inputs.bau_lauf || '' }}
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/rel /tmp/schlank
+          if [ -n "$LAUF" ]; then
+            gh run download "$LAUF" -R "$REPO" -n programm-schlank -D /tmp/rel
+            tar -C /tmp/schlank -xJf "$(find /tmp/rel -name paket2.tar.xz | head -1)"
+          else
+            gh release download v02.09.02.65-pp4 -R "$REPO" -p '*schlank-arm64.tar.xz' -D /tmp/rel
+            tar -C /tmp/schlank -xJf /tmp/rel/*schlank-arm64.tar.xz
+          fi
+          ldd /tmp/schlank/printpi-slicer/printpi-slicer | grep 'not found' || echo "alle Bibliotheken gefunden"
+      - name: Proben
+        run: |
+          python3 -I skripte/turm_probe.py /tmp/schlank/printpi-slicer/printpi-slicer \
+            /tmp/schlank/printpi-slicer/resources/profiles/BBL ergebnis/turm
+          cat ergebnis/turm/turm.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: turm
+          path: ergebnis/turm/
+          retention-days: 30
