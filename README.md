@@ -57,6 +57,12 @@ Herunterladen, nur als Ergebnis der Bau-Läufe unter *Actions* (90 Tage).
 Dieses Repo enthält nur Bau- und Messskripte. Bambu Studio ist eine Marke von Bambu Lab; dieses Projekt gehört nicht
 zu Bambu Lab.
 
+## Mehrfarbig ohne Düsenplan (X1C, P1S, A1, H2D)
+
+- Bis pp4 brach `printpi-slicer` mit 2+ Filamenten ohne `--duesen` ab (Exit 7 „grouping result does not cover
+  filament 1“, H2D Absturz). Ab diesem Stand füllt es die Projektwerte je Filament selbst auf; printpi gibt nur je
+  Filament ein `--filament`. Ursache, Parameter und Belegläufe: `docs/MEHRFARBIG_EINEXTRUDER.md`.
+
 ## T86 / pp4 Düsen am H2C
 
 - **pp4 Düsen-Mix** (im Release, am Gerät noch zu prüfen): verschiedene Größen und Typen (Standard/High Flow) in einem
