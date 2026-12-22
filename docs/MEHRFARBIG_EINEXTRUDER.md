@@ -80,6 +80,11 @@ printpi-slicer --profile-dir resources/profiles/BBL \
 
 Grenzen (bewusst so gelassen):
 
+- **H2D ohne Düsenplan:** slict jetzt, aber Bambus Gruppierung legt beide Filamente auf **dieselbe** Düse
+  (`group_id` 0 für beide in `slice_info.config`, 52 Wechsel). Bambu Studio würde je nach AMS-Belegung auf beide
+  Seiten verteilen; dafür fehlt `printpi-slicer` die AMS-Angabe (`extruder_ams_count`). Für Autoprint am H2D am Gerät
+  prüfen oder später eine Zuordnung je Seite anbieten (wie `--duesen` beim H2C).
+
 - Die Spülmengen sind Bambus Standardwerte (280 mm³ je Wechsel), **nicht** nach Farbe berechnet wie in Bambu Studio
   (dort aus den Farben der Spulen). Für helle → dunkle Wechsel reicht das, dunkel → hell kann es knapp sein. Wenn
   printpi das genauer will, bräuchte `printpi-slicer` eine Eingabe für Farben/Spülmatrix (später).
@@ -92,9 +97,9 @@ Grenzen (bewusst so gelassen):
 |---|---|---|
 | 49883908112 (16.12., Zweig `claude/t94-probe`, `turm.yml`) | Release pp4 | X1C/P1S/A1 mehrfarbig Exit 7 (Text abgeschnitten), H2D Signal 11, H2C mit Plan geht |
 | 51141228992 (22.12., `mehrfarbig.yml`) | Release pp4 | voller Text: `grouping result does not cover filament 1 (old=2 new=1 used=2)` bei X1C, P1S, A1 (mit/ohne Turm); einfarbig Exit 0; H2C mit Plan Exit 0 (Turm an/aus); H2D 2 Filamente Signal 11 im Gruppier-Code (gdb); H2D mit Plan Exit 6 (Plan nur H2C) |
-| BAU_LAUF (bau.yml auf diesem Zweig) | korrigiertes `printpi-slicer` | Bau + Vergleich mit pp3 + Düsenfälle |
-| PROBE_LAUF (`mehrfarbig.yml` mit `bau_lauf`) | korrigiert | ERGEBNIS_MEHRFARBIG |
-| TURM_LAUF (`turm.yml` mit `bau_lauf`, gleiches Skript wie 16.12.) | korrigiert | ERGEBNIS_TURM |
+| 51141619870 (`bau.yml`, PR #11, Commit 0227e84) | korrigiertes `printpi-slicer` | Bau aller Varianten grün; Vergleich mit pp3 „gleich“ (einfarbige Drucke und H2C-Düsenpläne unverändert; H2C mehrfarbig ohne Plan weiter sauber Exit 9); Düsenfälle P1–P6/U1–U3 ok. Urteil „abweichend“ gegenüber `voll` wie in jedem Lauf (Bambu slict nicht deterministisch, gleiches Bild wie Lauf 49850907789 auf main) |
+| 51152378577 (`mehrfarbig.yml`, `bau_lauf` 51141619870) | korrigiert | X1C, P1S, A1: 2 Filamente Exit 0, 51 Werkzeugwechsel, Turm an 100 / aus 0 Abschnitte, `slice_info` mit 2 Filamenten; einfarbig unverändert (gleiche Filamentlänge wie pp4). H2C mit Plan Exit 0 (52 Wechsel). **H2D ohne Plan jetzt Exit 0** (52 Wechsel, kein Absturz mehr); H2D mit Plan Exit 6 wie vorgesehen |
+| 51152384063 (`turm.yml`, `bau_lauf` 51141619870, gleiches Skript wie 16.12.) | korrigiert | alle 5 Läufe × 3 Modelle Exit 0 bei X1C, P1S, A1, H2D, H2C (zwei Düsen / eine Düse); Turm aus = 0 Turm-Abschnitte, Spülen ins Infill und Faktor 0,5 gehen; X1C mit 1 Filament: 1 Wechsel. Nur `H2D_plan` Exit 6 (Plan nur für H2C) |
 
 Workflows: `.github/workflows/mehrfarbig.yml` (Skript `skripte/mehrfarbig_probe.py`: volle Fehlermeldung,
 Bambu-Log, gdb-Spur bei Absturz) und `.github/workflows/turm.yml` (Skript `skripte/turm_probe.py`, unverändert
