@@ -79,6 +79,15 @@ zu Bambu Lab.
   dem neuen Programm und vergleicht inhaltlich (`skripte/pp3_vergleich.py`: Schichten, Filament ±0,5 %, Druckzeit ±1 %,
   Düsenzuordnung, Werkzeugwechsel, Temperatur- und Startbefehle; Bambu slict den H2C nicht deterministisch).
 
+## Spül-Optionen und Turm-Position (Zweig `claude/spuel-optionen`, noch in keinem Release)
+
+- Spülmengen-Faktor (`flush_multiplier`) und Turm-Position (`wipe_tower_x/y`) sind Projektwerte. `printpi-slicer`
+  nimmt sie jetzt aus der `--process`-Datei an (früher als „ungültige Schlüssel“ verworfen) oder mit
+  `--projekt-aus-3mf` aus `Metadata/project_settings.config`. Merktext `printpi-projektwerte-v1`.
+- Mit Turm: stdout-Zeile `Turm: x0 x1 y0 y1`; gesetzter Turm auf einem Teil oder neben dem Bett = Exit 6.
+- Spülen ins Infill/Objekt/Stützen ging schon (Prozess- oder Objektwert), wirkt aber nur mit Turm; ins Objekt nur
+  an einem eigenen Spülobjekt. Belege und Werte: `docs/SPUEL_OPTIONEN.md`, Probe `spuelen.yml`.
+
 ## Versionen und Aktualität
 
 - Version = `<Bambu-Studio-Tag>-pp<N>`, z. B. `v02.09.02.65-pp1`. Der Tag nennt das Original, `ppN` zählt unsere
