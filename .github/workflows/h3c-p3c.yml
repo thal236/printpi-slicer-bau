@@ -1,0 +1,62 @@
+# Probe H3C/P3C (Werkzeugwechsler) mit dem schlanken Programm eines Release oder bau-Laufs: mehrfarbig (1 und 2
+# Filamente, ohne Plan, Plan eine/zwei Düsen, Turm an/aus) und Spül-Optionen. Nur Slicen, kein Druck.
+name: h3c-p3c
+
+on:
+  workflow_dispatch:
+    inputs:
+      release:
+        description: Release-Tag des schlanken Programms
+        default: v02.09.02.65-pp5
+      bau_lauf:
+        description: Statt Release das Artefakt eines bau.yml-Laufs (Run-ID), leer = Release
+        default: ""
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  probe:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - name: Programm holen
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          REL: ${{ inputs.release }}
+          LAUF: ${{ inputs.bau_lauf }}
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/rel /tmp/schlank
+          if [ -n "$LAUF" ]; then
+            gh run download "$LAUF" -R "$REPO" -n programm-schlank -D /tmp/rel
+            tar -C /tmp/schlank -xJf "$(find /tmp/rel -name paket2.tar.xz | head -1)"
+          else
+            gh release download "$REL" -R "$REPO" -p '*schlank-arm64.tar.xz' -D /tmp/rel
+            tar -C /tmp/schlank -xJf /tmp/rel/*schlank-arm64.tar.xz
+          fi
+          B=$(find /tmp/schlank -type f -name printpi-slicer | head -1)
+          chmod +x "$B"
+          "$B" --version
+          echo "B=$B" >> "$GITHUB_ENV"
+          echo "P=$(dirname "$B")/resources/profiles/BBL" >> "$GITHUB_ENV"
+      - name: Mehrfarbig
+        run: |
+          python3 -I skripte/mehrfarbig_probe.py "$B" "$P" ergebnis/mehrfarbig H3C H3C_plan_eine H3C_plan_zwei P3C P3C_plan_eine P3C_plan_zwei
+          { echo "## Mehrfarbig"; cat ergebnis/mehrfarbig/mehrfarbig.md; } >> "$GITHUB_STEP_SUMMARY"
+      - name: Spülen
+        if: always()
+        env:
+          NUR: "H3C_eine_duese H3C_ohne_plan P3C_eine_duese P3C_ohne_plan"
+        run: |
+          python3 -I skripte/spuel_probe.py "$B" "$P" ergebnis/spuelen
+          { echo "## Spülen"; cat ergebnis/spuelen/spuel.md; } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: h3c-p3c
+          path: ergebnis/
+          retention-days: 30

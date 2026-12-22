@@ -68,6 +68,13 @@ DRUCKER = {
     "H2D": ("Bambu Lab H2D 0.4 nozzle", "0.20mm Standard @BBL H2D", "Bambu PLA Basic @BBL H2D", None),
     "H2D_plan": ("Bambu Lab H2D 0.4 nozzle", "0.20mm Standard @BBL H2D", "Bambu PLA Basic @BBL H2D", PLAN_ZWEI),
 }
+# H3C/P3C (Werkzeugwechsler, im Profil 1 Extruder mit Düsenlager 9 bzw. 7): ohne Plan, Plan eine Düse, Plan zwei Düsen
+PLAN_EINE = {"modus": "je_filament", "duesen": [{"seite": "links", "platz": 0, "durchmesser": 0.4}], "filamente": [0, 0]}
+for _m in ("H3C", "P3C"):
+    _p = (f"Bambu Lab {_m} 0.4 nozzle", f"0.20mm Standard @BBL {_m}", f"Bambu PLA Basic @BBL {_m}")
+    DRUCKER[_m] = (*_p, None)
+    DRUCKER[f"{_m}_plan_eine"] = (*_p, PLAN_EINE)
+    DRUCKER[f"{_m}_plan_zwei"] = (*_p, PLAN_ZWEI)
 MODELLE = {
     "einfarbig": ([(30, 30, 10, 90, 90, 1)], 1),
     "zwei_objekte": ([(30, 30, 10, 60, 90, 1), (30, 30, 10, 120, 90, 2)], 2),
