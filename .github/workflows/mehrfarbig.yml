@@ -1,0 +1,62 @@
+# Mehrfarbig-Probe Ein-Extruder (X1C, P1S, A1; Gegenprobe H2C, H2D): volle Fehlermeldung, Gruppierungs-Log, gdb-Spur.
+# Nimmt das schlanke Programm eines Release (Eingabe `release`) oder eines Bau-Laufs (Eingabe `bau_lauf`, Artefakt
+# printpi-slicer-schlank*). Auswertung: skripte/mehrfarbig_probe.py.
+name: mehrfarbig
+
+on:
+  push:
+    branches: [claude/mehrfarbig-einextruder]
+    paths: [".github/workflows/mehrfarbig.yml", "skripte/mehrfarbig_probe.py"]
+  workflow_dispatch:
+    inputs:
+      release:
+        description: Release-Tag des schlanken Programms
+        default: v02.09.02.65-pp4
+      bau_lauf:
+        description: Statt Release das Artefakt eines bau.yml-Laufs (Run-ID), leer = Release
+        default: ""
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  probe:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: Programm holen
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          REL: ${{ inputs.release || 'v02.09.02.65-pp4' }}
+          LAUF: ${{ inputs.bau_lauf || '' }}
+        run: |
+          set -euo pipefail
+          sudo apt-get install -y -q gdb >/dev/null 2>&1 || echo "gdb nicht installiert"
+          mkdir -p /tmp/rel /tmp/schlank
+          if [ -n "$LAUF" ]; then
+            gh run download "$LAUF" -R "$REPO" -p 'printpi-slicer-schlank*' -D /tmp/rel
+            find /tmp/rel -maxdepth 3 | head -20
+            T=$(find /tmp/rel -name '*schlank*.tar.xz' | head -1)
+            if [ -n "$T" ]; then tar -C /tmp/schlank -xJf "$T"; else cp -r /tmp/rel/*/. /tmp/schlank/; fi
+          else
+            gh release download "$REL" -R "$REPO" -p '*schlank-arm64.tar.xz' -D /tmp/rel
+            tar -C /tmp/schlank -xJf /tmp/rel/*schlank-arm64.tar.xz
+          fi
+          B=$(find /tmp/schlank -type f -name printpi-slicer | head -1)
+          chmod +x "$B"
+          echo "B=$B" >> "$GITHUB_ENV"
+          echo "P=$(dirname "$B")/resources/profiles/BBL" >> "$GITHUB_ENV"
+          ldd "$B" | grep 'not found' || echo "alle Bibliotheken gefunden"
+      - name: Proben
+        run: |
+          python3 -I skripte/mehrfarbig_probe.py "$B" "$P" ergebnis/mehrfarbig
+          cat ergebnis/mehrfarbig/mehrfarbig.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mehrfarbig
+          path: ergebnis/mehrfarbig/
+          retention-days: 30
