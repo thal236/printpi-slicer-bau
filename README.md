@@ -60,7 +60,7 @@ zu Bambu Lab.
 ## Mehrfarbig ohne Düsenplan (X1C, P1S, A1, H2D)
 
 - Bis pp4 brach `printpi-slicer` mit 2+ Filamenten ohne `--duesen` ab (Exit 7 „grouping result does not cover
-  filament 1“, H2D Absturz). Ab diesem Stand füllt es die Projektwerte je Filament selbst auf; printpi gibt nur je
+  filament 1“, H2D Absturz). Ab pp5 füllt es die Projektwerte je Filament selbst auf; printpi gibt nur je
   Filament ein `--filament`. Ursache, Parameter und Belegläufe: `docs/MEHRFARBIG_EINEXTRUDER.md`.
 
 ## T86 / pp4 Düsen am H2C
@@ -79,12 +79,13 @@ zu Bambu Lab.
   dem neuen Programm und vergleicht inhaltlich (`skripte/pp3_vergleich.py`: Schichten, Filament ±0,5 %, Druckzeit ±1 %,
   Düsenzuordnung, Werkzeugwechsel, Temperatur- und Startbefehle; Bambu slict den H2C nicht deterministisch).
 
-## Spül-Optionen und Turm-Position (Zweig `claude/spuel-optionen`, noch in keinem Release)
+## Spül-Optionen und Turm-Position (ab pp5)
 
 - Spülmengen-Faktor (`flush_multiplier`) und Turm-Position (`wipe_tower_x/y`) sind Projektwerte. `printpi-slicer`
   nimmt sie jetzt aus der `--process`-Datei an (früher als „ungültige Schlüssel“ verworfen) oder mit
   `--projekt-aus-3mf` aus `Metadata/project_settings.config`. Merktext `printpi-projektwerte-v1`.
-- Mit Turm: stdout-Zeile `Turm: x0 x1 y0 y1`; gesetzter Turm auf einem Teil oder neben dem Bett = Exit 6.
+- Mit Turm: stdout-Zeile `Turm: x0 x1 y0 y1`; gesetzter Turm auf einem Teil oder über den Bettrand = Exit 6,
+  Turm-Ecke neben dem Bett oder Faktor außerhalb 0 … 3 = Exit 2.
 - Spülen ins Infill/Objekt/Stützen ging schon (Prozess- oder Objektwert), wirkt aber nur mit Turm; ins Objekt nur
   an einem eigenen Spülobjekt. Belege und Werte: `docs/SPUEL_OPTIONEN.md`, Probe `spuelen.yml`.
 
