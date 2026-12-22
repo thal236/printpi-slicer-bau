@@ -3,6 +3,9 @@
 name: h3c-p3c
 
 on:
+  push:
+    branches: [claude/h3c-p3c-probe]
+    paths: [".github/workflows/h3c-p3c.yml", "skripte/mehrfarbig_probe.py", "skripte/spuel_probe.py"]
   workflow_dispatch:
     inputs:
       release:
@@ -26,8 +29,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
-          REL: ${{ inputs.release }}
-          LAUF: ${{ inputs.bau_lauf }}
+          REL: ${{ inputs.release || 'v02.09.02.65-pp5' }}
+          # Push: Programm aus dem pp5-Bau-Lauf auf main (51181892326)
+          LAUF: ${{ github.event_name == 'push' && '51181892326' || inputs.bau_lauf }}
         run: |
           set -euo pipefail
           mkdir -p /tmp/rel /tmp/schlank
