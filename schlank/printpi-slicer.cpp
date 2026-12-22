@@ -655,7 +655,14 @@ int lauf(int argc, char **argv)
     try {
         cfg = PresetBundle::construct_full_config(drucker, prozess_p, bundle.project_config, filament_p, true, std::nullopt, std::nullopt);
         cfg.normalize_fdm();
-        if (!plan) ergaenze_extruder(cfg, filament_p.size());
+        if (!plan) {
+            // Mehrere Filamente ohne Düsenplan (X1C, P1S, A1, H2D): Projektwerte je Filament (filament_colour,
+            // Spülmatrix) auffüllen. Sonst zählt Bambu nur 1 Filament – Exit 7 „grouping result does not cover
+            // filament 1 (old=2 new=1 used=2)“ bzw. Absturz am H2D (Mehrfarbig-Probe 22.12.2026, Lauf 51141228992).
+            // Ein Filament bleibt unverändert (gleicher G-Code wie pp4).
+            if (filament_p.size() > 1) printpi::ergaenze_projekt_je_filament(cfg, filament_p.size());
+            ergaenze_extruder(cfg, filament_p.size());
+        }
         // H2C (Düsenlager) mit mehreren Filamenten ohne Düsenplan: Bambu stürzt dabei ab (pp3 und pp4, core dump bei
         // „Detect overhangs for auto-lift“, 16.12.2026) – sauber abweisen.
         if (!plan && filament_p.size() > 1)
