@@ -117,8 +117,10 @@ def slicen(binr, ziel, name, m, modell, plan, turm_aus):
     prozess = pr
     if turm_aus:
         pd = os.path.join(ziel, f"{name}_prozess.json")
-        subprocess.run([sys.executable, "-I", "skripte/profil_flach.py", profile, "process", pr, pd], check=True,
-                       capture_output=True)
+        r = subprocess.run([sys.executable, "-I", "skripte/profil_flach.py", profile, "process", pr, pd], check=False,
+                           capture_output=True, text=True)
+        if r.returncode != 0:
+            return {"exit": "Profil", "fehler": [f"FEHLER profil_flach: {r.stderr[-200:]}"], "hinweise": [], "t65535": False}
         p = json.load(open(pd, encoding="utf-8"))
         p["enable_prime_tower"] = "0"
         json.dump(p, open(pd, "w", encoding="utf-8"), indent=1)
