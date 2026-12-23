@@ -48,17 +48,17 @@ for M in ("H3C", "P3C"):
         (f"{M}_zwei_ohne_plan", M, "zwei", None, False, 0, 9, False),
         (f"{M}_zwei_ohne_plan_turm_aus", M, "zwei", None, True, 0, 9, False),
         (f"{M}_vier_ohne_plan", M, "vier", None, False, 0, 9, False),
-        (f"{M}_zwei_plan", M, "zwei", ww([0, 1], [0, 1]), False, 0, 6, False),
-        (f"{M}_zwei_plan_turm_aus", M, "zwei", ww([0, 1], [0, 1]), True, 0, 6, False),
-        (f"{M}_vier_plan", M, "vier", ww([0, 1, 2, 3]), False, 0, 6, False),
-        (f"{M}_vier_plan_luecken", M, "vier", ww([1, 3, 4, 6], [6, 4, 3, 1]), False, 0, 6, False),
-        (f"{M}_vier_ams_geteilt", M, "vier", ww([0, 2], [0, 0, 0, 2]), False, 0, 6, False),
-        (f"{M}_vier_auto", M, "vier", ww([0, 1, 2, 3], modus="auto_spuelen"), False, 0, 6, False),
+        (f"{M}_zwei_plan", M, "zwei", ww([0, 1], [0, 1]), False, 0, 2, False),
+        (f"{M}_zwei_plan_turm_aus", M, "zwei", ww([0, 1], [0, 1]), True, 0, 2, False),
+        (f"{M}_vier_plan", M, "vier", ww([0, 1, 2, 3]), False, 0, 2, False),
+        (f"{M}_vier_plan_luecken", M, "vier", ww([1, 3, 4, 6], [6, 4, 3, 1]), False, 0, 2, False),
+        (f"{M}_vier_ams_geteilt", M, "vier", ww([0, 2], [0, 0, 0, 2]), False, 0, 2, False),
+        (f"{M}_vier_auto", M, "vier", ww([0, 1, 2, 3], modus="auto_spuelen"), False, 0, 2, False),
         # Fehlerfälle (Exit 6): zwei Filamente auf einem Werkzeug ohne AMS, Platz außerhalb, rechte Seite, Mehrdurchmesser
-        (f"{M}_F_geteilt_ohne_ams", M, "zwei", ww([1], [1, 1]), False, 6, 6, False),
-        (f"{M}_F_platz_gross", M, "zwei", ww([0, 9]), False, 6, 6, False),
+        (f"{M}_F_geteilt_ohne_ams", M, "zwei", ww([1], [1, 1]), False, 6, 2, False),
+        (f"{M}_F_platz_gross", M, "zwei", ww([0, 9]), False, 6, 2, False),
         (f"{M}_F_rechts", M, "zwei", H2C_PLAN, False, 6, 6, False),
-        (f"{M}_F_mehrdurchmesser", M, "zwei", ww([0, 1], [0, 1], modus="mehrdurchmesser"), False, 6, 6, False),
+        (f"{M}_F_mehrdurchmesser", M, "zwei", ww([0, 1], [0, 1], modus="mehrdurchmesser"), False, 6, 2, False),
     ]
 # Gegenprobe: muss wie pp5 ausgehen
 FAELLE += [
@@ -144,6 +144,9 @@ def slicen(binr, ziel, name, m, modell, plan, turm_aus):
     erg = {"exit": rc, "fehler": [z for z in err.splitlines() if z.startswith("FEHLER")],
            "hinweise": [z for z in err.splitlines() if z.startswith(("Hinweis", "Warnung", "Düsenplan", "  "))][:30],
            "t65535": "T65535" in err}
+    if rc != 0:
+        # volle Meldung (z. B. Bambus Platzhalter-Parser: mehrere Zeilen mit „^“), ohne Fortschrittszeilen
+        erg["stderr_ende"] = [z for z in err.splitlines() if not re.match(r"^\d+% ", z)][-25:]
     m_f = re.search(r"Filament: ([\d.]+) mm, ([\d.]+) g", out)
     m_z = re.search(r"Druckzeit: (\d+) s", out)
     if m_f:
@@ -201,7 +204,9 @@ def main():
                       f"{e_neu.get('werkzeug_je_filament_gcode', '-')} | {gid or '-'} | {e_neu.get('filament_mm', '-')} | "
                       f"{e_neu.get('zeit_s', '-')} | {('ja' if wie else 'nein') if vergleich else '–'} | {' '.join(bem) or '–'} |")
         print(f"\n== {name}: neu Exit {e_neu['exit']} (soll {soll_neu}), pp5 Exit {e_alt['exit']}, ok={ok}", flush=True)
-        print("   neu: " + json.dumps({k: v for k, v in e_neu.items() if k != "hinweise"}, ensure_ascii=False, default=str))
+        for z in e_neu.get("stderr_ende", []):
+            print("   ! " + z[:400])
+        print("   neu: " + json.dumps({k: v for k, v in e_neu.items() if k not in ("hinweise", "stderr_ende")}, ensure_ascii=False, default=str))
         for h in e_neu["hinweise"]:
             print("   | " + h[:300])
         print("   pp5: " + json.dumps({k: e_alt.get(k) for k in ("exit", "fehler", "wechsel", "filament_mm", "zeit_s",
