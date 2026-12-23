@@ -72,7 +72,7 @@ struct Fehler : std::runtime_error {
 
 // Merktexte der Fähigkeiten, fest im Programm (printpi sucht sie im Programmtext oder in --version/--help).
 const char *const FAEHIGKEITEN[] = {"printpi-duesen-v1", printpi::MERKTEXT_DUESEN_GLEICH, printpi::MERKTEXT_DUESEN_MIX,
-                                    "printpi-projektwerte-v1"};
+                                    "printpi-projektwerte-v1", printpi::MERKTEXT_WERKZEUG};
 
 // Projektwerte (PresetBundle s_project_options), die printpi setzen darf. Sie stehen nicht im Prozessprofil; Bambu
 // Studio speichert sie im Projekt (project_settings.config). Spülmengen-Faktor je Extruder (Print.cpp: Spülmenge ×
@@ -125,7 +125,9 @@ void hilfe()
         "                      Düse, optional Teile aus eigenen Dateien (dann kein Modell nötig), Schichthöhe, Feinbereich.\n"
         "                      \"modus\": je_filament (Standard; gleiche Größe, eigene Düse je Filament), auto_spuelen\n"
         "                      (gleiche Größe, Bambu wählt mit wenig Spülen), mehrdurchmesser (mehrere Größen, nur\n"
-        "                      ausdrücklich). \"filamentweiche\": true = Track Switch eingebaut und bereit\n"
+        "                      ausdrücklich). \"filamentweiche\": true = Track Switch eingebaut und bereit.\n"
+        "                      Werkzeugwechsler (H3C/P3C): Düsen ohne \"seite\", \"platz\" = Werkzeug 0..8 (P3C 0..6),\n"
+        "                      \"filamente\" = Werkzeug je Filament; ohne --duesen wie das Bambu-CLI (alle Werkzeuge)\n"
         "  --log N             Protokollstufe 0..5 (Standard 1 = nur Fehler)\n"
         "  --version           Version und Fähigkeiten (Merktexte)\n"
         "  --help              diese Hilfe\n"
@@ -770,6 +772,14 @@ int lauf(int argc, char **argv)
             // Ein Filament bleibt unverändert (gleicher G-Code wie pp4).
             if (filament_p.size() > 1) printpi::ergaenze_projekt_je_filament(cfg, filament_p.size());
             ergaenze_extruder(cfg, filament_p.size());
+        }
+        // Werkzeugwechsler (H3C/P3C, ein Extruder mit Werkzeuglager) mit mehreren Filamenten ohne Düsenplan: wie das
+        // Bambu-Studio-CLI alle Plätze des Lagers als Standard-Werkzeuge annehmen und Bambu verteilen lassen (Auto For
+        // Flush). Welche Werkzeuge am Gerät stecken, weiß nur printpi – dafür --duesen (pp6).
+        if (!plan && filament_p.size() > 1 && is_single_ext_multi_nozzle(cfg)) {
+            plan = printpi::werkzeugplan_wie_bambu_cli(cfg);
+            boost::nowide::cerr << "Hinweis: Werkzeugwechsler ohne --duesen: wie Bambu-CLI alle " << plan->duesen.size()
+                                << " Werkzeuge (Standard), Auto For Flush" << std::endl;
         }
         // H2C (Düsenlager) mit mehreren Filamenten ohne Düsenplan: Bambu stürzt dabei ab (pp3 und pp4, core dump bei
         // „Detect overhangs for auto-lift“, 16.12.2026) – sauber abweisen.

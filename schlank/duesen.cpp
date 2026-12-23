@@ -81,7 +81,7 @@ int ganzzahl(const nlohmann::json &e, const char *name, int standard, int min, i
     return int(w);
 }
 
-std::string seite_text(int seite) { return seite == 0 ? "links" : "rechts"; }
+std::string seite_text(int seite) { return seite == 0 ? "links" : seite == 1 ? "rechts" : "ohne Seite"; }
 
 bool alle_gleich_gross(const std::vector<Duese> &duesen)
 {
@@ -208,13 +208,14 @@ DuesenPlan lese_duesenplan(const std::string &pfad)
         // ---- Düsen ----
         if (!j.contains("duesen") || !j["duesen"].is_array() || j["duesen"].empty())
             fehler("\"duesen\" fehlt oder ist leer");
-        int naechster_rechts = 1;
+        int naechster_rechts = 1, naechstes_werkzeug = 0;
         std::set<int> belegt;
         for (const auto &e : j["duesen"]) {
             if (!e.is_object()) fehler("jeder Eintrag in \"duesen\" muss ein Objekt sein");
             nur_bekannte(e, {"seite", "platz", "durchmesser", "typ"}, "in \"duesen\"");
             Duese d;
-            d.seite = seite_aus_json(e.value("seite", nlohmann::json()));
+            // "seite" fehlt: Werkzeugwechsler (H3C/P3C, ein Extruder); geprüft in pruefe_gegen_drucker.
+            d.seite = e.contains("seite") && !e["seite"].is_null() ? seite_aus_json(e["seite"]) : -1;
             if (!e.contains("durchmesser") || !e["durchmesser"].is_number()) fehler("\"durchmesser\" fehlt");
             d.durchmesser = e["durchmesser"].get<double>();
             if (std::none_of(erlaubte_durchmesser().begin(), erlaubte_durchmesser().end(),
@@ -225,13 +226,16 @@ DuesenPlan lese_duesenplan(const std::string &pfad)
                 d.platz = ganzzahl(e, "platz", 0, 0, 99);
             } else {
                 if (d.seite == 0) d.platz = 0;
-                else {
+                else if (d.seite < 0) {
+                    // Werkzeugwechsler: nächster freier Platz ab 0
+                    while (belegt.count(naechstes_werkzeug)) ++naechstes_werkzeug;
+                    d.platz = naechstes_werkzeug;
+                } else {
                     while (belegt.count(naechster_rechts)) ++naechster_rechts;
                     d.platz = naechster_rechts;
                 }
             }
-            if (d.seite == 0 && d.platz != 0) fehler("links gibt es nur Platz 0");
-            if (d.seite == 1 && d.platz < 1) fehler("rechts beginnen die Plätze bei 1");
+            // "links nur Platz 0" / "rechts ab 1" gilt nur beim H2C (zwei Extruder): pruefe_gegen_drucker.
             if (!belegt.insert(d.platz).second) fehler("Platz " + std::to_string(d.platz) + " doppelt");
             plan.duesen.push_back(d);
         }
@@ -253,9 +257,7 @@ DuesenPlan lese_duesenplan(const std::string &pfad)
             fehler(std::string("Modus ") + modus_text(plan.modus) + " geht nur mit Düsen gleicher Größe, der Plan hat " + liste +
                    " mm. Für verschiedene Größen \"modus\": \"mehrdurchmesser\" senden");
         }
-        if (plan.modus == Modus::AutoSpuelen &&
-            std::none_of(plan.duesen.begin(), plan.duesen.end(), [](const Duese &d) { return d.seite == 0; }))
-            fehler("im Modus auto_spuelen die linke Düse (seite links, platz 0) mit angeben – Bambu verteilt auch auf sie");
+        // auto_spuelen am H2C: linke Düse muss im Plan stehen (geprüft in pruefe_gegen_drucker, dort ist der Drucker bekannt).
 
         // ---- Filament -> Platz ----
         // "filamente": null (so sendet es printpi bei auto) gilt wie weggelassen.
@@ -341,11 +343,115 @@ DuesenPlan lese_duesenplan(const std::string &pfad)
     return plan;
 }
 
+// Werkzeugwechsler (H3C/P3C): ein Extruder, Düsenlager mit mehreren Werkzeugen (handle_hotend_as_extruder).
+// Bambu Studio 02.09.02.65 behandelt sie mit derselben Düsenliste je Platz wie den H2C, nur liegen alle Plätze am
+// Extruder 1 (MultiNozzleUtils.cpp build_nozzle_list_from_extruder_nozzles: extruder_id = 0 bei
+// is_single_ext_multi_nozzle); Zuordnung Filament -> Werkzeug über filament_nozzle_map (Nozzle Manual,
+// ToolOrdering.cpp get_recommended_filament_maps) oder Bambus Gruppierung (Auto For Flush).
+// Platz ams_nozzle_idx (H3C/P3C: 0) ist das Werkzeug am AMS (mehrere Filamente, gespült); jedes andere Werkzeug
+// hält genau 1 Filament (ToolOrdering.cpp: per_nozzle_capacity = 1 für „fixed nozzle“).
+void pruefe_werkzeugwechsler(DuesenPlan &plan, const DynamicPrintConfig &cfg, size_t filamente)
+{
+    plan.werkzeugwechsler = true;
+    const auto *max_anzahl = cfg.option<ConfigOptionIntsNullable>("extruder_max_nozzle_count");
+    const int   max_w      = max_anzahl && !max_anzahl->values.empty() && !max_anzahl->is_nil(0) ? max_anzahl->values[0] : 1;
+    const std::string modell = cfg.opt_string("printer_model");
+    for (Duese &d : plan.duesen) {
+        if (d.seite == 1) fehler(modell + " hat nur einen Extruder: \"seite\" weglassen (oder \"links\"), Werkzeuge über \"platz\" 0–" + std::to_string(max_w - 1));
+        d.seite = 0;
+        if (d.platz < 0 || d.platz >= max_w)
+            fehler(modell + ": Werkzeug-Platz " + std::to_string(d.platz) + " gibt es nicht (Plätze 0–" + std::to_string(max_w - 1) + ")");
+    }
+    std::sort(plan.duesen.begin(), plan.duesen.end(), [](const Duese &a, const Duese &b) { return a.platz < b.platz; });
+    if (plan.modus == Modus::Mehrdurchmesser)
+        fehler("Modus mehrdurchmesser am Werkzeugwechsler (" + modell + ") noch nicht freigegeben (Bambu nutzt dort einen eigenen Weg, "
+               "ungeprüft). Gleiche Größe mit \"je_filament\" oder \"auto_spuelen\"");
+    if (plan.filamentweiche) fehler("\"filamentweiche\" gibt es nur am H2C");
+    if (plan.feinbereich > 0. || plan.feinbereich_auto) fehler("\"feinbereich\" nur im Modus mehrdurchmesser");
+    if (const auto *varianten = cfg.option<ConfigOptionStrings>("extruder_variant_list"); varianten && !varianten->values.empty())
+        for (const Duese &d : plan.duesen) {
+            bool gefunden = false;
+            std::stringstream ss(varianten->values[0]);
+            for (std::string v; std::getline(ss, v, ',');)
+                if (v == "Direct Drive " + typ_text(d.typ) || v == "Bowden " + typ_text(d.typ)) gefunden = true;
+            if (!gefunden)
+                fehler("Düsentyp \"" + typ_text(d.typ) + "\" kennt das Profil nicht (Platz " + std::to_string(d.platz) + "; Profil: " +
+                       varianten->values[0] + ")");
+        }
+    if (plan.modus == Modus::AutoSpuelen)
+        for (const Duese &d : plan.duesen)
+            if (d.typ != plan.duesen.front().typ)
+                fehler("Modus auto_spuelen geht nur mit einem Düsentyp für alle Werkzeuge");
+    const double profil = primary_nozzle_diameter(cfg);
+    if (profil > 0. && !gleich(plan.duesen.front().durchmesser, profil))
+        fehler("Werkzeuge " + format_diameter_to_str(plan.duesen.front().durchmesser) + " mm, das Druckerprofil ist für " +
+               format_diameter_to_str(profil) + " mm. Passendes Profil wählen (z. B. --machine \"" + modell + " " +
+               format_diameter_to_str(plan.duesen.front().durchmesser) + " nozzle\")");
+    if (plan.modus == Modus::JeFilament) {
+        if (plan.filament_platz.empty()) {
+            if (filamente > plan.duesen.size())
+                fehler("zu viele Filamente für eigene Werkzeuge: " + std::to_string(filamente) + " --filament, aber nur " +
+                       std::to_string(plan.duesen.size()) + " Werkzeug(e). Mehr Werkzeuge eintragen, \"filamente\" angeben "
+                       "(mehrere Filamente nur auf dem AMS-Werkzeug) oder \"modus\": \"auto_spuelen\"");
+            for (size_t i = 0; i < filamente; ++i) plan.filament_platz.push_back(plan.duesen[i].platz);
+        } else if (plan.filament_platz.size() != filamente)
+            fehler("\"filamente\" hat " + std::to_string(plan.filament_platz.size()) + " Einträge, es gibt aber " +
+                   std::to_string(filamente) + " --filament");
+        // Mehrere Filamente auf einem Werkzeug nur am AMS-Werkzeug (Bambus Kapazität: sonst 1 Filament je Werkzeug).
+        const auto *ams = cfg.option<ConfigOptionInts>("ams_nozzle_idx");
+        const int   ams_platz = ams && !ams->values.empty() ? ams->values[0] : -1;
+        std::map<int, int> je_platz;
+        for (int p : plan.filament_platz) ++je_platz[p];
+        for (const auto &[p, n] : je_platz)
+            if (n > 1 && p != ams_platz)
+                fehler("Werkzeug auf Platz " + std::to_string(p) + " hält nur 1 Filament (hier " + std::to_string(n) + "); mehrere Filamente nur auf dem "
+                       "AMS-Werkzeug" + (ams_platz >= 0 ? " (Platz " + std::to_string(ams_platz) + ")" : std::string(" (Profil hat keins)")));
+    }
+    for (const Teil &t : plan.teile)
+        if (size_t(t.filament) > filamente)
+            fehler("Teil " + t.datei + ": Filament " + std::to_string(t.filament) + " gibt es nicht (" + std::to_string(filamente) + " --filament)");
+    for (const Zuordnung &z : plan.zuordnung)
+        if (size_t(z.filament) > filamente)
+            fehler("Zuordnung: Filament " + std::to_string(z.filament) + " gibt es nicht (" + std::to_string(filamente) + " --filament)");
+}
+
+DuesenPlan werkzeugplan_wie_bambu_cli(const DynamicPrintConfig &cfg)
+{
+    // Wie das Bambu-Studio-CLI ohne Angaben zur Düsenbelegung (BambuStudio.cpp, „Multi-sub-nozzle machine“):
+    // extruder_nozzle_count = extruder_max_nozzle_count, alle Plätze Standard, filament_map_mode = Auto For Flush.
+    DuesenPlan plan;
+    plan.modus = Modus::AutoSpuelen;
+    const auto *max_anzahl = cfg.option<ConfigOptionIntsNullable>("extruder_max_nozzle_count");
+    const int   max_w      = max_anzahl && !max_anzahl->values.empty() && !max_anzahl->is_nil(0) ? max_anzahl->values[0] : 1;
+    const double d         = primary_nozzle_diameter(cfg);
+    for (int i = 0; i < max_w; ++i) {
+        Duese w;
+        w.seite = -1;
+        w.platz = i;
+        w.durchmesser = d > 0. ? d : 0.4;
+        plan.duesen.push_back(w);
+    }
+    return plan;
+}
+
 void pruefe_gegen_drucker(DuesenPlan &plan, const DynamicPrintConfig &cfg, size_t filamente)
 {
+    if (is_single_ext_multi_nozzle(cfg)) {
+        pruefe_werkzeugwechsler(plan, cfg, filamente);
+        return;
+    }
     const auto *nd = cfg.option<ConfigOptionFloatsNullable>("nozzle_diameter");
     if (nd == nullptr || nd->values.size() != 2)
-        fehler("nur für Drucker mit zwei Extrudern (H2C); Profil hat " + std::to_string(nd ? nd->values.size() : 0));
+        fehler("nur für Drucker mit zwei Extrudern (H2C) oder Werkzeugwechsler (H3C/P3C); Profil hat " +
+               std::to_string(nd ? nd->values.size() : 0) + " Extruder ohne Düsenlager");
+    for (const Duese &d : plan.duesen) {
+        if (d.seite < 0) fehler("\"seite\" fehlt (\"links\"/\"rechts\"), Platz " + std::to_string(d.platz));
+        if (d.seite == 0 && d.platz != 0) fehler("links gibt es nur Platz 0");
+        if (d.seite == 1 && d.platz < 1) fehler("rechts beginnen die Plätze bei 1");
+    }
+    if (plan.modus == Modus::AutoSpuelen &&
+        std::none_of(plan.duesen.begin(), plan.duesen.end(), [](const Duese &d) { return d.seite == 0; }))
+        fehler("im Modus auto_spuelen die linke Düse (seite links, platz 0) mit angeben – Bambu verteilt auch auf sie");
     const auto *max_anzahl = cfg.option<ConfigOptionIntsNullable>("extruder_max_nozzle_count");
     // Ohne Düsenlager (z. B. H2D: je Seite 1 Düse) würde Bambu die Düsenliste je Platz still übergehen.
     bool hat_lager = false;
@@ -437,8 +543,10 @@ bool setze_typen_vorab(const DuesenPlan &plan, DynamicPrintConfig &projekt, std:
 {
     if (std::all_of(plan.duesen.begin(), plan.duesen.end(), [](const Duese &d) { return d.typ == nvtStandard; })) return false;
     // Typen je Seite wie in wende_duesenplan_an (fehlt links im Plan, ist dort ein Standard-Hotend eingebaut).
-    std::vector<std::map<NozzleVolumeType, int>> statistik(2);
-    std::vector<std::set<int>>                   seitentypen(2);
+    // Werkzeugwechsler: nur ein Extruder.
+    const int                                    n_ext = plan.werkzeugwechsler ? 1 : 2;
+    std::vector<std::map<NozzleVolumeType, int>> statistik(n_ext);
+    std::vector<std::set<int>>                   seitentypen(n_ext);
     for (const Duese &d : plan.duesen) {
         ++statistik[d.seite][d.typ];
         seitentypen[d.seite].insert(int(d.typ));
@@ -447,8 +555,8 @@ bool setze_typen_vorab(const DuesenPlan &plan, DynamicPrintConfig &projekt, std:
         ++statistik[0][nvtStandard];
         seitentypen[0].insert(int(nvtStandard));
     }
-    std::vector<int> nvt(2, int(nvtStandard));
-    for (int s = 0; s < 2; ++s)
+    std::vector<int> nvt(n_ext, int(nvtStandard));
+    for (int s = 0; s < n_ext; ++s)
         if (!seitentypen[s].empty()) nvt[s] = seitentypen[s].size() == 1 ? *seitentypen[s].begin() : int(nvtHybrid);
     projekt.option<ConfigOptionEnumsGeneric>("nozzle_volume_type", true)->values = nvt;
     if (print_config_def.has("extruder_nozzle_stats"))
@@ -471,9 +579,10 @@ void wende_duesenplan_an(const DuesenPlan &plan, DynamicPrintConfig &cfg, size_t
     ergaenze_projekt_je_filament(cfg, filamente);
     auto &nd = cfg.option<ConfigOptionFloatsNullable>("nozzle_diameter", true)->values;
     std::vector<Duese> duesen = plan.duesen;
-    // Links ist immer ein Hotend eingebaut. Fehlt es im Plan, gilt der Profildurchmesser (Typ Standard), unbenutzt.
+    const int          n_ext  = plan.werkzeugwechsler ? 1 : 2; // Werkzeugwechsler (H3C/P3C): alle Plätze am Extruder 1
+    // Links ist immer ein Hotend eingebaut (H2C; beim Werkzeugwechsler stehen nur die Werkzeuge aus dem Plan in der Liste). Fehlt es im Plan, gilt der Profildurchmesser (Typ Standard), unbenutzt.
     // auto_spuelen verlangt die linke Düse ausdrücklich (lese_duesenplan), weil Bambu dorthin verteilen darf.
-    if (std::none_of(duesen.begin(), duesen.end(), [](const Duese &d) { return d.seite == 0; })) {
+    if (!plan.werkzeugwechsler && std::none_of(duesen.begin(), duesen.end(), [](const Duese &d) { return d.seite == 0; })) {
         Duese l;
         l.seite = 0; l.platz = 0;
         l.durchmesser = primary_nozzle_diameter(cfg) > 0 ? primary_nozzle_diameter(cfg) : (nd.empty() ? 0.4 : nd.front());
@@ -483,10 +592,10 @@ void wende_duesenplan_an(const DuesenPlan &plan, DynamicPrintConfig &cfg, size_t
 
     // Düsenliste je Platz (flach, links zuerst) – Bambus Struktur, aus der build_nozzle_list_from_extruder_nozzles liest.
     // Mit extruder_nozzle_slot gilt: Index in der Düsenliste = Platz = group_id (MultiNozzleUtils.cpp 36–98).
-    std::vector<int>    anzahl(2, 0), plaetze;
+    std::vector<int>    anzahl(n_ext, 0), plaetze;
     std::vector<int>    typen;
     std::vector<double> durchmesser;
-    std::vector<std::map<NozzleVolumeType, int>> statistik(2);
+    std::vector<std::map<NozzleVolumeType, int>> statistik(n_ext);
     for (const Duese &d : duesen) {
         ++anzahl[d.seite];
         plaetze.push_back(d.platz);
@@ -502,10 +611,10 @@ void wende_duesenplan_an(const DuesenPlan &plan, DynamicPrintConfig &cfg, size_t
         cfg.option<ConfigOptionStrings>("extruder_nozzle_stats", true)->values = save_extruder_nozzle_stats_to_string(statistik);
 
     // Je Extruder: Durchmesser = kleinste Düse der Seite (bei gleicher Größe = Profilwert), Typ einheitlich oder Hybrid.
-    nd.resize(2, nd.empty() ? 0.4 : nd.front());
+    nd.resize(n_ext, nd.empty() ? 0.4 : nd.front());
     auto &nvt = cfg.option<ConfigOptionEnumsGeneric>("nozzle_volume_type", true)->values;
-    nvt.resize(2, int(nvtStandard));
-    for (int s = 0; s < 2; ++s) {
+    nvt.resize(n_ext, int(nvtStandard));
+    for (int s = 0; s < n_ext; ++s) {
         double kleinste = 0.;
         std::set<int> seitentypen;
         for (const Duese &d : duesen)
@@ -988,7 +1097,8 @@ std::string plan_text(const DuesenPlan &plan, const DynamicPrintConfig &cfg)
     std::ostringstream t;
     t << "Düsenplan (Modus " << modus_text(plan.modus) << "):\n";
     for (const Duese &d : plan.duesen)
-        t << "  Platz " << d.platz << " " << (d.seite == 0 ? "links " : "rechts") << " " << format_diameter_to_str(d.durchmesser)
+        t << "  Platz " << d.platz << " " << (plan.werkzeugwechsler ? "Werkzeug" : d.seite == 0 ? "links " : "rechts") << " "
+          << format_diameter_to_str(d.durchmesser)
           << " mm " << typ_text(d.typ) << "\n";
     std::set<double> benutzt;
     for (size_t i = 0; i < plan.filament_platz.size(); ++i) {
