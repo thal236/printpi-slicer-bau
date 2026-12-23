@@ -1,0 +1,53 @@
+# pp6-Probe Werkzeugwechsler (H3C, P3C): einfarbig, 2- und 4-farbig, mit/ohne Düsenplan, Fehlerfälle; Gegenprobe X1C,
+# H2C, H2D gegen das Release pp5. Programm neu = Artefakt programm-schlank des bau.yml-Laufs aus probe/pp6/bau_lauf.txt
+# (nur schlank, kein Neubau hier). Auswertung: probe/pp6/werkzeug_probe.py (alles Wichtige steht im Job-Log).
+name: pp6
+
+on:
+  push:
+    branches: [claude/pp6-werkzeugwechsler]
+    paths: [".github/workflows/pp6.yml", "probe/pp6/werkzeug_probe.py", "probe/pp6/bau_lauf.txt"]
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  probe:
+    # erst wenn der Bau-Lauf eingetragen ist
+    if: hashFiles('probe/pp6/bau_lauf.txt') != ''
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - name: Programme holen (neu aus dem Bau-Lauf, alt = Release pp5)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          if [ ! -s probe/pp6/bau_lauf.txt ]; then echo "noch kein Bau-Lauf eingetragen"; exit 1; fi
+          LAUF=$(tr -dc '0-9' < probe/pp6/bau_lauf.txt)
+          echo "Bau-Lauf $LAUF"
+          mkdir -p /tmp/art /tmp/rel /tmp/neu /tmp/alt
+          gh run download "$LAUF" -R "$REPO" -n programm-schlank -D /tmp/art
+          cat /tmp/art/quelle.txt 2>/dev/null || true
+          tar -C /tmp/neu -xJf "$(find /tmp/art -name paket2.tar.xz | head -1)"
+          gh release download v02.09.02.65-pp5 -R "$REPO" -p '*schlank-arm64.tar.xz' -D /tmp/rel
+          tar -C /tmp/alt -xJf /tmp/rel/*schlank-arm64.tar.xz
+          /tmp/neu/printpi-slicer/printpi-slicer --version
+          /tmp/neu/printpi-slicer/printpi-slicer --version | grep -q printpi-werkzeug-v1
+          /tmp/alt/printpi-slicer/printpi-slicer --version
+      - name: Proben
+        run: |
+          python3 -I probe/pp6/werkzeug_probe.py /tmp/neu/printpi-slicer/printpi-slicer \
+            /tmp/alt/printpi-slicer/printpi-slicer ergebnis/pp6
+      - name: Zusammenfassung
+        if: always()
+        run: cat ergebnis/pp6/werkzeug.md >> "$GITHUB_STEP_SUMMARY" || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pp6-probe
+          path: ergebnis/pp6/
+          retention-days: 30
