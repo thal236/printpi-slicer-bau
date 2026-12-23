@@ -41,7 +41,7 @@ Herunterladen, nur als Ergebnis der Bau-Läufe unter *Actions* (90 Tage).
   die Netze werden nicht kopiert. Abschalten mit `--ohne-vorschau`. Eigenständiger Test ohne libslic3r:
   `g++ -std=c++17 -O2 -I schlank schlank/vorschau.cpp schlank/test/vorschau_test.cpp -o vorschau_test && ./vorschau_test`.
   Der Bau prüft die Bilder der Probe-Slices (`skripte/vorschau_pruefen.py`) und legt sie nach `ergebnis/vorschau/`.
-  Exitcode ≠ 0 bei Fehler (2 Parameter/Plan, 3 Profil, 4 Modell, 5 Bett, 6 Prüfung, 7 Slicen, 8 Export, 9 H2C mit mehreren Filamenten ohne `--duesen`).
+  Exitcode ≠ 0 bei Fehler (2 Parameter/Plan, 3 Profil, 4 Modell, 5 Bett, 6 Prüfung, 7 Slicen, 8 Export, 9 H2C mit mehreren Filamenten ohne `--duesen`; H3C/P3C seit pp6 nicht mehr).
 - Der Job `vergleich` vergleicht den G-Code des Probe-Slice von `pi` und `schlank` mit `voll`
   (`skripte/vergleich.py`, Ergebnis `vergleich.md` als Artefakt und in der Laufzusammenfassung).
 - Alle Varianten nutzen denselben Abhängigkeits-Cache (offizielles `deps/`-Projekt).
@@ -62,6 +62,19 @@ zu Bambu Lab.
 - Bis pp4 brach `printpi-slicer` mit 2+ Filamenten ohne `--duesen` ab (Exit 7 „grouping result does not cover
   filament 1“, H2D Absturz). Ab pp5 füllt es die Projektwerte je Filament selbst auf; printpi gibt nur je
   Filament ein `--filament`. Ursache, Parameter und Belegläufe: `docs/MEHRFARBIG_EINEXTRUDER.md`.
+
+## Werkzeugwechsler H3C/P3C (pp6, Entwurf)
+
+- H3C/P3C sind für Bambu ein Extruder mit Werkzeuglager (9 bzw. 7 Plätze). `printpi-slicer --duesen <plan.json>` geht
+  dort jetzt auch: Werkzeuge ohne `"seite"`, `"platz"` = Werkzeugplatz (H3C 0–8, P3C 0–6), `"filamente"` = Werkzeug je
+  Filament (Modus `je_filament`, Standard) oder `"modus": "auto_spuelen"`. Beispiel:
+  `{"duesen": [{"platz": 0, "durchmesser": 0.4}, {"platz": 3, "durchmesser": 0.4}], "filamente": [0, 3]}`.
+  Mehrere Filamente auf einem Werkzeug nur auf dem AMS-Werkzeug (Platz 0), sonst Exit 6.
+- Ohne `--duesen` mit mehreren Filamenten: wie das Bambu-CLI alle Plätze, Bambu verteilt (Auto For Flush); früher Exit 9.
+  H2C ohne Plan bleibt Exit 9. Merktext `printpi-werkzeug-v1`.
+- `Invalid T command (T65535)` im Log stammt aus Bambus End-G-Code (Filament ins AMS zurück), harmlos.
+- Pull Requests bauen nur `schlank` (der Pi braucht nur diese Fassung). Einzelheiten, Belege und Probe:
+  `docs/PP6_WERKZEUGWECHSLER.md`; am Gerät ungeprüft.
 
 ## T86 / pp4 Düsen am H2C
 
