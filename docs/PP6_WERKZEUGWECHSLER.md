@@ -1,6 +1,6 @@
 # pp6: Mehrfarbig auf den Werkzeugwechslern H3C und P3C
 
-Stand 23.12.2026. Zweig `claude/pp6-werkzeugwechsler`, PR #14. Grundlage: Probe aus PR #13 (pp5: einfarbig Exit 0,
+Stand 23.12.2026 (Probe grün, Lauf 51229457689). Zweig `claude/pp6-werkzeugwechsler`, PR #14. Grundlage: Probe aus PR #13 (pp5: einfarbig Exit 0,
 mehrfarbig ohne Plan Exit 9, mit Plan Exit 6).
 
 ## Kurz
@@ -62,7 +62,42 @@ Original genau so arbeitet; der G-Code bleibt wie aus Studio.
 ## Probe
 
 Teil des PR-Baus (`bau.yml`, Schritt „Werkzeugwechsler H3C/P3C (pp6) gegen pp5“, Skript
-`probe/pp6/werkzeug_probe.py`): jeder Fall mit dem neuen Programm und mit Release pp5. Ergebnisse: siehe unten.
+`probe/pp6/werkzeug_probe.py`): jeder Fall mit dem neuen Programm und mit Release pp5.
+
+### Belegläufe
+
+| Lauf (`bau.yml`, nur schlank) | Ergebnis |
+|---|---|
+| 51223392586 | Bau grün. H3C/P3C mehrfarbig Exit 7: `machine_start_gcode Parsing error at line 246: Indexing an empty vector variable` bei `M1002 set_next_filament_id:{filament_ids[initial_no_support_filament_id]}`. Ursache: Bambus statische `PresetBundle::construct_full_config` füllt `filament_ids` nur bei 1 Filament; die Studio-Oberfläche füllt sie je Filament (`full_fff_config`). Korrektur: `printpi-slicer` füllt `filament_ids` am Werkzeugwechsler je Filament (Commit 96f6623) |
+| 51229457689 | alles grün: Düsenfälle pp4, pp3-Vergleich „gleich“, Vorschaubilder, pp6-Probe ohne Abweichung (Tabelle unten) |
+
+Probe-Ergebnis Lauf 51229457689 (Modelle: Quader je Filament; Wechsel = `M620 S<n>A`; Werkzeug = `group_id` in
+`slice_info.config`, Filament:Platz):
+
+| Fall | H3C neu | P3C neu | pp5 | Wechsel | Werkzeug je Filament |
+|---|---|---|---|---|---|
+| 1 Filament | 0 | 0 | 0, gleich (Filament ±0,5 %, Zeit ±1 %) | 2 | 1:0 |
+| 2 ohne Plan (Turm an/aus) | 0 | 0 | 9 | 52 | 1:1, 2:0 (Bambu wählt) |
+| 4 ohne Plan | 0 | 0 | 9 | 152 | 1:3, 2:2, 3:1, 4:0 |
+| 2 Plan [0, 1] (Turm an/aus) | 0 | 0 | 2 | 52 | 1:0, 2:1 |
+| 4 Plan [0…3] | 0 | 0 | 2 | 152 | 1:0, 2:1, 3:2, 4:3 |
+| 4 Plan Lücken, Plätze [6, 4, 3, 1] | 0 | 0 | 2 | 152 | 1:6, 2:4, 3:3, 4:1 |
+| 4 Plan, 3 Filamente auf AMS-Werkzeug 0 | 0 | 0 | 2 | 152 | 1:0, 2:0, 3:0, 4:2 (≈ 2,9× Filament durch Spülen) |
+| 4 auto_spuelen | 0 | 0 | 2 | 152 | 1:3, 2:2, 3:1, 4:0 |
+| 2 Filamente auf Werkzeug 1 (ohne AMS) | 6 | 6 | 2 | – | – |
+| Platz 9 | 6 | 6 | 2 | – | – |
+| `"seite": "rechts"` | 6 | 6 | 6 | – | – |
+| mehrdurchmesser | 6 | 6 | 2 | – | – |
+
+pp5 = Exit 2 bei Plänen ohne `"seite"` (pp5 kannte das Format nicht), Exit 6 mit H2C-Plan, Exit 9 ohne Plan.
+
+Gegenprobe (wie pp5, Exit/Wechsel/Filament/Zeit gleich): X1C 1/2/4 Filamente Exit 0 (1/51/151 Wechsel), H2C 1 Filament
+und 2 mit Plan Exit 0, H2C 2 ohne Plan Exit 9, H2D 2 Filamente Exit 0, H2D mit Plan Exit 6. Dazu im selben Lauf der
+pp3-Vergleich („gleich“) und die pp4-Düsenfälle (grün).
+
+Auffällig: `next_hotend`/`H` in `M620.6 … H…` ist überall −1 (auch beim H2C): Bambu schreibt das Werkzeug nur, wenn
+die Gruppierung „dynamic nozzle map“ meldet (`NOZZLE_ID_FOR_GCODE`). Der G-Code wählt per `T<Filament>`; welches
+Werkzeug die Firmware dafür nimmt, steht in `slice_info.config` (`group_id`) bzw. ist Sache der Firmware.
 
 ## Offen / ungeprüft am Gerät
 
