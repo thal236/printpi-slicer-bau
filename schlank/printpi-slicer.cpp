@@ -828,6 +828,15 @@ int lauf(int argc, char **argv)
             throw Fehler(E_PROFIL, std::string("Einstellungen nicht kombinierbar: ") + e.what());
         }
     }
+    // Werkzeugwechsler (H3C/P3C): Bambus Start-G-Code liest filament_ids[…] (M1002 set_next_filament_id). Die statische
+    // PresetBundle::construct_full_config füllt filament_ids nur bei 1 Filament (PresetBundle.cpp 376/475); die
+    // Studio-Oberfläche füllt sie je Filament mit dessen filament_id (PresetBundle::full_fff_config, 5214/5257/5400).
+    // Wie dort auffüllen. Nur am Werkzeugwechsler, damit andere Drucker unverändert bleiben (pp6-Gegenprobe).
+    if (filament_p.size() > 1 && is_single_ext_multi_nozzle(cfg)) {
+        auto &ids = cfg.option<ConfigOptionStrings>("filament_ids", true)->values;
+        ids.clear();
+        for (const Preset &f : filament_p) ids.push_back(f.filament_id);
+    }
     boost::nowide::cerr << "Profile: " << drucker.name << " | " << prozess_p.name;
     for (auto &f : filament_p) boost::nowide::cerr << " | " << f.name;
     boost::nowide::cerr << std::endl;
