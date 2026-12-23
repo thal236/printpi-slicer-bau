@@ -29,7 +29,8 @@ enum class Modus {
 
 const char *modus_text(Modus m);
 
-// Eine eingebaute Düse. seite: 0 = links (Extruder 1), 1 = rechts (Extruder 2, Lager).
+// Eine eingebaute Düse. seite: 0 = links (Extruder 1), 1 = rechts (Extruder 2, Lager); -1 = ohne Angabe im Plan
+// (Werkzeugwechsler H3C/P3C: ein Extruder, pruefe_gegen_drucker setzt 0).
 // platz: physischer Platz in Bambus flacher Düsenliste (links 0, rechts 1..6), = group_id im G-Code (H…).
 struct Duese
 {
@@ -85,9 +86,18 @@ struct DuesenPlan
     double                 feinbereich  = 0.; // > 0: diese Schichthöhe nur im Z-Bereich der Teile mit der feinsten Düse
     bool                   feinbereich_auto = false; // "feinbereich": "auto" (E47): Grund-/Feinschicht und Bereich selbst wählen
     FeinErgebnis           fein;            // Ergebnis bei feinbereich_auto
+    bool                   werkzeugwechsler = false; // gesetzt von pruefe_gegen_drucker: H3C/P3C (ein Extruder, Werkzeuge
+                                                     // je Platz, Bambu handle_hotend_as_extruder)
     bool                   filamentweiche = false; // Filamentweiche (Track Switch) eingebaut und bereit: wie Bambu Studio
                                                    // has_filament_switcher + enable_filament_dynamic_map
 };
+
+// pp6: Werkzeugwechsler (H3C/P3C) mit --duesen; ohne Plan wie das Bambu-CLI (alle Plätze, Auto For Flush).
+inline constexpr const char *MERKTEXT_WERKZEUG = "printpi-werkzeug-v1";
+
+// Plan wie das Bambu-Studio-CLI ohne Düsenangaben beim Werkzeugwechsler: alle Plätze (extruder_max_nozzle_count) mit
+// dem Profildurchmesser, Typ Standard, Modus auto_spuelen (Auto For Flush).
+DuesenPlan werkzeugplan_wie_bambu_cli(const Slic3r::DynamicPrintConfig &cfg);
 
 // JSON lesen und prüfen. Wirft std::invalid_argument mit deutscher Meldung.
 DuesenPlan lese_duesenplan(const std::string &pfad);

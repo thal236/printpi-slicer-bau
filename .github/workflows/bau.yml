@@ -48,7 +48,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        variante: ${{ fromJSON(inputs.varianten || '["pi","voll","schlank"]') }}
+        # Pull Requests (Probebauten): nur schlank – der Pi braucht nur diese Fassung (pp6, Wunsch des Nutzers).
+        variante: ${{ fromJSON(inputs.varianten || (github.event_name == 'pull_request' && '["schlank"]' || '["pi","voll","schlank"]')) }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 350
     outputs:
