@@ -13,14 +13,16 @@ grep -v '^\s*#' orca/hersteller.txt | sed '/^\s*$/d' > /tmp/orca-hersteller.txt
 while IFS= read -r h; do
   [ -d "os/resources/profiles/$h" ] || { echo "Hersteller fehlt in OrcaSlicer: $h"; exit 1; }
   cp -r "os/resources/profiles/$h" "$P/resources/profiles/"
-  [ -f "os/resources/profiles/$h.json" ] && cp "os/resources/profiles/$h.json" "$P/resources/profiles/"
+  if [ -f "os/resources/profiles/$h.json" ]; then cp "os/resources/profiles/$h.json" "$P/resources/profiles/"; fi
 done < /tmp/orca-hersteller.txt
 # Bilder und Bett-Modelle der Hersteller braucht das Slicen nicht (nur JSON-Profile).
 find "$P/resources/profiles" -type f ! -name '*.json' -delete
 # Kleine Laufzeit-Ressourcen, die libslic3r liest: info/ (Düsendaten), flush/ (Spülmengen), filament_mixing/.
-for d in info flush filament_mixing; do [ -d "os/resources/$d" ] && cp -r "os/resources/$d" "$P/resources/"; done
+for d in info flush filament_mixing; do
+  if [ -d "os/resources/$d" ]; then cp -r "os/resources/$d" "$P/resources/"; fi
+done
 cp os/LICENSE.txt "$P/LICENSE.txt"
-PATCHES=$(ls orca/patches/*.patch 2>/dev/null | xargs -r -n1 basename | tr '\n' ' ')
+PATCHES=$(find orca/patches -maxdepth 1 -name '*.patch' -printf '%f ' | sort)
 {
   echo "printpi-slicer $VER, Variante orca, arm64"
   echo "Grundlage: OrcaSlicer $TAG, Commit $COMMIT ($(cut -d' ' -f2 os/.printpi-quelle)), https://github.com/OrcaSlicer/OrcaSlicer"
@@ -49,7 +51,7 @@ cp "$P/quelle.txt" quelle.txt
   echo
   echo "### Dynamische Bibliotheken"
   echo '```'
-  ldd "$P/printpi-slicer" 2>&1 | sed 's/ (0x[0-9a-f]*)//'
+  ldd "$P/printpi-slicer" 2>&1 | sed 's/ (0x[0-9a-f]*)//' || true
   echo '```'
   echo
   echo "### Netz- und Fenster-Bibliotheken (soll leer sein)"
@@ -64,7 +66,7 @@ cp "$P/quelle.txt" quelle.txt
   echo
   echo "### --version"
   echo '```'
-  "$P/printpi-slicer" --version 2>&1 | head -5
+  "$P/printpi-slicer" --version 2>&1 | head -5 || true
   echo '```'
 } > ergebnis/groesse.md
 cat ergebnis/groesse.md
