@@ -1269,8 +1269,11 @@ void setze_maschine_zusammen(Preset &basis, const std::map<int, Preset> &je_kopf
     const size_t      koepfe = duesen_des_profils(basis.config).size();
     std::vector<int>  ids;
     if (const auto *o = basis.config.option<ConfigOptionInts>("printer_extruder_id")) ids = o->values;
+    std::map<std::string, std::string> abweichend;
+    std::set<std::string>              erledigt;
     for (const auto &[platz, quelle] : je_kopf) {
         if (quelle.name == basis.name) continue;
+        const bool neu = erledigt.insert(quelle.name).second;
         for (const std::string &key : basis.config.keys()) {
             ConfigOption       *ziel = basis.config.option(key);
             const ConfigOption *src  = quelle.config.option(key);
@@ -1298,16 +1301,16 @@ void setze_maschine_zusammen(Preset &basis, const std::map<int, Preset> &je_kopf
             }
             if (!stellen.empty()) continue;
             if (ganze_maschine.count(key)) {
-                const std::string h = key + " gilt für die ganze Maschine und unterscheidet sich (" + basis.name + ": " +
-                                      basis.config.opt_serialize(key) + ", " + quelle.name + ": " + quelle.config.opt_serialize(key) +
-                                      "); es bleibt der Wert aus --machine";
-                if (std::find(erg.hinweise.begin(), erg.hinweise.end(), h) == erg.hinweise.end()) erg.hinweise.push_back(h);
+                if (neu) abweichend[key] += (abweichend[key].empty() ? "" : ", ") + quelle.name + ": " + quelle.config.opt_serialize(key);
                 continue;
             }
             plan_passt_nicht("die Einstellung " + key + " ist nicht je Kopf einstellbar und unterscheidet sich zwischen \"" + basis.name +
                              "\" und \"" + quelle.name + "\"");
         }
     }
+    for (const auto &[key, andere] : abweichend)
+        erg.hinweise.push_back(key + " gilt für die ganze Maschine; es bleibt der Wert aus --machine (" + basis.config.opt_serialize(key) +
+                               "), abweichend in " + andere);
 }
 
 bool filament_passt(const Preset &f, const std::string &maschine)
@@ -1584,7 +1587,11 @@ void pruefe_plan_ergebnis(const GCodeProcessorResult &result, const DynamicPrint
         std::map<std::string, size_t> gemeldet;
         while (std::getline(ifs, zeile)) {
             ++nr;
-            if (zeile.find("MACHINE_START_GCODE_END") != std::string::npos) nach_start = true;
+            // Ende des Startcodes: OrcaSlicer schreibt die Marke MACHINE_START_GCODE_END nur für wenige Bambu-Drucker
+            // (GCode.cpp, enable_pre_heating). Sonst gilt der erste Schichtwechsel.
+            if (!nach_start && (zeile.find("MACHINE_START_GCODE_END") != std::string::npos || zeile.compare(0, 13, ";LAYER_CHANGE") == 0 ||
+                                zeile.compare(0, 14, "; CHANGE_LAYER") == 0))
+                nach_start = true;
             const size_t semi = zeile.find(';');
             std::string  z    = semi == std::string::npos ? zeile : zeile.substr(0, semi);
             boost::algorithm::trim(z);

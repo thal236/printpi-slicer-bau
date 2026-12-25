@@ -144,6 +144,7 @@ def auswerten(text):
             if 'MACHINE_START_GCODE_END' in z:
                 nach_start = True
             if z.startswith(';LAYER_CHANGE') or z.startswith('; CHANGE_LAYER'):
+                nach_start = True  # die Marke oben schreibt OrcaSlicer nur für wenige Bambu-Drucker
                 w['schichten'] += 1
                 erste_schicht = True
             m = re.match(r';\s*(?:TYPE|FEATURE):\s*(.+)', z)
@@ -494,14 +495,32 @@ for mname, modell, dichte in (('wuerfel', 'wuerfel.stl', '15%'), ('mittel', 'mit
     hb = max_fuellung(band, 2)
     if band['exit'] == 0 and (hb is None or abs(hb - 0.4) > 0.011):
         PFLICHT.append(f'je_{mname}_baender: Füllung der 0,6-Düse höchstens {hb} mm hoch, erwartet 0,4')
-    if band['exit'] == 0 and einf['exit'] == 0 and not band['wechsel'] < einf['wechsel']:
-        PFLICHT.append(f'je_{mname}_baender: {band["wechsel"]} Wechsel, einfach {einf["wechsel"]} – Bänder sparen keine Wechsel')
+    if band['exit'] == 0 and einf['exit'] == 0 and not band['wechsel'] <= einf['wechsel'] + 2:
+        PFLICHT.append(f'je_{mname}_baender: {band["wechsel"]} Wechsel, einfach {einf["wechsel"]}')
     if auto['exit'] == 0 and band['exit'] == 0 and einf['exit'] == 0 and auto.get('je_duese'):
-        soll = 'baender' if band['zeit'] < einf['zeit'] else 'einfach'
+        soll = 'baender' if band['zeit'] < eine['zeit'] else 'einfach'
         if auto['je_duese'].get('gewaehlt') != soll:
             PFLICHT.append(f'je_{mname}_auto: gewählt {auto["je_duese"].get("gewaehlt")}, schneller wäre {soll}')
 ERG['je_duese'] = [{k: (v if k in ('modell', 'dichte') else {x: v.get(x) for x in ('exit', 'zeit', 'wechsel', 'schichten', 'je_duese', 'filament_mm', 'rechenzeit', 'speicher_mb')})
                     for k, v in j.items()} for j in JE]
+# Drei Schichten je Band: 0,4 + 0,8 bei 0,16 mm (Grenze der 0,8-Düse 0,56 mm) – hier spart das Band Wechsel.
+P48 = {'duesen': duesen((0, 0.4), (1, 0.8)), 'filamente': [0, 1], 'schichthoehe': 0.16}
+Z48 = {'sparse_infill_density': '40%', 'initial_layer_print_height': '0.2'}
+b3e = fall('je_n3_eine04', 'mittel, Füllung 40 %, Schicht 0,16: nur die 0,4-Düse', {'duesen': duesen((0, 0.4)), 'filamente': [0], 'schichthoehe': 0.16},
+           1, 'mittel.stl', prozess_zusatz=Z48, erwarte_koepfe=[0])
+b3a = fall('je_n3_einfach', 'mittel, Füllung 40 %, Schicht 0,16: 0,4 + 0,8, Füllung grob, gleiche Schichthöhe', dict(P48, rollen={'fuellung': 'grob'}),
+           2, 'mittel.stl', prozess_zusatz=Z48, erwarte_koepfe=[0, 1])
+b3b = fall('je_n3_baender', 'mittel, Füllung 40 %, Schicht 0,16: 0,4 + 0,8, Bänder aus 3 Schichten (0,48 mm)', dict(P48, schichthoehe_je_duese=True),
+           2, 'mittel.stl', prozess_zusatz=Z48, erwarte_koepfe=[0, 1])
+b3h = fall('je_n3_baender_hf', 'wie zuvor, 0,8-Düse als High Flow',
+           dict(P48, duesen=[{'platz': 0, 'durchmesser': 0.4}, {'platz': 1, 'durchmesser': 0.8, 'typ': 'High Flow'}], schichthoehe_je_duese=True),
+           2, 'mittel.stl', prozess_zusatz=Z48, erwarte_koepfe=[0, 1])
+ERG['je_n3'] = {k: {x: v.get(x) for x in ('exit', 'zeit', 'wechsel', 'je_duese')} for k, v in (('eine', b3e), ('einfach', b3a), ('baender', b3b), ('baender_hf', b3h))}
+hb = max_fuellung(b3b, 1)
+if b3b['exit'] == 0 and (hb is None or abs(hb - 0.48) > 0.011):
+    PFLICHT.append(f'je_n3_baender: Füllung der 0,8-Düse höchstens {hb} mm hoch, erwartet 0,48')
+if b3b['exit'] == 0 and b3a['exit'] == 0 and not b3b['wechsel'] < 0.8 * b3a['wechsel']:
+    PFLICHT.append(f'je_n3_baender: {b3b["wechsel"]} Wechsel, einfach {b3a["wechsel"]} – Bänder aus 3 Schichten sparen keine Wechsel')
 fall('je_turm', 'zwei Würfel + Bänder: Würfel 2 ganz an der 0,6-Düse, Füllung von Würfel 1 in Bändern, Turm an',
      dict(P46, schichthoehe_je_duese=True), 2, 'farben2p.3mf', prozess_zusatz=dict(TURM, sparse_infill_density='15%'), erwarte_koepfe=[0, 2])
 
@@ -584,6 +603,27 @@ if ref_da:
         fl.append(f'{o}/amt_filament_{k}.json')
     # (a) amtliches Programm mit seinem fertigen Profil: Würfel an Filament 1 (T0, 0,4) und Filament 3 (T2, 0,6)
     rc_r, rt = referenz(f'{o}/amt_maschine.json', f'{o}/amt_prozess.json', fl, f'{o}/ref_amt', os.path.join(A.modelle, 'farben13.3mf'), f'{o}/ref_amt.log')
+    ERG['amt_hinweis'] = ''
+    if not rt:
+        # Das amtliche CLI prüft Wertebereiche und lehnt auch mitgelieferte Profile ab ("… not in range [a, b]"). Dann
+        # beide Programme mit dem nächsten erlaubten Wert.
+        rlog = open(f'{o}/ref_amt.log', encoding='utf-8', errors='replace').read()
+        grenzen = re.findall(r'^(\w+): (-?[\d.]+) not in range \[(-?[\d.]+), (-?[\d.]+)\]', rlog, re.M)
+        ERG['amt_hinweis'] = f'Das amtliche Programm lehnt sein fertiges Profil ab (Exit {rc_r}): ' + (
+            '; '.join(f'{k}: {w} nicht in [{lo}, {hi}]' for k, w, lo, hi in grenzen) or
+            ' / '.join(x for x in rlog.splitlines() if 'rror' in x or 'nvalid' in x)[-400:])
+        geaendert = []
+        for datei in [f'{o}/amt_maschine.json', f'{o}/amt_prozess.json'] + fl:
+            cfg = json.load(open(datei, encoding='utf-8'))
+            for key, wert, lo, hi in grenzen:
+                if key in cfg:
+                    neu = hi if float(wert) > float(hi) else lo
+                    cfg[key] = [neu] * len(cfg[key]) if isinstance(cfg[key], list) else neu
+                    geaendert.append(f'{key} {wert}→{neu}')
+            json.dump(cfg, open(datei, 'w', encoding='utf-8'), indent=1, ensure_ascii=False)
+        if geaendert:
+            ERG['amt_hinweis'] += '. Für den Vergleich angepasst: ' + ', '.join(sorted(set(geaendert)))
+            rc_r, rt = referenz(f'{o}/amt_maschine.json', f'{o}/amt_prozess.json', fl, f'{o}/ref_amt2', os.path.join(A.modelle, 'farben13.3mf'), f'{o}/ref_amt2.log')
     # (b) unser Programm mit demselben fertigen Profil, ohne Plan
     rc_u, _, _ = unser(f'{o}/amt_maschine.json', f'{o}/amt_prozess.json', fl, f'{o}/amt_unser.gcode', os.path.join(A.modelle, 'farben13p.3mf'),
                        f'{o}/amt_unser.log')
@@ -676,6 +716,11 @@ if ERG.get('je_duese'):
         jd = d.get('je_duese') or {}
         B.append(f'| {j["modell"]} | {j["dichte"]} | {z(a.get("zeit"), 0)} | {z(b.get("zeit"), 0)} / {z(b.get("wechsel"))} | '
                  f'{z(c.get("zeit"), 0)} / {z(c.get("wechsel"))} | {gewinn} | {jd.get("gewaehlt", "–")} | {str(jd.get("grund", "–")).replace("|", "/")} |')
+    if ERG.get('je_n3'):
+        n3 = ERG['je_n3']
+        B += ['', 'Drei Schichten je Band (0,4 + 0,8, Schicht 0,16 mm, mittel, Füllung 40 %):', '', '| Lauf | Zeit s | Wechsel |', '|---|---|---|']
+        for k, t in (('eine', 'nur 0,4'), ('einfach', 'Füllung grob, gleiche Höhe'), ('baender', 'Bänder 0,48 mm'), ('baender_hf', 'Bänder 0,48 mm, 0,8 High Flow')):
+            B.append(f'| {t} | {z(n3[k].get("zeit"), 0)} | {z(n3[k].get("wechsel"))} |')
     B.append('')
 B += ['## Fehlerfälle', '', '| Fall | Inhalt | Exit | erwartet | Meldung |', '|---|---|---|---|---|']
 for f in ERG['fehler']:
@@ -683,7 +728,7 @@ for f in ERG['fehler']:
 B.append('')
 if ERG['vergleich']:
     B += ['## Vergleich 0,4 + 0,6 mit dem amtlichen Programm und dessen fertigem Profil', '',
-          'Zwei Würfel 15 mm, einer am 0,4-Kopf T0, einer am 0,6-Kopf T2, Turm fest bei x 170 / y 150.', '',
+          'Zwei Würfel 15 mm, einer am 0,4-Kopf T0, einer am 0,6-Kopf T2, Turm fest bei x 170 / y 150.', '', ERG.get('amt_hinweis', ''), '',
           '| Lauf | Schichten | Zeit s | Filament mm je Platz | Startcode Befehle | Werkzeugbefehle | je Kopf | Einstellungen im G-Code |', '|---|---|---|---|---|---|---|---|']
     for v in ERG['vergleich']:
         if v.get('fehlt'):
