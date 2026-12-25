@@ -9,8 +9,8 @@
 
 namespace printpi {
 
-const char *const MERKTEXT_STUDIO = "printpi-studio-v1";
-const char *const PP_STAND        = "pp7";
+const char *const MERKTEXT_STUDIO = "printpi-studio-v2";
+const char *const PP_STAND        = "pp8";
 const char *const ANGEWANDT       = "angewandt";
 const char *const UMGERECHNET     = "umgerechnet";
 const char *const VERWORFEN       = "verworfen";

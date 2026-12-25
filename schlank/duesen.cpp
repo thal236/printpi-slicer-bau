@@ -363,11 +363,28 @@ void pruefe_werkzeugwechsler(DuesenPlan &plan, const DynamicPrintConfig &cfg, si
             fehler(modell + ": Werkzeug-Platz " + std::to_string(d.platz) + " gibt es nicht (Plätze 0–" + std::to_string(max_w - 1) + ")");
     }
     std::sort(plan.duesen.begin(), plan.duesen.end(), [](const Duese &a, const Duese &b) { return a.platz < b.platz; });
-    if (plan.modus == Modus::Mehrdurchmesser)
-        fehler("Modus mehrdurchmesser am Werkzeugwechsler (" + modell + ") noch nicht freigegeben (Bambu nutzt dort einen eigenen Weg, "
-               "ungeprüft). Gleiche Größe mit \"je_filament\" oder \"auto_spuelen\"");
+    const bool mehr = plan.modus == Modus::Mehrdurchmesser;
     if (plan.filamentweiche) fehler("\"filamentweiche\" gibt es nur am H2C");
-    if (plan.feinbereich > 0. || plan.feinbereich_auto) fehler("\"feinbereich\" nur im Modus mehrdurchmesser");
+    if (!mehr && (plan.feinbereich > 0. || plan.feinbereich_auto)) fehler("\"feinbereich\" nur im Modus mehrdurchmesser");
+    if (mehr) {
+        // pp8: Bambu Studio 02.09.02.65 hat H3C und P3C selbst im Regelsatz (multi_nozzle_rules.json). Die Düse je
+        // Filament wählt der Kern dort nach gewähltem Durchmesser (filament_diameter_map) und Fluss
+        // (filament_volume_map), nicht nach filament_nozzle_map (ToolOrdering.cpp get_recommended_filament_maps, Zweig
+        // fmmNozzleManual + single_ext_multi_nozzle + multi_diameter_mode). Fehlt Kapazität einer Sorte, hängt der Kern
+        // „virtuelle“ Düsen an (build_filament_group_context) – die gibt es am Gerät nicht. Darum hier: je Werkzeug
+        // genau ein Filament; mehr Filamente als Werkzeuge einer Sorte = Exit 6.
+        if (!supports_multi_nozzle_diameter_mode(cfg))
+            fehler("Druckermodell \"" + modell + "\" hat keinen Mehrdurchmesser-Regelsatz (resources/info/multi_nozzle_rules.json)");
+        if (plan.filament_platz.size() != filamente)
+            fehler("\"filamente\" hat " + std::to_string(plan.filament_platz.size()) + " Einträge, es gibt aber " +
+                   std::to_string(filamente) + " --filament");
+        std::map<int, int> je_platz;
+        for (int p : plan.filament_platz) ++je_platz[p];
+        for (const auto &[p, n] : je_platz)
+            if (n > 1)
+                fehler("Modus mehrdurchmesser am Werkzeugwechsler: Werkzeug auf Platz " + std::to_string(p) + " hat " + std::to_string(n) +
+                       " Filamente; hier geht nur ein Filament je Werkzeug (Bambu legt sonst Düsen an, die es am Gerät nicht gibt)");
+    }
     if (const auto *varianten = cfg.option<ConfigOptionStrings>("extruder_variant_list"); varianten && !varianten->values.empty())
         for (const Duese &d : plan.duesen) {
             bool gefunden = false;
@@ -383,7 +400,7 @@ void pruefe_werkzeugwechsler(DuesenPlan &plan, const DynamicPrintConfig &cfg, si
             if (d.typ != plan.duesen.front().typ)
                 fehler("Modus auto_spuelen geht nur mit einem Düsentyp für alle Werkzeuge");
     const double profil = primary_nozzle_diameter(cfg);
-    if (profil > 0. && !gleich(plan.duesen.front().durchmesser, profil))
+    if (!mehr && profil > 0. && !gleich(plan.duesen.front().durchmesser, profil))
         fehler("Werkzeuge " + format_diameter_to_str(plan.duesen.front().durchmesser) + " mm, das Druckerprofil ist für " +
                format_diameter_to_str(profil) + " mm. Passendes Profil wählen (z. B. --machine \"" + modell + " " +
                format_diameter_to_str(plan.duesen.front().durchmesser) + " nozzle\")");
@@ -458,9 +475,18 @@ void pruefe_gegen_drucker(DuesenPlan &plan, const DynamicPrintConfig &cfg, size_
     if (max_anzahl)
         for (size_t s = 0; s < max_anzahl->values.size(); ++s)
             if (!max_anzahl->is_nil(s) && max_anzahl->values[s] > 1) hat_lager = true;
-    if (!hat_lager)
-        fehler("Druckerprofil \"" + cfg.opt_string("printer_model") +
-               "\" hat kein Düsenlager (extruder_max_nozzle_count je Seite 1) – Düsenplan nur für den H2C");
+    if (!hat_lager) {
+        // pp8: zwei Extruder mit je einer Düse (H2D, H2D Pro, X2D). Feste Seite je Filament (Bambu „Manual“,
+        // filament_map) oder Mehrdurchmesser, wenn Bambu das Modell im Regelsatz hat (H2D, H2D Pro; X2D nicht).
+        plan.ohne_lager = true;
+        const std::string modell = cfg.opt_string("printer_model");
+        if (plan.modus == Modus::AutoSpuelen)
+            fehler(modell + " hat kein Düsenlager: \"auto_spuelen\" gibt es dort nicht im Plan – ohne --duesen slicen (Bambu verteilt selbst) "
+                   "oder \"je_filament\" mit fester Seite je Filament");
+        if (plan.filamentweiche) fehler("\"filamentweiche\" gibt es nur am H2C");
+        for (const Duese &d : plan.duesen)
+            if (d.seite == 1 && d.platz != 1) fehler(modell + ": rechts gibt es nur Platz 1");
+    }
     for (int s = 0; s < 2; ++s) {
         int max_s = 1;
         if (max_anzahl && size_t(s) < max_anzahl->values.size() && !max_anzahl->is_nil(s)) max_s = std::max(1, max_anzahl->values[s]);
@@ -622,7 +648,10 @@ void wende_duesenplan_an(const DuesenPlan &plan, DynamicPrintConfig &cfg, size_t
                 kleinste = kleinste <= 0. ? d.durchmesser : std::min(kleinste, d.durchmesser);
                 seitentypen.insert(int(d.typ));
             }
-        if (kleinste > 0.) nd[s] = kleinste;
+        // Werkzeugwechsler: nozzle_diameter bleibt der Wert des Druckerprofils (so rechnet der Kern dort: „nozzle_diameter
+        // stays on the printer preset's value“, ToolOrdering.cpp validate_manual_diameter_or_throw); die Größen stehen
+        // je Platz in extruder_nozzle_diameter.
+        if (kleinste > 0. && !plan.werkzeugwechsler) nd[s] = kleinste;
         if (!seitentypen.empty()) nvt[s] = seitentypen.size() == 1 ? *seitentypen.begin() : int(nvtHybrid);
     }
 
@@ -649,7 +678,10 @@ void wende_duesenplan_an(const DuesenPlan &plan, DynamicPrintConfig &cfg, size_t
         // je_filament: "Nozzle Manual", filament_nozzle_map = Index in der Düsenliste (= Platz). Seite und Typ müssen
         // zur Düse passen, sonst deutet Print::resolve_manual_nozzle_map die Werte als alte Gruppen-Schlüssel um.
         // mehrdurchmesser: "Manual" wie bisher, Düse wählt Bambu nach Seite/Durchmesser/Typ.
-        cfg.set_key_value("filament_map_mode", new ConfigOptionEnum<FilamentMapMode>(mehr ? fmmManual : fmmNozzleManual));
+        // pp8: Werkzeugwechsler + mehrdurchmesser: "Nozzle Manual" wie die Studio-Oberfläche; der Kern wählt die Düse nach
+        // filament_diameter_map/filament_volume_map. Zwei Extruder ohne Lager (H2D, X2D): "Manual" über filament_map.
+        const bool nozzle_manual = plan.werkzeugwechsler || (!mehr && !plan.ohne_lager);
+        cfg.set_key_value("filament_map_mode", new ConfigOptionEnum<FilamentMapMode>(nozzle_manual ? fmmNozzleManual : fmmManual));
         for (size_t i = 0; i < filamente && i < plan.filament_platz.size(); ++i) {
             const Duese *d = duese_auf_platz(duesen, plan.filament_platz[i]);
             if (!d) fehler("Filament " + std::to_string(i + 1) + ": keine Düse auf Platz " + std::to_string(plan.filament_platz[i]));
@@ -877,7 +909,7 @@ std::vector<std::string> pruefe_filamentprofile(const DuesenPlan &plan, const Dy
                        " mm nicht prüfbar. Profil mit \"" + soll + "\" in compatible_printers wählen");
             if (std::find(kompatibel[i].begin(), kompatibel[i].end(), soll) == kompatibel[i].end())
                 fehler(nr + ": Filamentprofil passt nicht zur Düse " + format_diameter_to_str(d->durchmesser) +
-                       " mm (compatible_printers ohne \"" + soll + "\"). Profil für diese Düsengröße wählen, z. B. \"… @BBL H2C " +
+                       " mm (compatible_printers ohne \"" + soll + "\"). Profil für diese Düsengröße wählen, z. B. \"… @BBL <Modell> " +
                        format_diameter_to_str(d->durchmesser) + " nozzle\"");
         }
         if (varianten && i < varianten->values.size()) {
@@ -1063,6 +1095,8 @@ std::vector<std::string> pruefe_ergebnis(const DuesenPlan &plan, const MultiNozz
         hinweise.push_back("Düsenzuordnung nach dem Slicen nicht verfügbar, ungeprüft");
         return hinweise;
     }
+    const bool        wz_mehr = plan.werkzeugwechsler && plan.modus == Modus::Mehrdurchmesser;
+    std::map<int, int> belegt; // Werkzeugwechsler + mehrdurchmesser: Düse -> Filament
     for (size_t i = 0; i < filamente; ++i) {
         const std::string nr = "Filament " + std::to_string(i + 1);
         const Duese *soll = nullptr;
@@ -1070,6 +1104,15 @@ std::vector<std::string> pruefe_ergebnis(const DuesenPlan &plan, const MultiNozz
             soll = duese_auf_platz(plan.duesen, plan.filament_platz[i]);
         for (const MultiNozzleUtils::NozzleInfo &n : ergebnis->get_nozzles_for_filament(int(i))) {
             const double d = string_to_double_decimal_point(n.diameter);
+            if (wz_mehr) {
+                // Der Kern darf gleiche Werkzeuge tauschen, aber keine Düse wählen, die nicht im Plan steht („virtuelle“
+                // Düse), und keine zweimal.
+                if (!duese_auf_platz(plan.duesen, n.group_id))
+                    fehler(nr + ": Bambu wählte Düse " + std::to_string(n.group_id) + ", die nicht im Plan steht (am Gerät nicht vorhanden)");
+                auto [it, neu] = belegt.emplace(n.group_id, int(i) + 1);
+                if (!neu && it->second != int(i) + 1)
+                    fehler(nr + " und Filament " + std::to_string(it->second) + " liegen beide auf Düse " + std::to_string(n.group_id));
+            }
             if (soll) {
                 if (!gleich(d, soll->durchmesser) || n.volume_type != soll->typ || n.extruder_id != soll->seite)
                     fehler(nr + ": Bambu wählte Düse " + std::to_string(n.group_id) + " (" + n.diameter + " mm " +

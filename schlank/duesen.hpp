@@ -88,12 +88,18 @@ struct DuesenPlan
     FeinErgebnis           fein;            // Ergebnis bei feinbereich_auto
     bool                   werkzeugwechsler = false; // gesetzt von pruefe_gegen_drucker: H3C/P3C (ein Extruder, Werkzeuge
                                                      // je Platz, Bambu handle_hotend_as_extruder)
+    bool                   ohne_lager = false; // gesetzt von pruefe_gegen_drucker: zwei Extruder mit je einer Düse (H2D,
+                                               // H2D Pro, X2D), pp8: Platz 0 = links, Platz 1 = rechts
     bool                   filamentweiche = false; // Filamentweiche (Track Switch) eingebaut und bereit: wie Bambu Studio
                                                    // has_filament_switcher + enable_filament_dynamic_map
 };
 
 // pp6: Werkzeugwechsler (H3C/P3C) mit --duesen; ohne Plan wie das Bambu-CLI (alle Plätze, Auto For Flush).
 inline constexpr const char *MERKTEXT_WERKZEUG = "printpi-werkzeug-v1";
+
+// pp8: Filamentwechsel je Schicht an Druckern mit mehreren Düsen; Düsenplan an H2D/H2D Pro/X2D (je Seite eine Düse);
+// Modus mehrdurchmesser an H3C/P3C und H2D/H2D Pro.
+inline constexpr const char *MERKTEXT_DUESEN_WECHSEL = "printpi-duesen-wechsel-v1";
 
 // Plan wie das Bambu-Studio-CLI ohne Düsenangaben beim Werkzeugwechsler: alle Plätze (extruder_max_nozzle_count) mit
 // dem Profildurchmesser, Typ Standard, Modus auto_spuelen (Auto For Flush).

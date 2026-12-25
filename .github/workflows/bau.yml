@@ -36,9 +36,9 @@ on:
         default: false
   push:
     branches: [main]
-    paths: [".github/workflows/bau.yml", "skripte/**", "schlank/**", "patches/*.patch", "probe/pp6/**", "probe/pp7/**"]
+    paths: [".github/workflows/bau.yml", "skripte/**", "schlank/**", "patches/*.patch", "probe/pp6/**", "probe/pp7/**", "probe/pp8/**"]
   pull_request:
-    paths: [".github/workflows/bau.yml", "skripte/**", "schlank/**", "patches/*.patch", "probe/pp6/**", "probe/pp7/**"]
+    paths: [".github/workflows/bau.yml", "skripte/**", "schlank/**", "patches/*.patch", "probe/pp6/**", "probe/pp7/**", "probe/pp8/**"]
 
 permissions:
   contents: read
@@ -211,6 +211,22 @@ jobs:
             /tmp/pp6/printpi-slicer/printpi-slicer ergebnis/pp7 /tmp/pp6voll/printpi-slicer/bambu-studio
           RC=$?
           cat ergebnis/pp7/pp7.md >> "$GITHUB_STEP_SUMMARY"
+          exit $RC
+
+      # pp8 Mehrdüsen-Drucker: Filamentwechsel je Schicht (--ereignisse, ToolChange) an H2C, H2D, H2D Pro, X2D, H3C, P3C
+      # mit und ohne Düsenplan; gemischte Düsengrößen an H3C/P3C und H2D/H2D Pro (X2D: Abweisung); mehrere Ereignisse,
+      # Pause und Wechsel in einer Schicht, Wechsel im Höhenbereich und mit Schichthöhen-Profil (probe/pp8/pp8_probe.py).
+      # /tmp/res-ohne (Bambus Original-Regelsatz ohne Patch 0001) stammt aus dem Schritt „Düsenfälle prüfen“.
+      # Abweichung -> Exit 1.
+      - name: Mehrdüsen-Drucker (pp8) – Filamentwechsel je Schicht, gemischte Größen
+        if: always() && matrix.variante == 'schlank'
+        run: |
+          set -euo pipefail
+          /tmp/t86paket/printpi-slicer/printpi-slicer --version | grep -q printpi-duesen-wechsel-v1
+          set +e
+          python3 -I probe/pp8/pp8_probe.py /tmp/t86paket/printpi-slicer/printpi-slicer ergebnis/pp8 /tmp/res-ohne
+          RC=$?
+          cat ergebnis/pp8/pp8.md >> "$GITHUB_STEP_SUMMARY"
           exit $RC
 
       # Bisherige Drucke gleich: dieselben Fälle mit dem Release pp3 und dem neuen Programm slicen und inhaltlich

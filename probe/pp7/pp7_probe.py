@@ -136,7 +136,7 @@ N = ZIEL / "neu"
 
 # ---- Fähigkeit -------------------------------------------------------------------------------------------------
 v = subprocess.run([NEU, "--version"], capture_output=True, text=True, check=False).stdout
-fall("V", "Merktext printpi-studio-v1, Version …-pp7", "printpi-studio-v1" in v and "-pp7" in v, v.strip().replace("\n", " / ")[:200])
+fall("V", "Merktext printpi-studio-v2, Version …-pp8", "printpi-studio-v2" in v and "-pp8" in v, v.strip().replace("\n", " / ")[:200])
 
 # ---- B: Höhenbereich -------------------------------------------------------------------------------------------
 e = slice_(NEU, N, "B1", D / "bereich.3mf")

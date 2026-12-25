@@ -20,6 +20,9 @@
 // Studio-Daten am Modell (pp7, printpi-studio-v1): --bericht, --ereignisse, --schichtprofil, --platte-aus-3mf,
 // --platte N. Schichthöhen-Profil, Höhenbereiche und Ereignisse je Schicht wirken oder der Lauf endet mit Exit 6 und
 // klarem Grund; der Bericht nennt, was angewandt oder verworfen wurde. Siehe bericht.hpp, docs/PP7.md.
+// pp8 (printpi-studio-v2, printpi-duesen-wechsel-v1): Filamentwechsel je Schicht auch an Druckern mit mehreren Düsen
+// (H2C, H2D, H2D Pro, X2D, H3C, P3C), mit und ohne Düsenplan; Düsenplan an H2D/H2D Pro/X2D; Modus mehrdurchmesser an
+// H3C/P3C und H2D/H2D Pro. Siehe docs/PP8.md.
 
 #include "libslic3r/libslic3r.h"
 #include "libslic3r/Config.hpp"
@@ -84,7 +87,7 @@ printpi::Bericht g_bericht;
 // Merktexte der Fähigkeiten, fest im Programm (printpi sucht sie im Programmtext oder in --version/--help).
 const char *const FAEHIGKEITEN[] = {"printpi-duesen-v1", printpi::MERKTEXT_DUESEN_GLEICH, printpi::MERKTEXT_DUESEN_MIX,
                                     "printpi-projektwerte-v1", printpi::MERKTEXT_WERKZEUG,
-                                    printpi::MERKTEXT_STUDIO};
+                                    printpi::MERKTEXT_STUDIO, printpi::MERKTEXT_DUESEN_WECHSEL};
 
 // Projektwerte (PresetBundle s_project_options), die printpi setzen darf. Sie stehen nicht im Prozessprofil; Bambu
 // Studio speichert sie im Projekt (project_settings.config). Spülmengen-Faktor je Extruder (Print.cpp: Spülmenge ×
@@ -154,14 +157,18 @@ void hilfe()
         "                      (gleiche Größe, Bambu wählt mit wenig Spülen), mehrdurchmesser (mehrere Größen, nur\n"
         "                      ausdrücklich). \"filamentweiche\": true = Track Switch eingebaut und bereit.\n"
         "                      Werkzeugwechsler (H3C/P3C): Düsen ohne \"seite\", \"platz\" = Werkzeug 0..8 (P3C 0..6),\n"
-        "                      \"filamente\" = Werkzeug je Filament; ohne --duesen wie das Bambu-CLI (alle Werkzeuge)\n"
+        "                      \"filamente\" = Werkzeug je Filament; ohne --duesen wie das Bambu-CLI (alle Werkzeuge);\n"
+        "                      mehrdurchmesser dort mit genau einem Filament je Werkzeug. H2D/H2D Pro/X2D (je Seite eine\n"
+        "                      Düse): \"seite\" links/rechts, je_filament oder (H2D, H2D Pro) mehrdurchmesser\n"
         "  --bericht DATEI     JSON-Bericht: was aus dem Modell angewandt oder verworfen wurde (je mit Grund), auch\n"
         "                      bei Abbruch (dann mit \"exit\" und \"fehler\")\n"
         "  --ereignisse DATEI  Ereignisse je Schicht der geslicten Platte als JSON wie Bambu Studio:\n"
         "                      {\"mode\": \"MultiAsSingle\", \"gcodes\": [{\"type\": \"PausePrint\", \"print_z\": 5.0,\n"
         "                      \"extruder\": 1, \"color\": \"\", \"extra\": \"\"}]}; type: PausePrint, ToolChange, Custom,\n"
         "                      Template, ColorChange. Ersetzt die Ereignisse aus der 3MF, leere Liste = keine. Ohne\n"
-        "                      --ereignisse werden Ereignisse aus der 3MF nicht benutzt (Bericht: ereignisse_in_datei)\n"
+        "                      --ereignisse werden Ereignisse aus der 3MF nicht benutzt (Bericht: ereignisse_in_datei).\n"
+        "                      ToolChange (Filament ab dieser Höhe) geht auch an Druckern mit mehreren Düsen; der\n"
+        "                      Bericht nennt je Wechsel die Düse (Platz wie group_id in slice_info.config)\n"
         "  --schichtprofil M   streng (Standard): Schichthöhen-Profil passt nicht zu Düse/erster Schicht = Exit 6;\n"
         "                      verwerfen: ohne Profil slicen wie Bambu Studio, mit Warnung und im Bericht\n"
         "  --platte-aus-3mf    Einstellungen der geslicten Platte anwenden (Plattentyp curr_bed_type, print_sequence,\n"
@@ -917,7 +924,7 @@ std::string mm(double v) { return float_to_string_decimal_point(v, 3); }
 // Ereignisse in mehreren Fällen still weg (GCode.cpp/ToolOrdering.cpp); hier endet der Lauf stattdessen mit Exit 6
 // (der erste Verstoß wird gemeldet, der Bericht nennt alle). nr_von_id: laufende Nummer des Objekts in der Datei.
 void pruefe_vor_slicen(const Print &print, const std::map<size_t, int> &nr_von_id, bool profil_streng, size_t filamente,
-                       const CustomGCode::Info &ereignisse, bool mehrere_duesen)
+                       const CustomGCode::Info &ereignisse)
 {
     std::string erster, erster_grund;
     auto merke = [&erster, &erster_grund](const std::string &grund, const std::string &text) {
@@ -1035,6 +1042,9 @@ void pruefe_vor_slicen(const Print &print, const std::map<size_t, int> &nr_von_i
 
     // Ereignisse: Fälle, in denen Bambu sie still weglässt.
     auto &ej = g_bericht.j["ereignisse"];
+    // Filament vor dem ersten Wechsel (nur sinnvoll, wenn alle Objekte genau ein Filament nutzen).
+    const std::vector<unsigned int> objekt_filamente = print.object_extruders();
+    int                             filament_davor   = objekt_filamente.size() == 1 ? int(objekt_filamente.front()) + 1 : 0;
     for (size_t i = 0; i < ereignisse.gcodes.size(); ++i) {
         const CustomGCode::Item &it = ereignisse.gcodes[i];
         std::string              grund, text;
@@ -1048,16 +1058,23 @@ void pruefe_vor_slicen(const Print &print, const std::map<size_t, int> &nr_von_i
             if (!CustomGCode::tool_changes_active(print.full_print_config())) {
                 grund = "gemischte_duesen";
                 text  = "Filamentwechsel je Schicht ist bei gemischten Düsengrößen abgeschaltet";
-            } else if (mehrere_duesen) {
-                grund = "mehrere_duesen";
-                text  = "Filamentwechsel je Schicht an Druckern mit mehreren Düsen/Werkzeugen oder mit Düsenplan ist ungeprüft";
+            } else if (print.is_dynamic_group_reorder()) {
+                // Filamentweiche + auto_spuelen: ein Filament darf je Schicht auf einer anderen Düse liegen
+                // (Print::is_dynamic_group_reorder) – dann gibt es keine „richtige Düse je Filament“.
+                grund = "dynamische_zuordnung";
+                text  = "Filamentwechsel je Schicht geht nicht mit dynamischer Düsenzuordnung (Filamentweiche mit auto_spuelen)";
             } else if (print.object_extruders().size() != 1) {
                 grund = "mehrfarbiges_objekt";
                 text  = "Filamentwechsel je Schicht geht nur, wenn alle Objekte genau ein Filament nutzen";
             } else if (ereignisse.mode != CustomGCode::MultiAsSingle) {
                 grund = "modus_passt_nicht";
                 text  = "Filamentwechsel je Schicht braucht \"mode\": \"MultiAsSingle\"";
+            } else if (it.extruder == filament_davor) {
+                // Wechsel auf das Filament, das an dieser Stelle schon druckt: wirkungslos.
+                grund = "gleiches_filament";
+                text  = "Filament " + std::to_string(it.extruder) + " druckt an dieser Stelle schon";
             }
+            if (grund.empty()) filament_davor = it.extruder;
         }
         if (!grund.empty()) {
             ej[i]["grund"] = grund;
@@ -1070,9 +1087,39 @@ void pruefe_vor_slicen(const Print &print, const std::map<size_t, int> &nr_von_i
 // Nach dem Slicen: jedes Ereignis im Ergebnis belegen. Pause und eigener Text über die Marken im G-Code
 // (GCodeProcessor::reserved_tag Pause_Print / Custom_Code, Schicht aus „; CHANGE_LAYER“/„; Z_HEIGHT“), Filamentwechsel
 // über die Filamente je Schicht (ToolOrdering). Rückgabe: leer = alles belegt, sonst Text des ersten Fehlers.
-std::string belege_ereignisse(const std::string &gcode_pfad, const Print &print, const GCodeProcessorResult &result,
-                              const CustomGCode::Info &ereignisse)
+std::string duesentyp_text(NozzleVolumeType t)
 {
+    for (const auto &[n, v] : ConfigOptionEnum<NozzleVolumeType>::get_enum_values())
+        if (NozzleVolumeType(v) == t) return n;
+    return "?";
+}
+
+nlohmann::json duese_json(const MultiNozzleUtils::NozzleInfo &n)
+{
+    return {{"platz", n.group_id}, {"durchmesser_mm", string_to_double_decimal_point(n.diameter)}, {"typ", duesentyp_text(n.volume_type)},
+            {"extruder", n.extruder_id + 1}};
+}
+
+// pp8: Düse je benutztem Filament aus Bambus Gruppierung (dieselbe Quelle wie group_id in slice_info.config) in den
+// Bericht. Nur an Druckern mit mehreren Düsen oder mit Düsenplan.
+void berichte_duesen(const GCodeProcessorResult &result, size_t filamente)
+{
+    const auto *gr = result.nozzle_group_result.get();
+    if (!gr) return;
+    nlohmann::json liste = nlohmann::json::array();
+    for (size_t f = 0; f < filamente; ++f)
+        for (const MultiNozzleUtils::NozzleInfo &n : gr->get_nozzles_for_filament(int(f))) {
+            nlohmann::json e = duese_json(n);
+            e["filament"]    = f + 1;
+            liste.push_back(e);
+        }
+    g_bericht.j["duesen_je_filament"] = liste;
+}
+
+std::string belege_ereignisse(const std::string &gcode_pfad, const Print &print, const GCodeProcessorResult &result,
+                              const CustomGCode::Info &ereignisse, bool mehrere_duesen, std::string &fehler_grund)
+{
+    fehler_grund = "nicht_im_gcode";
     if (ereignisse.gcodes.empty()) return {};
     printpi::GcodeMarken gm =
         printpi::suche_marken(gcode_pfad, ";" + GCodeProcessor::reserved_tag(GCodeProcessor::ETags::Layer_Change),
@@ -1081,32 +1128,78 @@ std::string belege_ereignisse(const std::string &gcode_pfad, const Print &print,
     const std::vector<LayerTools> &lts = print.tool_ordering().layer_tools();
     auto       &ej = g_bericht.j["ereignisse"];
     std::string erster;
+    auto merke = [&erster, &fehler_grund](const std::string &grund, const std::string &text) {
+        if (erster.empty()) {
+            erster       = text;
+            fehler_grund = grund;
+        }
+    };
     size_t      pausen = 0;
+    // Erste Schicht je Filamentwechsel: der Wechsel gilt ab der ersten Schicht mit print_z >= Höhe
+    // (ToolOrdering::collect_extruders). Liegen zwei Wechsel in derselben Schicht, bleibt nur der letzte.
+    auto erste_schicht = [&lts](const CustomGCode::Item &it) {
+        return std::find_if(lts.begin(), lts.end(), [&it](const LayerTools &l) { return it.print_z < l.print_z + EPSILON; });
+    };
+    std::vector<size_t> wechsel;
+    for (size_t i = 0; i < ereignisse.gcodes.size(); ++i)
+        if (ereignisse.gcodes[i].type == CustomGCode::ToolChange) wechsel.push_back(i);
+    // Nächstliegende Schicht je Pause/eigenem Text: zwei in derselben Schicht -> nur eines bleibt (assign_custom_gcodes).
+    std::map<int, size_t> schicht_belegt;
     for (size_t i = 0; i < ereignisse.gcodes.size(); ++i) {
         const CustomGCode::Item &it = ereignisse.gcodes[i];
-        bool   ok = false;
-        double z_ist = 0.;
-        int    schicht = 0;
+        bool        ok = false;
+        std::string grund = "nicht_im_gcode";
+        double      z_ist = 0.;
+        int         schicht = 0;
         if (it.type == CustomGCode::ToolChange) {
-            // Der Wechsel gilt ab der ersten Schicht mit print_z >= Höhe (ToolOrdering::collect_extruders).
-            auto lt = std::find_if(lts.begin(), lts.end(), [&it](const LayerTools &l) { return it.print_z < l.print_z + EPSILON; });
-            if (lt != lts.end() && lt->extruder_override == unsigned(it.extruder) && lt->has_extruder(unsigned(it.extruder - 1))) {
+            auto lt = erste_schicht(it);
+            auto w  = std::find(wechsel.begin(), wechsel.end(), i);
+            const bool ueberholt = w + 1 != wechsel.end() && erste_schicht(ereignisse.gcodes[*(w + 1)]) == lt;
+            if (ueberholt)
+                grund = "gleiche_schicht";
+            else if (lt != lts.end() && lt->extruder_override == unsigned(it.extruder) && lt->has_extruder(unsigned(it.extruder - 1))) {
                 ok      = true;
                 z_ist   = lt->print_z;
                 schicht = int(lt - lts.begin()) + 1;
+            }
+            // Düse des neuen Filaments (Bambus Gruppierung = group_id in slice_info.config).
+            if (ok) {
+                const auto *gr = result.nozzle_group_result.get();
+                std::vector<MultiNozzleUtils::NozzleInfo> ns;
+                if (gr) ns = gr->get_nozzles_for_filament(it.extruder - 1);
+                if (ns.size() == 1)
+                    ej[i]["duese"] = duese_json(ns.front());
+                else if (ns.size() > 1) {
+                    ok    = false;
+                    grund = "dynamische_zuordnung";
+                } else if (mehrere_duesen) {
+                    ok    = false;
+                    grund = "duese_fehlt";
+                }
             }
         } else {
             const std::string art = it.type == CustomGCode::PausePrint ? "pause" : "eigen";
             if (it.type == CustomGCode::PausePrint) ++pausen;
             const int s = printpi::naechste_schicht(gm.schicht_z, it.print_z);
-            for (printpi::Marke &m : gm.marken)
-                if (!m.benutzt && m.art == art && m.schicht == s + 1) {
-                    m.benutzt = true;
-                    ok        = true;
-                    z_ist     = m.z;
-                    schicht   = m.schicht;
-                    break;
+            auto [vorher, neu] = schicht_belegt.emplace(s, i);
+            if (!neu) {
+                // Bambu behält je Schicht nur ein Ereignis (das mit der größeren Höhe); beide gelten als nicht belegt.
+                grund = "gleiche_schicht";
+                if (ej[vorher->second].value("stand", "") == printpi::ANGEWANDT) {
+                    ej[vorher->second]["stand"] = printpi::VERWORFEN;
+                    ej[vorher->second]["grund"] = "gleiche_schicht";
                 }
+                merke(grund, std::string("Ereignis ") + ereignis_typ(it.type) + " bei " + mm(it.print_z) + " mm fällt in dieselbe Schicht wie das Ereignis bei " +
+                                 mm(ereignisse.gcodes[vorher->second].print_z) + " mm (gleiche_schicht): Bambu gibt je Schicht nur eines aus");
+            } else
+                for (printpi::Marke &m : gm.marken)
+                    if (!m.benutzt && m.art == art && m.schicht == s + 1) {
+                        m.benutzt = true;
+                        ok        = true;
+                        z_ist     = m.z;
+                        schicht   = m.schicht;
+                        break;
+                    }
         }
         if (ok) {
             ej[i]["stand"]   = printpi::ANGEWANDT;
@@ -1116,14 +1209,44 @@ std::string belege_ereignisse(const std::string &gcode_pfad, const Print &print,
             boost::nowide::cerr << "Ereignis " << ereignis_typ(it.type) << ": Soll " << mm(it.print_z) << " mm, Ist " << mm(z_ist)
                                 << " mm (Schicht " << schicht << ")" << std::endl;
         } else {
-            ej[i]["grund"] = "nicht_im_gcode";
-            if (erster.empty())
-                erster = std::string("Ereignis ") + ereignis_typ(it.type) + " bei " + mm(it.print_z) +
-                         " mm steht nicht im Ergebnis (nicht_im_gcode; z. B. zwei Ereignisse in derselben Schicht)";
+            ej[i]["grund"] = grund;
+            std::string text = std::string("Ereignis ") + ereignis_typ(it.type) + " bei " + mm(it.print_z) + " mm ";
+            if (grund == "gleiche_schicht")
+                text += "fällt in dieselbe Schicht wie ein weiteres Ereignis (gleiche_schicht): nur eines bliebe";
+            else if (grund == "dynamische_zuordnung")
+                text += "Filament " + std::to_string(it.extruder) + " liegt auf mehreren Düsen (dynamische_zuordnung)";
+            else if (grund == "duese_fehlt")
+                text += "Filament " + std::to_string(it.extruder) + " hat in Bambus Gruppierung keine Düse (duese_fehlt)";
+            else
+                text += "steht nicht im Ergebnis (nicht_im_gcode)";
+            merke(grund, text);
         }
     }
+    // pp8: jede Schicht druckt genau das erwartete der Wechsel-Filamente – der Wechsel sitzt in der richtigen Schicht
+    // und es gibt keinen weiteren. Andere Filamente (z. B. eigenes Stützfilament) zählen hier nicht.
+    if (!wechsel.empty() && print.object_extruders().size() == 1) {
+        const unsigned      start = print.object_extruders().front() + 1;
+        std::set<unsigned>  beteiligt{start};
+        for (size_t i : wechsel) beteiligt.insert(unsigned(ereignisse.gcodes[i].extruder));
+        nlohmann::json folge = nlohmann::json::array();
+        unsigned       zuletzt = 0;
+        for (size_t l = 0; l < lts.size(); ++l) {
+            unsigned soll = start;
+            for (size_t i : wechsel)
+                if (ereignisse.gcodes[i].print_z < lts[l].print_z + EPSILON) soll = unsigned(ereignisse.gcodes[i].extruder);
+            for (unsigned e : lts[l].extruders)
+                if (e + 1 != soll && beteiligt.count(e + 1) > 0)
+                    merke("falsche_schicht", "Schicht " + std::to_string(l + 1) + " (" + mm(lts[l].print_z) + " mm) druckt Filament " +
+                                                 std::to_string(e + 1) + ", erwartet ist Filament " + std::to_string(soll) + " (falsche_schicht)");
+            if (soll != zuletzt) {
+                folge.push_back({{"ab_schicht", l + 1}, {"z", std::round(lts[l].print_z * 1e6) / 1e6}, {"filament", soll}});
+                zuletzt = soll;
+            }
+        }
+        g_bericht.j["filament_folge"] = folge;
+    }
     if (erster.empty() && result.pause_printing.size() != pausen)
-        erster = "Pausen im Ergebnis: " + std::to_string(result.pause_printing.size()) + ", erwartet " + std::to_string(pausen);
+        merke("nicht_im_gcode", "Pausen im Ergebnis: " + std::to_string(result.pause_printing.size()) + ", erwartet " + std::to_string(pausen));
     size_t fremd = 0;
     for (const printpi::Marke &m : gm.marken)
         if (!m.benutzt) ++fremd;
@@ -1306,6 +1429,17 @@ int lauf(int argc, char **argv)
                 cfg.normalize_fdm();
             }
             printpi::wende_duesenplan_an(*plan, cfg, filament_p.size());
+            // pp8: Werkzeugwechsler im Mehrdurchmesser-Modus: Bambu Studio (Oberfläche und CLI) setzt in den
+            // Prozessprofilen die Linienbreiten der ersten Schicht auf 0,42 mm (PresetBundle::
+            // update_multi_nozzle_process_values, BambuStudio.cpp apply_multi_nozzle_process_values). Steht der
+            // Schlüssel in der --process-Datei selbst, bleibt deren Wert.
+            if (uses_multi_nozzle_initial_layer_line_width(cfg, plan->modus == printpi::Modus::Mehrdurchmesser))
+                for (const char *k : multi_nozzle_initial_layer_line_width_keys)
+                    if (lader.prozess_schluessel().count(k) == 0) {
+                        cfg.set_key_value(k, new ConfigOptionFloat(multi_nozzle_initial_layer_line_width));
+                        boost::nowide::cerr << "Mehrdurchmesser (Werkzeugwechsler): " << k << " = " << multi_nozzle_initial_layer_line_width
+                                            << " mm wie Bambu Studio" << std::endl;
+                    }
             std::vector<std::vector<std::string>> kompatibel;
             for (const Preset &f : filament_p) {
                 const auto *o = f.config.option<ConfigOptionStrings>("compatible_printers");
@@ -1472,11 +1606,11 @@ int lauf(int argc, char **argv)
     Print print;
     print.set_plate_origin(Vec3d(0, 0, 0));
     print.apply(model, cfg);
-    {
-        bool mehrere_duesen = plan.has_value() || is_single_ext_multi_nozzle(cfg);
-        if (const auto *nd = cfg.option<ConfigOptionFloatsNullable>("nozzle_diameter")) mehrere_duesen = mehrere_duesen || nd->values.size() > 1;
-        pruefe_vor_slicen(print, nr_von_id, schichtprofil == "streng", filament_p.size(), ereignisse, mehrere_duesen);
-    }
+    bool mehrere_duesen = plan.has_value() || is_single_ext_multi_nozzle(cfg);
+    if (const auto *nd = cfg.option<ConfigOptionFloatsNullable>("nozzle_diameter")) mehrere_duesen = mehrere_duesen || nd->values.size() > 1;
+    const bool hat_wechsel = std::any_of(ereignisse.gcodes.begin(), ereignisse.gcodes.end(),
+                                         [](const CustomGCode::Item &it) { return it.type == CustomGCode::ToolChange; });
+    pruefe_vor_slicen(print, nr_von_id, schichtprofil == "streng", filament_p.size(), ereignisse);
     std::vector<StringObjectException> warnungen;
     StringObjectException              fehler = print.validate(&warnungen);
     for (const auto &w : warnungen)
@@ -1507,6 +1641,17 @@ int lauf(int argc, char **argv)
             cfg.option<ConfigOptionInts>("filament_volume_map", true)->values = print.get_filament_volume_maps();
             cfg.option<ConfigOptionInts>("filament_nozzle_map", true)->values = print.get_filament_nozzle_maps();
         }
+        // pp8: Filamentwechsel je Schicht an einem Drucker mit mehreren Extrudern ohne Düsenplan (H2D, H2D Pro, X2D):
+        // Bambus Gruppierung bestimmt die Seite je Filament. Wie das Original-CLI übernehmen, damit filament_maps in
+        // slice_info.config zur Düse (group_id) passt. Ohne Wechsel-Ereignis bleibt es wie pp7.
+        if (!plan && hat_wechsel && mehrere_duesen && !is_single_ext_multi_nozzle(cfg)) {
+            const std::vector<int> maps = print.get_filament_maps();
+            auto &fm = cfg.option<ConfigOptionInts>("filament_map", true)->values;
+            if (maps.size() == fm.size() && maps != fm) {
+                boost::nowide::cerr << "Hinweis: filament_map nach Bambus Gruppierung übernommen" << std::endl;
+                fm = maps;
+            }
+        }
         gcode_pfad = print.export_gcode(gcode_pfad, &result, nullptr);
     } catch (const Fehler &) {
         throw;
@@ -1521,11 +1666,13 @@ int lauf(int argc, char **argv)
             ++i;
         }
         // Ereignisse belegen; fehlt eines im Ergebnis, gibt es keine Zieldatei.
-        const std::string fehlt = belege_ereignisse(gcode_pfad, print, result, ereignisse);
+        if (mehrere_duesen) berichte_duesen(result, filament_p.size());
+        std::string       fehlt_grund;
+        const std::string fehlt = belege_ereignisse(gcode_pfad, print, result, ereignisse, mehrere_duesen, fehlt_grund);
         if (!fehlt.empty()) {
             boost::system::error_code ec;
             fs::remove(gcode_pfad, ec); // bei .gcode ist das die Zieldatei
-            throw Fehler(E_PRUEFUNG, fehlt, "nicht_im_gcode");
+            throw Fehler(E_PRUEFUNG, fehlt, fehlt_grund);
         }
     }
     if (plan) {
