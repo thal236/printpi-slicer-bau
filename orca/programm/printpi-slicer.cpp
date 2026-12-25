@@ -65,14 +65,21 @@
 #include <boost/nowide/iostream.hpp>
 #include <boost/nowide/fstream.hpp>
 
+#include <tbb/global_control.h>
+#if defined(__GLIBC__)
+#include <malloc.h>
+#endif
+
 #include <algorithm>
 #include <chrono>
 #include <cctype>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <iostream>
 #include <list>
 #include <map>
+#include <memory>
 #include <optional>
 #include <set>
 #include <stdexcept>
@@ -113,6 +120,26 @@ void RGB2HSV(float r, float g, float b, float *h, float *s, float *v)
 
 namespace {
 
+// Arbeitsspeicher des Prozesses aus /proc/self/status (MB): jetzt (VmRSS) und bisherige Spitze (VmHWM). Nur Linux.
+void speicher_mb(double &jetzt, double &spitze)
+{
+    jetzt = spitze = 0.;
+    boost::nowide::ifstream ifs("/proc/self/status");
+    std::string             z;
+    while (std::getline(ifs, z)) {
+        if (z.compare(0, 6, "VmRSS:") == 0) jetzt = std::atof(z.c_str() + 6) / 1024.;
+        if (z.compare(0, 6, "VmHWM:") == 0) spitze = std::atof(z.c_str() + 6) / 1024.;
+    }
+}
+
+// Freien Speicher an das System zurückgeben (glibc). Ändert nichts am Ergebnis.
+void gib_speicher_zurueck()
+{
+#if defined(__GLIBC__)
+    malloc_trim(0);
+#endif
+}
+
 // Exitcodes
 enum Exit { OK = 0, E_PARAM = 2, E_PROFIL = 3, E_MODELL = 4, E_BETT = 5, E_PRUEFUNG = 6, E_SLICEN = 7, E_EXPORT = 8, E_DUESENPLAN_FEHLT = 9 };
 
@@ -123,7 +150,7 @@ struct Fehler : std::runtime_error {
 
 // Merktexte der Fähigkeiten, fest im Programm (printpi sucht sie im Programmtext oder in --version/--help).
 const char *const FAEHIGKEITEN[] = {"printpi-orca-v1", "printpi-projektwerte-v1", "printpi-koepfe-v1", "printpi-gcode-vorschau-v1",
-                                    "printpi-orca-duesen-v1"};
+                                    "printpi-orca-duesen-v1", "printpi-orca-je-duese-v1"};
 
 #ifndef PRINTPI_VERSION
 #define PRINTPI_VERSION "unbekannt"
@@ -187,6 +214,9 @@ void hilfe()
         "  --projekt-aus-3mf   Projektwerte aus Metadata/project_settings.config der 3MF übernehmen (Spülmengen-Faktor\n"
         "                      flush_multiplier[_fast], prime_volume_mode, Turm-Position wipe_tower_x/y, Drehung,\n"
         "                      Spülmengen flush_volumes_matrix, filament_colour); Werte aus der --process-Datei gehen vor\n"
+        "  --threads N         Zahl der Rechenfäden (Vorgabe 0 = alle Kerne); weniger Fäden = weniger Speicher, mehr Zeit\n"
+        "  --speicher          Arbeitsspeicher je Arbeitsschritt auf stderr melden (Messung)\n"
+        "  --arenen N          Speicherbereiche der C-Bibliothek (Vorgabe 2; 0 = Vorgabe des Systems), nur zur Messung\n"
         "  --log N             Protokollstufe 0..5 (Standard 1 = nur Fehler)\n"
         "  --version           Version und Fähigkeiten (Merktexte)\n"
         "  --help              diese Hilfe\n"
@@ -1015,6 +1045,10 @@ struct DuesenPlan {
     Schicht                            schicht = Schicht::Profil;
     double                             schichthoehe = 0.;
     std::map<std::string, std::string> rollen; // Rolle -> "fein" | "grob" | Filamentnummer als Text
+    // pp3 "schichthoehe_je_duese": die grobe Düse druckt die dünne Füllung nur jede N-te Schicht mit N-facher Höhe.
+    // An = immer, Auto = nur wenn es laut Zeitschätzung schneller ist als die einfache Fassung.
+    enum class JeDuese { Aus, An, Auto };
+    JeDuese je_duese = JeDuese::Aus;
 };
 
 // Was aus Plan, Profilen und Modell bestimmt wurde (für die Prüfung nach dem Slicen und die Ausgabe).
@@ -1037,6 +1071,7 @@ struct PlanErgebnis {
     double                 fenster_min = 0., fenster_max = 0.;
     double                 turm_breite = 0.;
     std::map<std::string, int> rollen;           // Einstellung -> Filamentplatz (1-basiert)
+    int                    fein_platz1 = 0, grob_platz1 = 0; // erstes Filament an der kleinsten/größten Düse (0: gleich groß)
     std::vector<std::string>   hinweise;
 };
 
@@ -1078,7 +1113,7 @@ DuesenPlan lese_duesenplan(const std::string &pfad)
     auto hat = [](const nlohmann::json &o, const char *k) { return o.contains(k) && !o[k].is_null(); };
     for (const char *nur_bambu : {"teile", "teile_einzeln", "zuordnung", "feinbereich", "filamentweiche"})
         if (hat(j, nur_bambu)) plan_fehler(std::string("\"") + nur_bambu + "\" gibt es nur in der Bambu-Fassung");
-    nur_bekannte(j, {"duesen", "filamente", "schichthoehe", "rollen", "modus", "teile", "teile_einzeln", "zuordnung", "feinbereich",
+    nur_bekannte(j, {"duesen", "filamente", "schichthoehe", "schichthoehe_je_duese", "rollen", "modus", "teile", "teile_einzeln", "zuordnung", "feinbereich",
                      "filamentweiche"}, "im Plan");
 
     DuesenPlan plan;
@@ -1149,6 +1184,16 @@ DuesenPlan lese_duesenplan(const std::string &pfad)
                 if (!(plan.schichthoehe > 0. && plan.schichthoehe <= 1.)) plan_fehler("\"schichthoehe\" in mm (0 < h <= 1)");
             } else
                 plan_fehler("\"schichthoehe\" ist eine Zahl (mm) oder \"auto\"");
+        }
+
+        if (hat(j, "schichthoehe_je_duese")) {
+            const auto &w = j["schichthoehe_je_duese"];
+            if (w.is_boolean())
+                plan.je_duese = w.get<bool>() ? DuesenPlan::JeDuese::An : DuesenPlan::JeDuese::Aus;
+            else if (w.is_string() && w.get<std::string>() == "auto")
+                plan.je_duese = DuesenPlan::JeDuese::Auto;
+            else
+                plan_fehler("\"schichthoehe_je_duese\" ist true, false oder \"auto\"");
         }
 
         if (hat(j, "rollen")) {
@@ -1322,7 +1367,6 @@ void breiten_in_prozent(DynamicPrintConfig &prozess, double bezug, PlanErgebnis 
 // der größten; eine Zahl ist die Nummer des --filament.
 void setze_rollen(DynamicPrintConfig &cfg, const DuesenPlan &plan, const std::vector<int> &platz_je_filament, PlanErgebnis &erg)
 {
-    if (plan.rollen.empty()) return;
     static const std::map<std::string, const char *> schluessel = {{"aussenwand", "outer_wall_filament_id"},
                                                                     {"innenwand", "inner_wall_filament_id"},
                                                                     {"fuellung", "sparse_infill_filament_id"},
@@ -1333,6 +1377,10 @@ void setze_rollen(DynamicPrintConfig &cfg, const DuesenPlan &plan, const std::ve
         const double d = erg.koepfe[size_t(platz_je_filament[i])].durchmesser;
         if (fein < 0 || d < erg.koepfe[size_t(platz_je_filament[size_t(fein)])].durchmesser - 1e-6) fein = int(i);
         if (grob < 0 || d > erg.koepfe[size_t(platz_je_filament[size_t(grob)])].durchmesser + 1e-6) grob = int(i);
+    }
+    if (fein != grob && fein >= 0) {
+        erg.fein_platz1 = platz_je_filament[size_t(fein)] + 1;
+        erg.grob_platz1 = platz_je_filament[size_t(grob)] + 1;
     }
     for (const auto &[rolle, wert] : plan.rollen) {
         int filament = 0; // 0-basiert, Reihenfolge der --filament
@@ -1603,7 +1651,8 @@ int lauf(int argc, char **argv)
 {
     std::string              profil_dir, resources, maschine, prozess, ziel, eingabe, koepfe_text, duesen_pfad;
     std::vector<std::string> filamente;
-    int                      log_stufe = 1;
+    int                      log_stufe = 1, threads = 0, arenen = -1;
+    bool                     zeige_speicher = false;
     bool                     mit_vorschau = true;
     bool                     projekt_aus_3mf = false;
 
@@ -1623,6 +1672,9 @@ int lauf(int argc, char **argv)
         else if (a == "--out") ziel = wert("--out");
         else if (a == "--log") log_stufe = std::stoi(wert("--log"));
         else if (a == "--ohne-vorschau") mit_vorschau = false;
+        else if (a == "--threads") threads = std::stoi(wert("--threads"));
+        else if (a == "--arenen") arenen = std::stoi(wert("--arenen"));
+        else if (a == "--speicher") zeige_speicher = true;
         else if (a == "--projekt-aus-3mf") projekt_aus_3mf = true;
         else if (a == "--koepfe") koepfe_text = wert("--koepfe");
         else if (a == "--duesen") duesen_pfad = wert("--duesen");
@@ -1667,6 +1719,17 @@ int lauf(int argc, char **argv)
         fs::remove(ziel, ec);
     }
 
+#if defined(__GLIBC__)
+    // Zahl der Speicherbereiche (Arenen) der C-Bibliothek. Ohne Grenze legt glibc je Rechenfaden bis zu 8 x Kerne
+    // Arenen an; freigegebener Speicher bleibt dann in fremden Arenen liegen. Ändert nichts am Ergebnis.
+    if (arenen >= 0) {
+        if (arenen > 0) mallopt(M_ARENA_MAX, arenen);
+    } else
+        mallopt(M_ARENA_MAX, 2);
+#endif
+    // Zahl der Rechenfäden (0 = alle Kerne, wie OrcaSlicer).
+    std::optional<tbb::global_control> faden_grenze;
+    if (threads > 0) faden_grenze.emplace(tbb::global_control::max_allowed_parallelism, size_t(threads));
     set_logging_level(unsigned(std::max(0, log_stufe)));
     detect_platform();
     if (resources.empty()) resources = (fs::absolute(profil_dir) / ".." / "..").lexically_normal().string();
@@ -1829,6 +1892,12 @@ int lauf(int argc, char **argv)
     if (plan) {
         fenster_je_kopf(cfg, erg);
         setze_rollen(cfg, *plan, platz_je_filament, erg);
+        if (plan->je_duese != DuesenPlan::JeDuese::Aus && erg.grob_platz1 == 0) {
+            if (plan->je_duese == DuesenPlan::JeDuese::An)
+                plan_passt_nicht("\"schichthoehe_je_duese\" braucht Filamente an verschieden großen Düsen");
+            erg.hinweise.push_back("\"schichthoehe_je_duese\": alle Filamente an gleich großen Düsen, einfache Fassung");
+            plan->je_duese = DuesenPlan::JeDuese::Aus;
+        }
     }
     boost::nowide::cerr << "Profile: " << drucker.name << " | " << prozess_p.name;
     for (auto &f : filament_p) boost::nowide::cerr << " | " << f.name;
@@ -1854,6 +1923,8 @@ int lauf(int argc, char **argv)
                     plan_passt_nicht("das Modell braucht Filamentplatz " + std::to_string(e) + ", dort steht kein Filament im Plan");
                 erg.koepfe[e].benutzt = true;
             }
+            // Mit Bändern druckt die grobe Düse die Füllung: ihr Fenster zählt mit.
+            if (plan->je_duese != DuesenPlan::JeDuese::Aus) erg.koepfe[size_t(erg.grob_platz1 - 1)].benutzt = true;
         }
         waehle_schichthoehe(cfg, *plan, erg);
         for (const ModelObject *o : model.objects)
@@ -1910,78 +1981,172 @@ int lauf(int argc, char **argv)
                     throw Fehler(E_BETT, "Objekt ragt aus dem Druckraum: " + o->name);
     }
 
-    // Slicen
-    Print print;
-    print.set_plate_origin(Vec3d(0, 0, 0));
-    print.apply(model, cfg);
-    // Wie im Orca-CLI vor der Prüfung setzen: die Prüfung hängt davon ab.
-    std::string modell_name = cfg.opt_string("printer_model");
-    print.is_BBL_printer() = modell_name.compare(0, 9, "Bambu Lab") == 0;
-    std::vector<StringObjectException> warnungen;
-    StringObjectException              fehler = print.validate(&warnungen);
-    for (const auto &w : warnungen)
-        if (!w.string.empty()) boost::nowide::cerr << "Warnung: " << w.string << std::endl;
-    if (!fehler.string.empty()) throw Fehler(E_PRUEFUNG, "Prüfung fehlgeschlagen: " + fehler.string);
-    if (print.empty()) throw Fehler(E_BETT, "Nichts zu slicen (kein Objekt im Druckraum)");
+    // Slicen. Ein Durchgang = prüfen, slicen, G-Code schreiben. Ohne „schichthoehe_je_duese“ genau einer.
+    auto melde_speicher = [zeige_speicher](const char *wo) {
+        if (!zeige_speicher) return;
+        double jetzt, spitze;
+        speicher_mb(jetzt, spitze);
+        boost::nowide::cerr << "Speicher " << wo << ": " << int(jetzt) << " MB, Spitze " << int(spitze) << " MB" << std::endl;
+    };
+    std::string gcode_pfad = als_3mf ? (fs::temp_directory_path() / fs::unique_path("printpi-%%%%%%%%.gcode")).string() : ziel;
+    std::unique_ptr<Print>                print_p;
+    std::unique_ptr<GCodeProcessorResult> result_p;
+    auto durchgang = [&](DynamicPrintConfig &c, bool baender) {
+        result_p.reset();
+        print_p.reset();
+        gib_speicher_zurueck();
+        printpi_fuellreste_fein = baender;
+        print_p  = std::make_unique<Print>();
+        result_p = std::make_unique<GCodeProcessorResult>();
+        Print &print = *print_p;
+        print.set_plate_origin(Vec3d(0, 0, 0));
+        print.apply(model, c);
+        // Wie im Orca-CLI vor der Prüfung setzen: die Prüfung hängt davon ab.
+        std::string modell_name = c.opt_string("printer_model");
+        print.is_BBL_printer() = modell_name.compare(0, 9, "Bambu Lab") == 0;
+        std::vector<StringObjectException> warnungen;
+        StringObjectException              fehler = print.validate(&warnungen);
+        for (const auto &w : warnungen)
+            if (!w.string.empty()) boost::nowide::cerr << "Warnung: " << w.string << std::endl;
+        if (!fehler.string.empty()) throw Fehler(E_PRUEFUNG, "Prüfung fehlgeschlagen: " + fehler.string);
+        if (print.empty()) throw Fehler(E_BETT, "Nichts zu slicen (kein Objekt im Druckraum)");
 
-    Model::setExtruderParams(cfg, int(filament_p.size()));
-    Model::setPrintSpeedTable(cfg, print.config());
-    print.set_status_callback([](const PrintBase::SlicingStatus &s) {
-        if (s.percent >= 0 && !s.text.empty()) boost::nowide::cerr << s.percent << "% " << s.text << std::endl;
-    });
-
-    GCodeProcessorResult result;
-    std::string          gcode_pfad = als_3mf ? (fs::temp_directory_path() / fs::unique_path("printpi-%%%%%%%%.gcode")).string() : ziel;
-    try {
-        print.process();
-        pruefe_turm(print, model, cfg, turm_gesetzt);
-        // Zuordnung Filament -> Extruder, wie libslic3r sie beim Slicen festgelegt hat, in cfg übernehmen (wie das
-        // Original-CLI in die Platte), damit filament_maps in slice_info.config dazu passt.
-        if (!print.get_filament_maps().empty()) cfg.option<ConfigOptionInts>("filament_map", true)->values = print.get_filament_maps();
-        // Vorschaubilder im G-Code (Nicht-Bambu-Drucker, Einstellung thumbnails des Druckerprofils): libslic3r ruft
-        // je Größe zurück; gerendert wird mit dem eigenen Software-Renderer (Iso-Ansicht, durchsichtiger Hintergrund).
-        VorschauSzene               gszene;
-        bool                        szene_fertig = false;
-        ThumbnailsGeneratorCallback bilder       = nullptr;
-        if (mit_vorschau)
-            bilder = [&](const ThumbnailsParams &p) -> ThumbnailsList {
-                namespace vs = printpi::vorschau;
-                ThumbnailsList liste;
-                try {
-                    if (!szene_fertig) {
-                        baue_szene(model, cfg, gszene);
-                        szene_fertig = true;
-                    }
-                    for (const Vec2d &g : p.sizes) {
-                        const unsigned b = unsigned(std::lround(g.x())), h = unsigned(std::lround(g.y()));
-                        if (b == 0 || h == 0 || b > 2048 || h > 2048) continue;
-                        ThumbnailData td;
-                        als_thumbnail(vs::rendere(gszene.szene, vs::Ansicht::Iso, vs::Modus::Licht, b, h, 2), td);
-                        if (td.is_valid()) liste.push_back(std::move(td));
-                    }
-                } catch (const std::exception &e) {
-                    boost::nowide::cerr << "Hinweis: Vorschaubild im G-Code nicht erzeugt (" << e.what() << ")" << std::endl;
-                }
-                return liste;
-            };
-        gcode_pfad = print.export_gcode(gcode_pfad, &result, bilder);
-        if (plan) {
-            std::vector<std::string> bericht;
-            try {
-                pruefe_plan_ergebnis(result, cfg, erg, gcode_pfad, bericht);
-            } catch (const Fehler &) {
-                for (const std::string &z : bericht) boost::nowide::cerr << "Düsenplan-Prüfung: " << z << std::endl;
-                boost::system::error_code ec;
-                fs::remove(gcode_pfad, ec);
-                throw;
+        Model::setExtruderParams(c, int(filament_p.size()));
+        Model::setPrintSpeedTable(c, print.config());
+        print.set_status_callback([zeige_speicher](const PrintBase::SlicingStatus &s) {
+            if (s.percent < 0 || s.text.empty()) return;
+            boost::nowide::cerr << s.percent << "% " << s.text;
+            if (zeige_speicher) {
+                double jetzt, spitze;
+                speicher_mb(jetzt, spitze);
+                boost::nowide::cerr << " [Speicher " << int(jetzt) << " MB, Spitze " << int(spitze) << " MB]";
             }
-            for (const std::string &z : bericht) boost::nowide::cerr << "Düsenplan-Prüfung: " << z << std::endl;
+            boost::nowide::cerr << std::endl;
+        });
+        melde_speicher("vor dem Slicen");
+        try {
+            print.process();
+            melde_speicher("nach dem Slicen");
+            gib_speicher_zurueck();
+            melde_speicher("nach Freigabe");
+            pruefe_turm(print, model, c, turm_gesetzt);
+            // Zuordnung Filament -> Extruder, wie libslic3r sie beim Slicen festgelegt hat, in cfg übernehmen (wie das
+            // Original-CLI in die Platte), damit filament_maps in slice_info.config dazu passt.
+            if (!print.get_filament_maps().empty()) c.option<ConfigOptionInts>("filament_map", true)->values = print.get_filament_maps();
+            // Vorschaubilder im G-Code (Nicht-Bambu-Drucker, Einstellung thumbnails des Druckerprofils): libslic3r ruft
+            // je Größe zurück; gerendert wird mit dem eigenen Software-Renderer (Iso-Ansicht, durchsichtiger Hintergrund).
+            VorschauSzene               gszene;
+            bool                        szene_fertig = false;
+            ThumbnailsGeneratorCallback bilder       = nullptr;
+            if (mit_vorschau)
+                bilder = [&](const ThumbnailsParams &p) -> ThumbnailsList {
+                    namespace vs = printpi::vorschau;
+                    ThumbnailsList liste;
+                    try {
+                        if (!szene_fertig) {
+                            baue_szene(model, c, gszene);
+                            szene_fertig = true;
+                        }
+                        for (const Vec2d &g : p.sizes) {
+                            const unsigned b = unsigned(std::lround(g.x())), h = unsigned(std::lround(g.y()));
+                            if (b == 0 || h == 0 || b > 2048 || h > 2048) continue;
+                            ThumbnailData td;
+                            als_thumbnail(vs::rendere(gszene.szene, vs::Ansicht::Iso, vs::Modus::Licht, b, h, 2), td);
+                            if (td.is_valid()) liste.push_back(std::move(td));
+                        }
+                    } catch (const std::exception &e) {
+                        boost::nowide::cerr << "Hinweis: Vorschaubild im G-Code nicht erzeugt (" << e.what() << ")" << std::endl;
+                    }
+                    return liste;
+                };
+            gcode_pfad = print.export_gcode(gcode_pfad, result_p.get(), bilder);
+            melde_speicher("nach dem G-Code");
+            if (plan) {
+                std::vector<std::string> bericht;
+                try {
+                    pruefe_plan_ergebnis(*result_p, c, erg, gcode_pfad, bericht);
+                } catch (const Fehler &) {
+                    for (const std::string &z : bericht) boost::nowide::cerr << "Düsenplan-Prüfung: " << z << std::endl;
+                    boost::system::error_code ec;
+                    fs::remove(gcode_pfad, ec);
+                    throw;
+                }
+                for (const std::string &z : bericht) boost::nowide::cerr << "Düsenplan-Prüfung: " << z << std::endl;
+            }
+        } catch (const Fehler &) {
+            throw;
+        } catch (const std::exception &e) {
+            boost::system::error_code ec;
+            fs::remove(gcode_pfad, ec);
+            throw Fehler(E_SLICEN, std::string("Slicen fehlgeschlagen: ") + e.what());
         }
-    } catch (const Fehler &) {
-        throw;
-    } catch (const std::exception &e) {
-        throw Fehler(E_SLICEN, std::string("Slicen fehlgeschlagen: ") + e.what());
-    }
+    };
+    auto druckzeit = [&]() { return double(result_p->print_statistics.modes[static_cast<size_t>(PrintEstimatedStatistics::ETimeMode::Normal)].time); };
+
+    std::string je_duese_json;
+    if (plan && plan->je_duese != DuesenPlan::JeDuese::Aus) {
+        // pp3: eigene Schichthöhe der groben Düse für die Füllung (Bänder über mehrere Schichten, Patch 0001/0002).
+        // Bänder-Fassung: dünne Füllung an das Filament der gröbsten Düse, infill_combination an.
+        DynamicPrintConfig cfg_b = cfg;
+        cfg_b.set_key_value("infill_combination", new ConfigOptionBool(true));
+        if (!erg.rollen.count("sparse_infill_filament_id")) cfg_b.set_key_value("sparse_infill_filament_id", new ConfigOptionInt(erg.grob_platz1));
+        const KopfWerte &grob   = erg.koepfe[size_t(erg.grob_platz1 - 1)];
+        const int        n_band = std::max(1, int(std::floor(std::min(grob.max_profil, grob.durchmesser) / erg.schichthoehe + 1e-6)));
+        nlohmann::json j = {{"modus", plan->je_duese == DuesenPlan::JeDuese::Auto ? "auto" : "an"},
+                            {"schichten_je_band", n_band},
+                            {"bandhoehe", n_band * erg.schichthoehe},
+                            {"grobe_duese", grob.durchmesser}};
+        std::string grund;
+        bool        nimm_baender = true;
+        if (n_band < 2) {
+            nimm_baender = false;
+            grund = "bei Schichthöhe " + mm(erg.schichthoehe, 3) + " mm passt kein Band aus zwei Schichten unter die Grenze der " +
+                    mm(grob.durchmesser) + "-mm-Düse (" + mm(grob.max_profil, 3) + " mm)";
+            if (plan->je_duese == DuesenPlan::JeDuese::An) plan_passt_nicht("\"schichthoehe_je_duese\": " + grund);
+        } else if (plan->je_duese == DuesenPlan::JeDuese::Auto) {
+            DynamicPrintConfig cfg_e = cfg;
+            durchgang(cfg_e, false);
+            const double zeit_e = druckzeit();
+            const int    wechsel_e = print_p->print_statistics().total_toolchanges;
+            j["zeit_einfach"]    = int(zeit_e);
+            j["wechsel_einfach"] = wechsel_e;
+            double zeit_b = -1.;
+            try {
+                durchgang(cfg_b, true);
+                zeit_b               = druckzeit();
+                j["zeit_baender"]    = int(zeit_b);
+                j["wechsel_baender"] = print_p->print_statistics().total_toolchanges;
+            } catch (const Fehler &f) {
+                grund = std::string("die Fassung mit Bändern ließ sich nicht slicen (") + f.what() + ")";
+            }
+            if (zeit_b < 0. || zeit_b >= zeit_e) {
+                nimm_baender = false;
+                if (grund.empty())
+                    grund = "lohnt sich zeitlich nicht: mit Bändern " + std::to_string(int(zeit_b)) + " s, einfach " + std::to_string(int(zeit_e)) + " s";
+            } else
+                grund = "mit Bändern " + std::to_string(int(zeit_b)) + " s statt " + std::to_string(int(zeit_e)) + " s";
+        }
+        if (nimm_baender) {
+            if (plan->je_duese == DuesenPlan::JeDuese::An) {
+                durchgang(cfg_b, true);
+                j["zeit_baender"]    = int(druckzeit());
+                j["wechsel_baender"] = print_p->print_statistics().total_toolchanges;
+            }
+            cfg = cfg_b;
+        } else {
+            durchgang(cfg, false);
+            j["zeit_einfach"]    = int(druckzeit());
+            j["wechsel_einfach"] = print_p->print_statistics().total_toolchanges;
+        }
+        j["gewaehlt"] = nimm_baender ? "baender" : "einfach";
+        j["grund"]    = grund;
+        je_duese_json = j.dump();
+        boost::nowide::cerr << "Schichthöhe je Düse: " << (nimm_baender ? "Füllung in Bändern an der groben Düse" : "einfache Fassung (gleiche Schichthöhe)")
+                            << (grund.empty() ? "" : " – " + grund) << std::endl;
+    } else
+        durchgang(cfg, false);
+    Print                &print  = *print_p;
+    GCodeProcessorResult &result = *result_p;
     if (als_3mf) {
         schreibe_3mf(ziel, gcode_pfad, model, cfg, print, result, mit_vorschau);
         boost::system::error_code ec;
@@ -1996,6 +2161,7 @@ int lauf(int argc, char **argv)
     std::printf("Filament: %.2f mm, %.2f g\n", ps.total_used_filament, ps.total_weight);
     std::printf("Rechenzeit: %.1f s\n", sek);
     if (plan) std::printf("Duesenplan: %s\n", plan_als_json(erg, cfg).c_str());
+    if (!je_duese_json.empty()) std::printf("Schichthoehe je Duese: %s\n", je_duese_json.c_str());
     return OK;
 }
 

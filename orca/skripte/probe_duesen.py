@@ -294,6 +294,10 @@ def fall(name, titel, plan, n_fil, modell, erwartet=0, prozess_zusatz=None, masc
     e['pruefung'] = re.findall(r'^Düsenplan-Prüfung: (.+)$', log, re.M)
     m = re.search(r'^Duesenplan: (\{.*\})$', log, re.M)
     e['ausgabe'] = json.loads(m.group(1)) if m else None
+    m = re.search(r'^Schichthoehe je Duese: (\{.*\})$', log, re.M)
+    e['je_duese'] = json.loads(m.group(1)) if m else None
+    m = re.search(r'^Rechenzeit: ([\d.]+) s', log, re.M)
+    e['rechenzeit'] = float(m.group(1)) if m else None
     if rc != erwartet:
         PFLICHT.append(f'{name}: Exit {rc}, erwartet {erwartet} ({e["meldung"][:200]})')
     if rc != 0 and os.path.exists(f'{o}/{name}.gcode'):
@@ -303,7 +307,8 @@ def fall(name, titel, plan, n_fil, modell, erwartet=0, prozess_zusatz=None, masc
         w = auswerten(t)
         duesen = duesen_aus(w)
         kt = kopf_tabelle(w, duesen)
-        e.update({'schichten': w['schichten'], 'zeit': w['zeit'], 'filament_mm': w['filament_mm'], 'duesen': duesen, 'koepfe': kt,
+        e.update({'wechsel': sum(1 for i, t in enumerate(w['werkzeuge']) if i and t != w['werkzeuge'][i - 1]),
+                  'schichten': w['schichten'], 'zeit': w['zeit'], 'filament_mm': w['filament_mm'], 'duesen': duesen, 'koepfe': kt,
                   'werkzeuge': sorted(set(w['werkzeuge'])), 'turm': w['turm'], 'layer_height': w['einst'].get('layer_height'),
                   'erste': w['einst'].get('initial_layer_print_height'),
                   'objekt': {k: sorted(x for x in v if x is not None) for k, v in w['objekt'].items()},
@@ -473,6 +478,34 @@ if ref_da and e_k0['exit'] == 0:
         PFLICHT.append(f'kombi_ohne: nicht identisch mit dem amtlichen Programm (Exit Referenz {rc_r})')
 
 # ---------------------------------------------------------------------------------------------------------------
+# 2b) pp3: eigene Schichthöhe der groben Düse (Füllung in Bändern). Vergleich: eine Düse / einfach / Bänder.
+# ---------------------------------------------------------------------------------------------------------------
+JE = []
+for mname, modell, dichte in (('wuerfel', 'wuerfel.stl', '15%'), ('mittel', 'mittel.stl', '15%'), ('mittel40', 'mittel.stl', '40%')):
+    zus = {'sparse_infill_density': dichte}
+    eine = fall(f'je_{mname}_eine04', f'{mname}, Füllung {dichte}: nur die 0,4-Düse (ohne Plan)', None, 1, modell, prozess_zusatz=zus, erwarte_koepfe=[0])
+    einf = fall(f'je_{mname}_einfach', f'{mname}, Füllung {dichte}: 0,4 + 0,6, Füllung grob, gleiche Schichthöhe',
+                dict(P46, rollen={'fuellung': 'grob'}), 2, modell, prozess_zusatz=zus, erwarte_koepfe=[0, 2])
+    band = fall(f'je_{mname}_baender', f'{mname}, Füllung {dichte}: 0,4 + 0,6, "schichthoehe_je_duese": true',
+                dict(P46, schichthoehe_je_duese=True), 2, modell, prozess_zusatz=zus, erwarte_koepfe=[0, 2])
+    auto = fall(f'je_{mname}_auto', f'{mname}, Füllung {dichte}: 0,4 + 0,6, "schichthoehe_je_duese": "auto"',
+                dict(P46, schichthoehe_je_duese='auto'), 2, modell, prozess_zusatz=zus)
+    JE.append({'modell': mname, 'dichte': dichte, 'eine': eine, 'einfach': einf, 'baender': band, 'auto': auto})
+    hb = max_fuellung(band, 2)
+    if band['exit'] == 0 and (hb is None or abs(hb - 0.4) > 0.011):
+        PFLICHT.append(f'je_{mname}_baender: Füllung der 0,6-Düse höchstens {hb} mm hoch, erwartet 0,4')
+    if band['exit'] == 0 and einf['exit'] == 0 and not band['wechsel'] < einf['wechsel']:
+        PFLICHT.append(f'je_{mname}_baender: {band["wechsel"]} Wechsel, einfach {einf["wechsel"]} – Bänder sparen keine Wechsel')
+    if auto['exit'] == 0 and band['exit'] == 0 and einf['exit'] == 0 and auto.get('je_duese'):
+        soll = 'baender' if band['zeit'] < einf['zeit'] else 'einfach'
+        if auto['je_duese'].get('gewaehlt') != soll:
+            PFLICHT.append(f'je_{mname}_auto: gewählt {auto["je_duese"].get("gewaehlt")}, schneller wäre {soll}')
+ERG['je_duese'] = [{k: (v if k in ('modell', 'dichte') else {x: v.get(x) for x in ('exit', 'zeit', 'wechsel', 'schichten', 'je_duese', 'filament_mm', 'rechenzeit', 'speicher_mb')})
+                    for k, v in j.items()} for j in JE]
+fall('je_turm', 'zwei Würfel + Bänder: Würfel 2 ganz an der 0,6-Düse, Füllung von Würfel 1 in Bändern, Turm an',
+     dict(P46, schichthoehe_je_duese=True), 2, 'farben2p.3mf', prozess_zusatz=dict(TURM, sparse_infill_density='15%'), erwarte_koepfe=[0, 2])
+
+# ---------------------------------------------------------------------------------------------------------------
 # 3) Fehlerfälle
 # ---------------------------------------------------------------------------------------------------------------
 def roh_plan(name, text):
@@ -521,6 +554,9 @@ fehlerfall('f_filament', 'Filament ohne Profil für die 0,6-Düse (Snapmaker PLA
 fehlerfall('f_prozess', 'Prozessprofil gehört zu einer anderen Düse', 6, plan=P46, prozess=P06, muss='freigegeben')
 fehlerfall('f_rollen', 'Rollen fein/grob bei gleichen Düsen', 6, plan={'duesen': duesen((0, 0.4), (1, 0.4)), 'filamente': [0, 1],
                                                                         'rollen': {'aussenwand': 'fein'}}, muss='verschieden')
+fehlerfall('f_je_gleich', '"schichthoehe_je_duese": true bei gleichen Düsen', 6,
+           plan={'duesen': duesen((0, 0.4), (1, 0.4)), 'filamente': [0, 1], 'schichthoehe_je_duese': True}, muss='verschieden')
+fehlerfall('f_je_wert', '"schichthoehe_je_duese": "vielleicht"', 2, plan=dict(P46, schichthoehe_je_duese='vielleicht'))
 fehlerfall('f_modell', 'Modell braucht Filament 3, angegeben sind 2', 6, plan=P46, modell='farben3.3mf')
 fehlerfall('f_typ', 'unbekannter Düsentyp', 2, plan={'duesen': [{'platz': 0, 'durchmesser': 0.4, 'typ': 'Riesig'}], 'filamente': [0]}, n_fil=1,
            modell='wuerfel.stl')
@@ -629,6 +665,18 @@ if 'kombi' in ERG:
     B += ['## Füllung zusammenfassen (infill_combination, Patch 0001)', '', '| Fall | höchste Füllschicht mm |', '|---|---|',
           f'| 0,6-Düse ohne Plan (OrcaSlicer unverändert) | {z(ERG["kombi"]["ohne"])} |', f'| 0,6-Düse mit Plan | {z(ERG["kombi"]["plan"])} |',
           f'| 0,4 + 0,6, Füllung am 0,6-Kopf | {z(ERG["kombi"]["misch"])} |', '']
+if ERG.get('je_duese'):
+    B += ['## pp3: eigene Schichthöhe der groben Düse (Füllung in Bändern)', '',
+          'Zeit = Druckzeit laut Schätzung des Slicers (kein Druck), Wechsel = Werkzeugwechsel im G-Code. Kein Turm (ein Objekt).', '',
+          '| Modell | Füllung | nur 0,4: Zeit s | einfach (Füllung grob, gleiche Höhe): Zeit s / Wechsel | Bänder: Zeit s / Wechsel | Bänder gegen nur 0,4 | auto wählt | Grund laut Programm |',
+          '|---|---|---|---|---|---|---|---|']
+    for j in ERG['je_duese']:
+        a, b, c, d = j['eine'], j['einfach'], j['baender'], j['auto']
+        gewinn = f'{(c["zeit"] / a["zeit"] - 1) * 100:+.1f} %' if a.get('zeit') and c.get('zeit') else '–'
+        jd = d.get('je_duese') or {}
+        B.append(f'| {j["modell"]} | {j["dichte"]} | {z(a.get("zeit"), 0)} | {z(b.get("zeit"), 0)} / {z(b.get("wechsel"))} | '
+                 f'{z(c.get("zeit"), 0)} / {z(c.get("wechsel"))} | {gewinn} | {jd.get("gewaehlt", "–")} | {str(jd.get("grund", "–")).replace("|", "/")} |')
+    B.append('')
 B += ['## Fehlerfälle', '', '| Fall | Inhalt | Exit | erwartet | Meldung |', '|---|---|---|---|---|']
 for f in ERG['fehler']:
     B.append(f'| {f["name"]} | {f["titel"]} | {f["exit"]} | {f["erwartet"]} | {f["meldung"].replace("|", "/")[:330]} |')

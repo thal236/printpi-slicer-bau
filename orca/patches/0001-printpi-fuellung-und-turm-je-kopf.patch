@@ -9,7 +9,7 @@ der G-Code ohne Düsenplan bleibt identisch zum amtlichen Programm):
 
 1. PrintObject::combine_infill (Einstellung infill_combination): OrcaSlicer fasst Füllschichten bis zum
    Düsendurchmesser zusammen (FIXME im Quelltext: „limit the layer height to max_layer_height“). Mit
-   printpi_fuellung_je_kopf höchstens bis max_layer_height des Kopfs, der die Füllung druckt (0 = drei Viertel der
+   printpi_fuellung_je_kopf höchstens bis max_layer_height des Kopfs, der diese Füllung druckt (0 = drei Viertel der
    Düse), nie mehr als der Düsendurchmesser. Beispiel 0,6-Düse am Snapmaker U1: 0,42 statt 0,6 mm.
 2. WipeTower2::set_extruder: die Linienbreite des Turms ist 1,25 x Düse des letzten Filamentplatzes („all extruders
    are now assumed to have the same diameter“). Mit printpi_turm_linienbreite > 0 gilt dieser Wert für alle Köpfe;
@@ -17,10 +17,8 @@ der G-Code ohne Düsenplan bleibt identisch zum amtlichen Programm):
 
 Neue Datei src/libslic3r/printpi.hpp (zwei Schalter), definiert in PrintObject.cpp.
 ---
-diff --git a/src/libslic3r/GCode/WipeTower2.cpp b/src/libslic3r/GCode/WipeTower2.cpp
-index 6d863e09..36e0d76b 100644
---- a/src/libslic3r/GCode/WipeTower2.cpp
-+++ b/src/libslic3r/GCode/WipeTower2.cpp
+--- a/src/libslic3r/GCode/WipeTower2.cpp	2026-12-14 03:58:44.000000000 +0000
++++ b/src/libslic3r/GCode/WipeTower2.cpp	2026-12-25 22:15:31.929265704 +0000
 @@ -43,6 +43,8 @@
  #include "libslic3r/Config.hpp"
  
@@ -30,7 +28,7 @@ index 6d863e09..36e0d76b 100644
  namespace Slic3r
  {
  
-@@ -1191,6 +1193,9 @@ void WipeTower2::set_extruder(size_t idx, const PrintConfig& config)
+@@ -1191,6 +1193,9 @@
          m_filpar[idx].max_e_speed = (max_vol_speed / filament_area());
  
      m_perimeter_width = nozzle_diameter * Width_To_Nozzle_Ratio; // all extruders are now assumed to have the same diameter
@@ -40,10 +38,8 @@ index 6d863e09..36e0d76b 100644
  
      if (m_semm) {
          std::istringstream stream{config.filament_ramming_parameters.get_at(idx)};
-diff --git a/src/libslic3r/PrintObject.cpp b/src/libslic3r/PrintObject.cpp
-index 04759e6a..dc0acf45 100644
---- a/src/libslic3r/PrintObject.cpp
-+++ b/src/libslic3r/PrintObject.cpp
+--- a/src/libslic3r/PrintObject.cpp	2026-12-14 03:58:44.000000000 +0000
++++ b/src/libslic3r/PrintObject.cpp	2026-12-25 22:15:31.933362340 +0000
 @@ -93,6 +93,13 @@
  
  namespace Slic3r { enum class EnforcerBlockerType : int8_t; }
@@ -58,21 +54,21 @@ index 04759e6a..dc0acf45 100644
  using namespace std::literals;
  
  //! macro used to mark string used at localization,
-@@ -4995,9 +5002,23 @@ void PrintObject::combine_infill()
+@@ -4995,9 +5002,23 @@
              nozzle_diameter_for_filament(this->print()->config(), region.config().sparse_infill_filament_id.value, this->print()->is_BBL_printer()),
              nozzle_diameter_for_filament(this->print()->config(), region.config().internal_solid_filament_id.value, this->print()->is_BBL_printer()));
          
-+        // printpi: Grenze je ausführendem Kopf = max_layer_height (0 = drei Viertel der Düse, wie Slicing.cpp),
-+        // nie mehr als der Düsendurchmesser. Nicht-Bambu-Drucker: Filamentplatz = Kopf.
++        // printpi: Grenze = max_layer_height des Kopfs, der diese Füllung druckt (0 = drei Viertel der Düse, wie
++        // Slicing.cpp), nie mehr als sein Düsendurchmesser. Nicht-Bambu-Drucker: Filamentplatz = Kopf.
 +        double printpi_grenze = nozzle_diameter;
 +        if (printpi_fuellung_je_kopf) {
-+            const PrintConfig &pc = this->print()->config();
-+            for (int filament_id : { region.config().sparse_infill_filament_id.value, region.config().internal_solid_filament_id.value }) {
-+                const size_t kopf = size_t(std::max(filament_id, 1) - 1);
-+                const double d    = pc.nozzle_diameter.get_at(kopf);
-+                const double mh   = pc.max_layer_height.get_at(kopf);
-+                printpi_grenze    = std::min(printpi_grenze, mh > 0. ? std::min(mh, d) : 0.75 * d);
-+            }
++            const PrintConfig &pc   = this->print()->config();
++            const int filament_id   = use_solid_infill ? region.config().internal_solid_filament_id.value : region.config().sparse_infill_filament_id.value;
++            const size_t      kopf  = size_t(std::max(filament_id, 1) - 1);
++            const double      d     = pc.nozzle_diameter.get_at(kopf);
++            const double      mh    = pc.max_layer_height.get_at(kopf);
++            printpi_grenze          = mh > 0. ? std::min(mh, d) : 0.75 * d;
++            nozzle_diameter         = d;
 +        }
 +
          //Orca: Limit combination of infill to up to infill_combination_max_layer_height
@@ -82,11 +78,8 @@ index 04759e6a..dc0acf45 100644
          
          // define the combinations
          std::vector<size_t> combine(m_layers.size(), 0);
-diff --git a/src/libslic3r/printpi.hpp b/src/libslic3r/printpi.hpp
-new file mode 100644
-index 00000000..13bcae86
---- /dev/null
-+++ b/src/libslic3r/printpi.hpp
+--- a/src/libslic3r/printpi.hpp	1970-01-01 00:00:00.000000000 +0000
++++ b/src/libslic3r/printpi.hpp	2026-12-25 22:15:31.936529250 +0000
 @@ -0,0 +1,17 @@
 +// printpi-slicer: Schalter für zwei kleine Änderungen an libslic3r (orca/patches im Repo printpi-slicer-bau).
 +// Vorgabe: beide aus, dann arbeitet libslic3r unverändert wie OrcaSlicer. Gesetzt werden sie nur von

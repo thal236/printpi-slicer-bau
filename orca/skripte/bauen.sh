@@ -8,12 +8,20 @@ set -euo pipefail
 STUFE="${1:-programm}"
 mkdir -p ergebnis
 cd os
-for p in ../orca/patches/*.patch; do
-  [ -e "$p" ] || continue
-  if patch -p1 --dry-run --forward < "$p" > /dev/null 2>&1; then echo "Patch: $p"; patch -p1 --forward < "$p"
-  elif patch -p1 --dry-run --reverse < "$p" > /dev/null 2>&1; then echo "Patch schon angewandt: $p"
-  else echo "FEHLER: Patch passt nicht auf diesen Quelltext: $p"; patch -p1 --dry-run --forward < "$p" || true; exit 1; fi
-done
+# Patches der Reihe nach, genau einmal: der Stand steht in .printpi-patches (Prüfsummen). Der Quelltext im Cache hängt
+# am selben Schlüssel wie die Patches; passt der Vermerk nicht, ist der Baum unbrauchbar -> Abbruch statt Mischstand.
+SOLL=$(cat ../orca/patches/*.patch 2>/dev/null | sha256sum | cut -d' ' -f1)
+if [ -f .printpi-patches ]; then
+  [ "$(cat .printpi-patches)" = "$SOLL" ] || { echo "FEHLER: os/ trägt andere Patches als orca/patches (Cache-Schlüssel prüfen)"; exit 1; }
+  echo "Patches schon angewandt"
+else
+  for p in ../orca/patches/*.patch; do
+    [ -e "$p" ] || continue
+    echo "Patch: $p"
+    patch -p1 --forward < "$p" || { echo "FEHLER: Patch passt nicht auf diesen Quelltext: $p"; exit 1; }
+  done
+  echo "$SOLL" > .printpi-patches
+fi
 mkdir -p src/printpi-slicer
 # Nur geänderte Dateien ersetzen, damit ninja nicht unnötig neu baut.
 for f in ../orca/programm/* ../schlank/vorschau.cpp ../schlank/vorschau.hpp; do
