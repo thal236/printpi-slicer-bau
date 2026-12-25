@@ -12,3 +12,6 @@ add_executable(printpi-slicer
 target_compile_definitions(printpi-slicer PRIVATE PRINTPI_VERSION="${PRINTPI_VERSION}" BOOST_ALL_NO_LIB BOOST_SYSTEM_USE_UTF8)
 target_link_libraries(printpi-slicer libslic3r boost_libs cereal::cereal nanosvg nlohmann_json TBB::tbb
     ${CMAKE_DL_LIBS} -lstdc++ Threads::Threads)
+# Orca übersetzt mit clang -Wall -Werror. Unser Programm und der Renderer aus schlank/ (dort mit gcc gebaut) sollen an
+# einer neuen Warnung nicht scheitern: Warnungen bleiben sichtbar, brechen den Bau aber nicht ab.
+target_compile_options(printpi-slicer PRIVATE -Wno-error)
