@@ -4,7 +4,8 @@ Stand: 25.12.2026, Zweig `claude/orca-schlank`, PR #15. **Nichts davon ist an ei
 Alle Aussagen hier stützen sich auf den Quelltext von OrcaSlicer v2.5.4 oder auf die genannten Actions-Läufe
 (Workflow `orca`, <https://github.com/thal236/printpi-slicer-bau/actions/workflows/orca.yml>). Die Zahlen stammen, wo
 nichts anderes steht, aus dem Lauf **51849762801** (Commit `8493c76`); der ganze Probe-Bericht steht dort im Protokoll
-des Schritts „Probe-Slices und Vergleich“ und in der Laufzusammenfassung.
+des Schritts „Probe-Slices und Vergleich“ und in der Laufzusammenfassung. Zuletzt bestätigt (alle Pflichtfälle in
+Ordnung) durch Lauf 51850886899 (Commit `99b6e67`, nur Beschreibungstexte geändert).
 
 ## Kurzfassung
 
@@ -132,7 +133,7 @@ Eine automatische Wochenprüfung wie `neue-version.yml` gibt es für Orca noch n
 | Abhängigkeiten (amtliches `build_linux.sh -d`, clang + lld), einmal je Orca-Tag, danach Cache (904 MB) | 37 min | Lauf 51833925705 |
 | libslic3r ohne GUI, einmal je Bauskript/Tag, danach Cache | 10 min | Lauf 51836970396 |
 | `printpi-slicer` übersetzen und linken | unter 1 min | Lauf 51849762801 |
-| ganzer Lauf mit beiden Caches (Systempakete, Bau, Paket, Referenz holen, alle Probe-Slices) | rund 7 min | Lauf 51849762801 |
+| ganzer Lauf mit beiden Caches (Systempakete, Bau, Paket, Referenz holen, alle Probe-Slices) | rund 5 min | Lauf 51849762801 (21:21:14–21:25:57 UTC) |
 
 Fehler unterwegs und ihre Behebung: falscher Include-Pfad der Versionsdatei (Lauf 51836970396), Paketskript brach ohne
 Patches ab (51840036665), Programm hing über OpenCASCADE an libX11 (51840949384; seit `-Wl,--as-needed` nicht mehr),
