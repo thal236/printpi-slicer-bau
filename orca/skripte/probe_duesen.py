@@ -608,10 +608,11 @@ if ref_da:
         # Das amtliche CLI prüft Wertebereiche und lehnt auch mitgelieferte Profile ab ("… not in range [a, b]"). Dann
         # beide Programme mit dem nächsten erlaubten Wert.
         rlog = open(f'{o}/ref_amt.log', encoding='utf-8', errors='replace').read()
-        grenzen = re.findall(r'^(\w+): (-?[\d.]+) not in range \[(-?[\d.]+), (-?[\d.]+)\]', rlog, re.M)
+        grenzen = re.findall(r'(\w+): (-?[\d.]+) not in range \[(-?[\d.]+), (-?[\d.]+)\]', rlog)
+        ERG['amt_log'] = '\n'.join(x for x in rlog.splitlines() if x.strip() and not x.startswith('\t'))[-1500:]
         ERG['amt_hinweis'] = f'Das amtliche Programm lehnt sein fertiges Profil ab (Exit {rc_r}): ' + (
             '; '.join(f'{k}: {w} nicht in [{lo}, {hi}]' for k, w, lo, hi in grenzen) or
-            ' / '.join(x for x in rlog.splitlines() if 'rror' in x or 'nvalid' in x)[-400:])
+            ' / '.join(x.strip() for x in rlog.splitlines() if 'rror' in x or 'nvalid' in x or 'not in range' in x or 'ompatible' in x)[-900:])
         geaendert = []
         for datei in [f'{o}/amt_maschine.json', f'{o}/amt_prozess.json'] + fl:
             cfg = json.load(open(datei, encoding='utf-8'))
@@ -653,6 +654,36 @@ if ref_da:
             ab = sum(1 for x, y in zip(a, b) if x != y) + abs(len(a) - len(b))
         ERG['gleich'][-1]['abweichend'] = ab
         ERG['gleich'][-1]['exit'] = (rc_u, rc_r)
+
+# ---------------------------------------------------------------------------------------------------------------
+# 5) Speicher beim großen Modell (1,9 Mio. Dreiecke, Baumstützen): Einfluss von Freigabe, Fäden, Arenen
+# ---------------------------------------------------------------------------------------------------------------
+ERG['speicher'] = []
+if os.path.isfile(os.path.join(A.modelle, 'gross.stl')):
+    o = A.aus
+    schreibe_flach('machine', M04, f'{o}/sp_maschine.json')
+    schreibe_flach('process', P04, f'{o}/sp_prozess.json', {'name': 'printpi Test Stuetzen', 'enable_support': '1', 'support_type': 'tree(auto)'})
+    spf = flach('machine', M04).get('default_filament_profile')
+    schreibe_flach('filament', spf[0] if isinstance(spf, list) else spf, f'{o}/sp_filament.json')
+    erste = None
+    for titel, extra in (('wie ausgeliefert (Freigabe nach dem Slicen, alle Kerne)', []), ('wie ausgeliefert, zweiter Lauf', []),
+                         ('ohne Freigabe (wie pp1)', ['--ohne-freigabe']), ('--threads 2', ['--threads', '2']),
+                         ('--threads 1', ['--threads', '1']), ('--arenen 1', ['--arenen', '1']), ('--arenen 2', ['--arenen', '2'])):
+        rc, mb, log = unser(f'{o}/sp_maschine.json', f'{o}/sp_prozess.json', [f'{o}/sp_filament.json'], f'{o}/sp.gcode',
+                            os.path.join(A.modelle, 'gross.stl'), f'{o}/sp.log', ['--speicher'] + extra)
+        t = gcode_aus(f'{o}/sp.gcode') if rc == 0 else None
+        bef = [x.split(';', 1)[0].strip() for x in t.splitlines() if x.strip() and not x.strip().startswith(';')] if t else None
+        if erste is None:
+            erste = bef
+        m = re.search(r'Elapsed \(wall clock\) time.*: (?:(\d+):)?(\d+):([\d.]+)', log)
+        sek = (int(m.group(1) or 0) * 3600 + int(m.group(2)) * 60 + float(m.group(3))) if m else None
+        stufen = {k: v for k, v in re.findall(r'^Speicher (vor dem Slicen|nach dem Slicen|nach Freigabe|nach dem G-Code): (\d+) MB', log, re.M)}
+        ERG['speicher'].append({'titel': titel, 'exit': rc, 'mb': mb, 'sek': sek, 'gleich': bef is not None and bef == erste, 'stufen': stufen})
+        if rc != 0 or bef != erste:
+            PFLICHT.append(f'Speicher „{titel}“: Exit {rc} oder G-Code nicht gleich dem ersten Lauf')
+        print(f'-- Speicher {titel}: {mb} MB, {sek} s', flush=True)
+    if os.path.exists(f'{o}/sp.gcode'):
+        os.remove(f'{o}/sp.gcode')
 
 # ---------------------------------------------------------------------------------------------------------------
 # Bericht
@@ -737,6 +768,16 @@ if ERG['vergleich']:
         ein = '; '.join(f'{k} {val}' for k, val in v['einst'].items() if val is not None)
         B.append(f'| {v["titel"]} | {v["schichten"]} | {z(v["zeit"], 0)} | {v["filament_mm"]} | {v["start_zeilen"]} (beginnt `{v["start"]}`) | '
                  f'{v["werkzeuge"]} | {kopf_text(v["koepfe"])} | {ein} |')
+    B.append('')
+if ERG.get('amt_log'):
+    B += ['Ende des Protokolls des amtlichen Programms:', '```', ERG['amt_log'], '```', '']
+if ERG.get('speicher'):
+    B += ['## Speicher beim großen Modell (Spitze des Prozesses, GitHub-Läufer arm64, 4 Kerne)', '',
+          '| Lauf | Spitze MB | Zeit s | vor dem Slicen MB | nach dem Slicen MB | nach Freigabe MB | nach dem G-Code MB | G-Code gleich dem ersten Lauf |', '|---|---|---|---|---|---|---|---|']
+    for x in ERG['speicher']:
+        st = x['stufen']
+        B.append(f'| {x["titel"]} | {z(x["mb"], 0)} | {z(x["sek"], 1)} | {st.get("vor dem Slicen", "–")} | {st.get("nach dem Slicen", "–")} | '
+                 f'{st.get("nach Freigabe", "–")} | {st.get("nach dem G-Code", "–")} | {"ja" if x["gleich"] else "NEIN"} |')
     B.append('')
 B += ['## Pflichtfälle', ''] + ([f'- FEHLER: {x}' for x in PFLICHT] or ['- alle in Ordnung'])
 for e in ERG['faelle']:

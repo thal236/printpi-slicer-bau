@@ -65,9 +65,11 @@
 #include <boost/nowide/iostream.hpp>
 #include <boost/nowide/fstream.hpp>
 
-#include <tbb/global_control.h>
 #if defined(__GLIBC__)
 #include <malloc.h>
+#endif
+#if defined(__linux__)
+#include <sched.h>
 #endif
 
 #include <algorithm>
@@ -216,7 +218,8 @@ void hilfe()
         "                      Spülmengen flush_volumes_matrix, filament_colour); Werte aus der --process-Datei gehen vor\n"
         "  --threads N         Zahl der Rechenfäden (Vorgabe 0 = alle Kerne); weniger Fäden = weniger Speicher, mehr Zeit\n"
         "  --speicher          Arbeitsspeicher je Arbeitsschritt auf stderr melden (Messung)\n"
-        "  --arenen N          Speicherbereiche der C-Bibliothek (Vorgabe 2; 0 = Vorgabe des Systems), nur zur Messung\n"
+        "  --arenen N          Speicherbereiche der C-Bibliothek begrenzen (Vorgabe: wie das System), nur zur Messung\n"
+        "  --ohne-freigabe     nach dem Slicen keinen freien Speicher ans System zurückgeben, nur zur Messung\n"
         "  --log N             Protokollstufe 0..5 (Standard 1 = nur Fehler)\n"
         "  --version           Version und Fähigkeiten (Merktexte)\n"
         "  --help              diese Hilfe\n"
@@ -1658,8 +1661,8 @@ int lauf(int argc, char **argv)
 {
     std::string              profil_dir, resources, maschine, prozess, ziel, eingabe, koepfe_text, duesen_pfad;
     std::vector<std::string> filamente;
-    int                      log_stufe = 1, threads = 0, arenen = -1;
-    bool                     zeige_speicher = false;
+    int                      log_stufe = 1, threads = 0, arenen = 0;
+    bool                     zeige_speicher = false, mit_freigabe = true;
     bool                     mit_vorschau = true;
     bool                     projekt_aus_3mf = false;
 
@@ -1682,6 +1685,7 @@ int lauf(int argc, char **argv)
         else if (a == "--threads") threads = std::stoi(wert("--threads"));
         else if (a == "--arenen") arenen = std::stoi(wert("--arenen"));
         else if (a == "--speicher") zeige_speicher = true;
+        else if (a == "--ohne-freigabe") mit_freigabe = false;
         else if (a == "--projekt-aus-3mf") projekt_aus_3mf = true;
         else if (a == "--koepfe") koepfe_text = wert("--koepfe");
         else if (a == "--duesen") duesen_pfad = wert("--duesen");
@@ -1729,14 +1733,30 @@ int lauf(int argc, char **argv)
 #if defined(__GLIBC__)
     // Zahl der Speicherbereiche (Arenen) der C-Bibliothek. Ohne Grenze legt glibc je Rechenfaden bis zu 8 x Kerne
     // Arenen an; freigegebener Speicher bleibt dann in fremden Arenen liegen. Ändert nichts am Ergebnis.
-    if (arenen >= 0) {
-        if (arenen > 0) mallopt(M_ARENA_MAX, arenen);
-    } else
-        mallopt(M_ARENA_MAX, 2);
+    // Vorgabe: wie das System (gemessen: eine Grenze von 1 oder 2 senkt die Spitze beim großen Modell nur um 0–4 %).
+    if (arenen > 0) mallopt(M_ARENA_MAX, arenen);
 #endif
-    // Zahl der Rechenfäden (0 = alle Kerne, wie OrcaSlicer).
-    std::optional<tbb::global_control> faden_grenze;
-    if (threads > 0) faden_grenze.emplace(tbb::global_control::max_allowed_parallelism, size_t(threads));
+    // Zahl der Rechenfäden (0 = alle Kerne, wie OrcaSlicer). Über die Kern-Zuordnung des Prozesses: TBB richtet sich
+    // danach (libslic3r/Thread.cpp). Eine Grenze über tbb::global_control hängt, weil libslic3r beim Start auf so
+    // viele Fäden wartet, wie die Arena meldet (lokal geprüft: --threads 1 bis 3 liefen nie los).
+#if defined(__linux__)
+    if (threads > 0) {
+        cpu_set_t alle, wenige;
+        CPU_ZERO(&wenige);
+        if (sched_getaffinity(0, sizeof(alle), &alle) == 0) {
+            int n = 0;
+            for (int c = 0; c < CPU_SETSIZE && n < threads; ++c)
+                if (CPU_ISSET(c, &alle)) {
+                    CPU_SET(c, &wenige);
+                    ++n;
+                }
+            if (n > 0 && sched_setaffinity(0, sizeof(wenige), &wenige) != 0)
+                boost::nowide::cerr << "Hinweis: --threads nicht anwendbar (Kern-Zuordnung abgelehnt)" << std::endl;
+        }
+    }
+#else
+    if (threads > 0) boost::nowide::cerr << "Hinweis: --threads wirkt nur unter Linux" << std::endl;
+#endif
     set_logging_level(unsigned(std::max(0, log_stufe)));
     detect_platform();
     if (resources.empty()) resources = (fs::absolute(profil_dir) / ".." / "..").lexically_normal().string();
@@ -2034,7 +2054,7 @@ int lauf(int argc, char **argv)
         try {
             print.process();
             melde_speicher("nach dem Slicen");
-            gib_speicher_zurueck();
+            if (mit_freigabe) gib_speicher_zurueck();
             melde_speicher("nach Freigabe");
             pruefe_turm(print, model, c, turm_gesetzt);
             // Zuordnung Filament -> Extruder, wie libslic3r sie beim Slicen festgelegt hat, in cfg übernehmen (wie das
