@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # printpi-slicer (Orca-Variante) bauen: orca/programm/ + der gemeinsame Vorschau-Renderer aus schlank/ kommen nach
 # os/src/printpi-slicer, dazu eine Zeile add_subdirectory in os/src/CMakeLists.txt. Orcas Quelltext bleibt sonst
-# unverändert (außer orca/patches/*.patch, zurzeit keine). Gebaut wird ohne GUI, nur das Ziel printpi-slicer.
+# unverändert (außer orca/patches/*.patch). Gebaut wird ohne GUI, nur das Ziel printpi-slicer.
 # Compiler und Linker wie Orcas amtlicher Linux-Bau (clang, lld).
 # Aufruf: bauen.sh <stufe>   stufe = bibliothek (nur libslic3r, für den Cache) oder programm
 set -euo pipefail
@@ -10,7 +10,9 @@ mkdir -p ergebnis
 cd os
 for p in ../orca/patches/*.patch; do
   [ -e "$p" ] || continue
-  if patch -p1 --dry-run --forward < "$p" > /dev/null 2>&1; then echo "Patch: $p"; patch -p1 --forward < "$p"; else echo "Patch schon angewandt: $p"; fi
+  if patch -p1 --dry-run --forward < "$p" > /dev/null 2>&1; then echo "Patch: $p"; patch -p1 --forward < "$p"
+  elif patch -p1 --dry-run --reverse < "$p" > /dev/null 2>&1; then echo "Patch schon angewandt: $p"
+  else echo "FEHLER: Patch passt nicht auf diesen Quelltext: $p"; patch -p1 --dry-run --forward < "$p" || true; exit 1; fi
 done
 mkdir -p src/printpi-slicer
 # Nur geänderte Dateien ersetzen, damit ninja nicht unnötig neu baut.
