@@ -34,7 +34,7 @@
 #include "libslic3r/GCode/GCodeProcessor.hpp"
 #include "libslic3r/GCode/ThumbnailData.hpp"
 #include "libslic3r/Arrange.hpp"
-#include "libslic3r/libslic3r_version.h"
+#include "libslic3r_version.h"
 #include "libslic3r/Format/bbs_3mf.hpp"
 #include "libslic3r/Utils.hpp"
 #include "libslic3r/Platform.hpp"
