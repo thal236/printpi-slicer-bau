@@ -1,0 +1,14 @@
+# printpi-slicer (Variante orca): schlankes Kommandozeilenprogramm, linkt nur libslic3r aus OrcaSlicer
+# (kein wxWidgets/GTK/OpenGL/ffmpeg, kein curl). Wird von orca/skripte/bauen.sh nach os/src/printpi-slicer kopiert
+# und per add_subdirectory eingebunden; vorschau.cpp/.hpp kommen dabei unverändert aus schlank/.
+# Lizenz: AGPL-3.0 wie OrcaSlicer.
+if (NOT DEFINED PRINTPI_VERSION)
+    set(PRINTPI_VERSION "unbekannt")
+endif ()
+add_executable(printpi-slicer
+    printpi-slicer.cpp
+    vorschau.cpp
+)
+target_compile_definitions(printpi-slicer PRIVATE PRINTPI_VERSION="${PRINTPI_VERSION}" BOOST_ALL_NO_LIB BOOST_SYSTEM_USE_UTF8)
+target_link_libraries(printpi-slicer libslic3r boost_libs cereal::cereal nanosvg nlohmann_json TBB::tbb
+    ${CMAKE_DL_LIBS} -lstdc++ Threads::Threads)

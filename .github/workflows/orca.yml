@@ -127,6 +127,41 @@ jobs:
       - name: printpi-slicer bauen
         run: bash orca/skripte/bauen.sh programm
 
+      # Paket wie das schlank-Paket: tar.xz mit Programm, Profilen der Hersteller aus orca/hersteller.txt, quelle.txt
+      # und Lizenzhinweisen. Nur als Artefakt dieses Laufs, kein Release.
+      - name: Paket schnüren und Größe messen
+        run: |
+          bash orca/skripte/paket.sh "$PRINTPI_VERSION" "$ORCA_TAG" "$ORCA_COMMIT"
+          cat ergebnis/groesse.md >> "$GITHUB_STEP_SUMMARY"
+
+      # Referenz: amtliches AppImage (Linux aarch64) desselben Tags, per Kommandozeile ohne Fenster.
+      - name: Referenz holen (amtliches AppImage)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          bash orca/skripte/referenz.sh "$ORCA_TAG"
+          cat ergebnis/referenz.md >> "$GITHUB_STEP_SUMMARY"
+
+      # Probe-Slices mit dem Programm aus dem Paket (so wie es auf den Pi käme): je Drucker einfarbig, mehrfarbig,
+      # Fehlerfälle, Messung; Vergleich des G-Codes mit der Referenz. Pflichtfall verfehlt -> Exit 1.
+      - name: Probe-Slices und Vergleich
+        run: |
+          set -uo pipefail
+          rm -rf /tmp/orca-test && mkdir -p /tmp/orca-test
+          tar -C /tmp/orca-test -xJf "/tmp/printpi-slicer-$PRINTPI_VERSION-orca-arm64.tar.xz"
+          python3 -I orca/skripte/modelle.py /tmp/orca-modelle
+          REF=()
+          [ -f /tmp/orca-referenz/pfad.txt ] && REF=(--referenz "$(cat /tmp/orca-referenz/pfad.txt)")
+          python3 -I orca/skripte/probe.py --programm /tmp/orca-test/printpi-slicer/printpi-slicer \
+            --resources /tmp/orca-test/printpi-slicer/resources --modelle /tmp/orca-modelle --aus ergebnis/probe \
+            "${REF[@]}" > /tmp/probe.log 2>&1
+          RC=$?
+          tail -n 150 /tmp/probe.log
+          cat ergebnis/probe/bericht.md >> "$GITHUB_STEP_SUMMARY" || true
+          # Große Dateien nicht ins Artefakt
+          find ergebnis/probe -name '*.gcode' -size +20M -delete || true
+          exit $RC
+
       - name: Ergebnis hochladen
         if: always()
         uses: actions/upload-artifact@v4
@@ -137,3 +172,17 @@ jobs:
             quelle.txt
           if-no-files-found: ignore
           retention-days: 14
+
+      # Das Paket selbst (90 Tage). Kein Release.
+      - name: Paket hochladen
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: printpi-slicer-${{ env.PRINTPI_VERSION }}-orca-arm64
+          path: |
+            /tmp/printpi-slicer-*-orca-arm64.tar.xz
+            /tmp/printpi-slicer-*-orca-arm64.tar.xz.sha256
+            quelle.txt
+          if-no-files-found: ignore
+          compression-level: 0
+          retention-days: 90

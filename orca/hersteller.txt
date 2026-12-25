@@ -1,0 +1,10 @@
+# Hersteller, deren Profile ins Paket kommen (ein Ordner je Zeile, wie in OrcaSlicer resources/profiles/).
+# Zeilen mit # sind Kommentare. OrcaFilamentLibrary ist Pflicht: Filamentprofile von Snapmaker, Sovol und Prusa
+# erben daraus ("Generic PLA @System").
+OrcaFilamentLibrary
+Snapmaker
+Elegoo
+Prusa
+Qidi
+Sovol
+Creality

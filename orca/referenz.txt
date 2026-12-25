@@ -1,0 +1,3 @@
+# Referenz für den G-Code-Vergleich: amtliches OrcaSlicer-AppImage für Linux aarch64, Release v2.5.4.
+# Format: <sha256>  <dateiname>. Solange hier keine Prüfsumme steht, hält der Lauf die gefundene nur fest
+# (ergebnis/referenz.md); steht eine da, bricht der Vergleich bei Abweichung ab.
