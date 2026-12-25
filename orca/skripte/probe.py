@@ -619,7 +619,7 @@ for dr in FAELLE['drucker']:
         open(f'{o}/kaputt.stl', 'w').write('kein Modell')
         fehlerfall('Modell kaputt', 4, *basis, *mpf, '--filament', fil, '--out', f'{o}/x.gcode', f'{o}/kaputt.stl')
         fehlerfall('falsche Endung bei --out', 2, *basis, *mpf, '--filament', fil, '--out', f'{o}/x.txt', wuerfel)
-        fehlerfall('--duesen (nur Bambu-Fassung)', 2, *basis, *mpf, '--filament', fil, '--duesen', 'x.json', '--out', f'{o}/x.gcode', wuerfel)
+        fehlerfall('--duesen mit fehlender Plandatei', 2, *basis, *mpf, '--filament', fil, '--duesen', 'x.json', '--out', f'{o}/x.gcode', wuerfel)
 
     # 5) Messung: mittleres und großes Modell
     if kurz in FAELLE.get('messen', []):

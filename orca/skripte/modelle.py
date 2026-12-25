@@ -7,6 +7,9 @@ Aufruf: modelle.py <ziel-ordner>
   gross.stl     Pilz, rund 1,9 Mio. Dreiecke (~96 MB), braucht Stützen unter dem Hut
   farben2.3mf, farben4.3mf, farben5.3mf   2/4/5 Würfel 15 mm nebeneinander, Würfel n mit Filament n
   farben2p.3mf, farben4p.3mf              dasselbe mit Plattenblock (Lage aus der Datei, kein Anordnen)
+  farben3.3mf, farben13p.3mf   drei Würfel (Filament 1–3); zwei Würfel mit Filament 1 und 3, mit Plattenblock (pp2)
+  stuetze.3mf   T-Stück (Säule 10 x 10 x 12, Platte 40 x 10 x 3 darauf, ragt beidseits 15 mm über): braucht Stützen
+  gemalt.3mf    Würfel 15 mm mit Filament 1, Deckfläche mit Filament 2 gemalt (paint_color)
 Die 3MF schreibt der vorhandene Erzeuger skripte/mehrfarbig_3mf.py (gemeinsam genutzt, unverändert).
 """
 import math
@@ -109,4 +112,40 @@ for n in (2, 4, 5):
     mehrfarbig_3mf.schreibe(os.path.join(ziel, f'farben{n}.3mf'), [[(0, 0, 0, 15, 15, 15, i)] for i in range(1, n + 1)])
 for n in (2, 4):
     mit_platte(os.path.join(ziel, f'farben{n}.3mf'), os.path.join(ziel, f'farben{n}p.3mf'), n)
+# ---------- pp2: Düsenfälle ----------
+mehrfarbig_3mf.schreibe(os.path.join(ziel, 'farben3.3mf'), [[(0, 0, 0, 15, 15, 15, i)] for i in range(1, 4)])
+mehrfarbig_3mf.schreibe(os.path.join(ziel, 'farben13.3mf'), [[(0, 0, 0, 15, 15, 15, i)] for i in (1, 3)])
+mit_platte(os.path.join(ziel, 'farben13.3mf'), os.path.join(ziel, 'farben13p.3mf'), 2)
+mehrfarbig_3mf.schreibe(os.path.join(ziel, 'stuetze.3mf'), [[(15, 0, 0, 25, 10, 12, 1), (0, 0, 12, 40, 10, 15, 1)]])
+
+
+def male_deckflaeche(quelle, datei, farbe):
+    """Kopie der 3MF, in der die Dreiecke der Deckfläche (alle Ecken auf der größten Höhe) das Attribut paint_color
+    tragen. Kodierung wie TriangleSelector::serialize: ungeteiltes Dreieck, Filament 1 = "4", 2 = "8", 3 = "0C", 4 = "1C"."""
+    import re
+    import zipfile
+    with zipfile.ZipFile(quelle) as ein, zipfile.ZipFile(datei, 'w', zipfile.ZIP_DEFLATED) as aus:
+        for name in ein.namelist():
+            daten = ein.read(name)
+            if name.endswith('.model'):
+                text = daten.decode('utf-8')
+                hoehen = [float(m) for m in re.findall(r'<vertex x="[^"]+" y="[^"]+" z="([^"]+)"/>', text)]
+                oben = max(hoehen)
+
+                def ersetze(m):
+                    ecken = [int(m.group(i)) for i in (1, 2, 3)]
+                    if all(hoehen[e] == oben for e in ecken):
+                        ersetze.zahl += 1
+                        return f'<triangle v1="{ecken[0]}" v2="{ecken[1]}" v3="{ecken[2]}" paint_color="{farbe}"/>'
+                    return m.group(0)
+                ersetze.zahl = 0
+                text = re.sub(r'<triangle v1="(\d+)" v2="(\d+)" v3="(\d+)"/>', ersetze, text)
+                assert ersetze.zahl == 2, ersetze.zahl
+                daten = text.encode('utf-8')
+            aus.writestr(name, daten)
+
+
+mehrfarbig_3mf.schreibe(os.path.join(ziel, 'gemalt_roh.3mf'), [[(0, 0, 0, 15, 15, 15, 1)]])
+male_deckflaeche(os.path.join(ziel, 'gemalt_roh.3mf'), os.path.join(ziel, 'gemalt.3mf'), '8')
+os.remove(os.path.join(ziel, 'gemalt_roh.3mf'))
 print('Modelle in', ziel)

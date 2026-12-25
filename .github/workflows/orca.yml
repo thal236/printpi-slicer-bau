@@ -163,6 +163,24 @@ jobs:
           find ergebnis/probe -name '*.gcode' -size +20M -delete || true
           exit $RC
 
+      # pp2: Düsenplan (--duesen) am Snapmaker U1 – gemischte Düsen, Lücken, Turm an/aus, Stützen, gemalte Flächen,
+      # Fehlerfälle, Vergleich 0,4+0,6 mit dem amtlichen Programm und dessen fertigem Profil. Pflichtfall verfehlt -> Exit 1.
+      - name: Düsenplan-Probe (pp2)
+        if: always()
+        run: |
+          set -uo pipefail
+          [ -x /tmp/orca-test/printpi-slicer/printpi-slicer ] || { echo "kein Programm"; exit 1; }
+          [ -f /tmp/orca-modelle/wuerfel.stl ] || python3 -I orca/skripte/modelle.py /tmp/orca-modelle
+          REF=()
+          [ -f /tmp/orca-referenz/pfad.txt ] && REF=(--referenz "$(cat /tmp/orca-referenz/pfad.txt)")
+          python3 -I orca/skripte/probe_duesen.py --programm /tmp/orca-test/printpi-slicer/printpi-slicer \
+            --resources /tmp/orca-test/printpi-slicer/resources --modelle /tmp/orca-modelle --aus ergebnis/duesen \
+            "${REF[@]}" > /tmp/duesen.log 2>&1
+          RC=$?
+          cat /tmp/duesen.log
+          cat ergebnis/duesen/duesen.md >> "$GITHUB_STEP_SUMMARY" || true
+          exit $RC
+
       - name: Ergebnis hochladen
         if: always()
         uses: actions/upload-artifact@v4
