@@ -5,7 +5,7 @@ Stand: 25.12.2026, Zweig `claude/orca-pp2`, PR #17 (gegen `claude/orca-schlank`,
 (Commit `74449c731fb5ebcbb13dd950aa2016feef83a76c`) oder auf die genannten Actions-Läufe des Workflows `orca`
 (<https://github.com/thal236/printpi-slicer-bau/actions/workflows/orca.yml>). Zeiten sind Schätzungen des Slicers,
 Speicher und Rechenzeit stammen vom GitHub-Läufer (arm64, 4 Kerne), nicht von einem Raspberry Pi.
-Zahlen ohne andere Angabe: Lauf **LAUF_ENDE**; der ganze Probe-Bericht steht dort im Protokoll des Schritts
+Zahlen ohne andere Angabe: Lauf **51864943720**; der ganze Probe-Bericht steht dort im Protokoll des Schritts
 „Düsenplan-Probe (pp2)“ und in der Laufzusammenfassung.
 
 ## Kurzfassung
@@ -17,7 +17,7 @@ Zahlen ohne andere Angabe: Lauf **LAUF_ENDE**; der ganze Probe-Bericht steht dor
 | Unbenutzte Köpfe? | kein Heizbefehl über 0 °C, nach dem Startcode nicht angesprochen. Der Startcode des Herstellers selbst heizt alle Köpfe kurz auf 140 °C vor | Abschnitt 4 |
 | Ohne Plan weiter identisch zum amtlichen Programm? | ja: alle Vergleiche aus pp1 unverändert (22 Fälle „identisch“), dazu Plan mit gleichen Düsen = `--koepfe` = ohne Angabe, Befehl für Befehl | Abschnitt 5 |
 | Patch an OrcaSlicer? | zwei kleine Patches (100 und 51 Zeilen samt Kopf), drei Schalter, Vorgabe aus | Abschnitt 3 |
-| Vergleich mit dem fertigen Profil 0.4+0.6? | Das amtliche Programm **lehnt sein eigenes Profil ab** (seine Wertprüfung rechnet die Brückenbreite gegen die größte Düse). Mit fester Brückenbreite: VERGLEICH_KURZ | Abschnitt 6 |
+| Vergleich mit dem fertigen Profil 0.4+0.6? | Das amtliche Programm **lehnt sein eigenes Profil ab** (seine Wertprüfung rechnet die Brückenbreite gegen die größte Düse). Mit fester Brückenbreite: printpi-slicer ohne Plan = amtliches Programm, Befehl für Befehl; der Plan aus den Einzelprofilen weicht wie erwartet ab (anderer Start- und Wechselcode) | Abschnitt 6 |
 | Speicher ≤ 600 MB beim großen Modell? | **nein**: 758–766 MB. Mit `--threads 2` 709 MB, `--threads 1` 683 MB. Ursache gefunden (Bewegungsliste des G-Code-Prozessors), ohne Eingriff dort nicht zu senken | Abschnitt 7 |
 | pp3, eigene Schichthöhe je Düse? | Als kleiner Patch gebaut: die grobe Düse druckt die Füllung in Bändern über mehrere Schichten. **In keinem Probefall schneller als eine Düse**; `"auto"` erkennt das und nimmt die einfache Fassung | Abschnitt 8 |
 
@@ -199,9 +199,14 @@ Wertprüfung nicht auf (wie in pp1 festgehalten) und slict; die eigentliche Druc
 mit der Düse des druckenden Kopfs) besteht das Profil. Für den Vergleich bekommen beide Programme
 `bridge_line_width` = 0,4 mm:
 
-VERGLEICH_TABELLE
+| Lauf (51864943720) | Schichten | Zeit s | Filament mm (Platz 0 / 2) | Befehle im Startcode | Werkzeugbefehle | T0 (0,4): Außenwand / Innenwand / Füllung / Turm | T2 (0,6): ebenso |
+|---|---|---|---|---|---|---|---|
+| amtliches Programm, fertiges Profil 0.4+0.6 | 75 | 1126 | 1364,10 / 1542,94 | 41 | 78 | 0,42 / 0,45 / 0,42 / 0,75 | 0,63 / 0,67 / 0,63 / 0,75 |
+| printpi-slicer, dasselbe Profil, ohne Plan | 75 | 1126 | 1364,10 / 1542,94 | 41 | 78 | 0,42 / 0,45 / 0,42 / 0,75 | 0,63 / 0,67 / 0,63 / 0,75 |
+| printpi-slicer, Plan 0,4 + 0,6 aus den Einzelprofilen | 75 | 1570 | 1346,32 / 1528,09 | 104 | 79 | 0,42 / 0,45 / 0,45 / 0,75 | 0,63 / 0,67 / 0,68 / 0,75 |
 
-Unterschiede, die aus den Profilen folgen (nicht aus dem Programm):
+Die ersten beiden Zeilen sind **Befehl für Befehl gleich**: mit demselben Profil liefert `printpi-slicer` auch bei
+gemischten Düsen den G-Code des amtlichen Programms. Der Plan weicht ab, weil er andere Profile zugrunde legt:
 
 | | fertiges Profil 0.4+0.6 | Plan aus den Einzelprofilen |
 |---|---|---|
@@ -220,7 +225,8 @@ die Werte nimmt, die der Hersteller je Düsengröße ausliefert.
 
 ## 7. Speicher
 
-Großes Modell (Pilz, 1,92 Mio. Dreiecke, 96 MB STL, Baumstützen, 250 Schichten, 32 MB G-Code), U1, Lauf 51863618918.
+Großes Modell (Pilz, 1,92 Mio. Dreiecke, 96 MB STL, Baumstützen, 250 Schichten, 32 MB G-Code), U1, Lauf 51863618918
+(Lauf 51864943720 bestätigt: 761/768, 767, 705, 683, 733/746 MB).
 Neu: `--speicher` meldet den Arbeitsspeicher je Arbeitsschritt, `--threads N` begrenzt die Rechenfäden.
 
 | Lauf | Spitze MB | Zeit s | vor dem Slicen | nach dem Slicen | nach Freigabe | nach dem G-Code | G-Code gleich |
@@ -356,6 +362,6 @@ Befund:
 | 51858283214 | | alle Fälle slicen wie erwartet; Probe rot: das Ende des Startcodes wurde nicht erkannt (Marke gibt es bei Nicht-Bambu-Druckern nicht) – damit war auch die Prüfung „nach dem Startcode nicht angesprochen“ im Programm wirkungslos |
 | 51859668366 | | behoben (erster Schichtwechsel); alle Pflichtfälle in Ordnung |
 | 51863618918 | `b7b072e` | dazu Speichermessung; alle Pflichtfälle in Ordnung |
-| LAUF_ENDE | | Endstand: Düsentyp im Endcode geprüft, Vergleich mit angepasstem fertigem Profil |
+| 51864943720 | `47331ab` | Endstand: Düsentyp im Endcode geprüft (`standard,standard,high_flow`), Vergleich mit dem fertigen Profil bei fester Brückenbreite; alle Pflichtfälle beider Proben in Ordnung |
 
 Größe (Lauf 51863618918): Programm 51 966 064 Byte (pp1: 51 832 560), Paket 14 465 936 Byte.
