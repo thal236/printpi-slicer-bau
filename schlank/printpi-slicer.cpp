@@ -1102,12 +1102,13 @@ nlohmann::json duese_json(const MultiNozzleUtils::NozzleInfo &n)
 
 // pp8: Düse je benutztem Filament aus Bambus Gruppierung (dieselbe Quelle wie group_id in slice_info.config) in den
 // Bericht. Nur an Druckern mit mehreren Düsen oder mit Düsenplan.
-void berichte_duesen(const GCodeProcessorResult &result, size_t filamente)
+void berichte_duesen(const GCodeProcessorResult &result, size_t filamente, const std::set<unsigned int> &benutzt)
 {
     const auto *gr = result.nozzle_group_result.get();
     if (!gr) return;
     nlohmann::json liste = nlohmann::json::array();
     for (size_t f = 0; f < filamente; ++f)
+        if (benutzt.count(unsigned(f)) > 0) // für ein Filament, das nicht druckt, nennt die Gruppierung Düse 0
         for (const MultiNozzleUtils::NozzleInfo &n : gr->get_nozzles_for_filament(int(f))) {
             nlohmann::json e = duese_json(n);
             e["filament"]    = f + 1;
@@ -1659,6 +1660,11 @@ int lauf(int argc, char **argv)
         throw Fehler(E_SLICEN, std::string("Slicen fehlgeschlagen: ") + e.what());
     }
     melde_schritt_warnungen(print);
+    // Filamente, die wirklich drucken (0-basiert; bei „nacheinander drucken“ ohne Gesamt-Reihenfolge: aus den Objekten).
+    std::set<unsigned int> benutzte_filamente;
+    for (unsigned int f : print.tool_ordering().all_extruders()) benutzte_filamente.insert(f);
+    if (benutzte_filamente.empty())
+        for (unsigned int f : print.extruders()) benutzte_filamente.insert(f);
     {
         size_t i = 0;
         for (const PrintObject *po : print.objects()) {
@@ -1666,7 +1672,7 @@ int lauf(int argc, char **argv)
             ++i;
         }
         // Ereignisse belegen; fehlt eines im Ergebnis, gibt es keine Zieldatei.
-        if (mehrere_duesen) berichte_duesen(result, filament_p.size());
+        if (mehrere_duesen) berichte_duesen(result, filament_p.size(), benutzte_filamente);
         std::string       fehlt_grund;
         const std::string fehlt = belege_ereignisse(gcode_pfad, print, result, ereignisse, mehrere_duesen, fehlt_grund);
         if (!fehlt.empty()) {
@@ -1678,7 +1684,10 @@ int lauf(int argc, char **argv)
     if (plan) {
         // Hat Bambu je Filament die geplante Düse (Größe, Typ, Seite) genommen? Quelle wie group_id in slice_info.config.
         try {
-            for (const std::string &h : printpi::pruefe_ergebnis(*plan, result.nozzle_group_result.get(), filament_p.size()))
+            // pp8: mit Filamentwechsel je Schicht nur die Filamente prüfen, die drucken (geladene, aber unbenutzte
+            // Filamente sind dabei üblich). Ohne Wechsel-Ereignis wie pp7 alle Filamente.
+            for (const std::string &h : printpi::pruefe_ergebnis(*plan, result.nozzle_group_result.get(), filament_p.size(),
+                                                                 hat_wechsel ? &benutzte_filamente : nullptr))
                 boost::nowide::cerr << "Hinweis: " << h << std::endl;
         } catch (const std::invalid_argument &e) {
             boost::system::error_code ec;

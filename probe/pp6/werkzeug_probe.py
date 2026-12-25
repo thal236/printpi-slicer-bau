@@ -54,11 +54,12 @@ for M in ("H3C", "P3C"):
         (f"{M}_vier_plan_luecken", M, "vier", ww([1, 3, 4, 6], [6, 4, 3, 1]), False, 0, 2, False),
         (f"{M}_vier_ams_geteilt", M, "vier", ww([0, 2], [0, 0, 0, 2]), False, 0, 2, False),
         (f"{M}_vier_auto", M, "vier", ww([0, 1, 2, 3], modus="auto_spuelen"), False, 0, 2, False),
-        # Fehlerfälle (Exit 6): zwei Filamente auf einem Werkzeug ohne AMS, Platz außerhalb, rechte Seite, Mehrdurchmesser
+        # Fehlerfälle (Exit 6): zwei Filamente auf einem Werkzeug ohne AMS, Platz außerhalb, rechte Seite
         (f"{M}_F_geteilt_ohne_ams", M, "zwei", ww([1], [1, 1]), False, 6, 2, False),
         (f"{M}_F_platz_gross", M, "zwei", ww([0, 9]), False, 6, 2, False),
         (f"{M}_F_rechts", M, "zwei", H2C_PLAN, False, 6, 6, False),
-        (f"{M}_F_mehrdurchmesser", M, "zwei", ww([0, 1], [0, 1], modus="mehrdurchmesser"), False, 6, 2, False),
+        # Mehrdurchmesser am Werkzeugwechsler: bis pp7 Exit 6, seit pp8 freigegeben (docs/PP8.md, Probe probe/pp8)
+        (f"{M}_mehrdurchmesser_seit_pp8", M, "zwei", ww([0, 1], [0, 1], modus="mehrdurchmesser"), False, 0, 2, False),
     ]
 # Gegenprobe: muss wie pp5 ausgehen
 FAELLE += [
@@ -69,7 +70,8 @@ FAELLE += [
     ("H2C_zwei_plan", "H2C", "zwei", H2C_PLAN, False, 0, 0, True),
     ("H2C_zwei_ohne_plan", "H2C", "zwei", None, False, 9, 9, True),
     ("H2D_zwei", "H2D", "zwei", None, False, 0, 0, True),
-    ("H2D_plan", "H2D", "zwei", H2C_PLAN, False, 6, 6, True),
+    # Düsenplan am H2D: bis pp7 Exit 6 (Plan nur für den H2C), seit pp8 erlaubt (links/rechts je eine Düse)
+    ("H2D_plan_seit_pp8", "H2D", "zwei", H2C_PLAN, False, 0, 6, False),
 ]
 X1C = ["Bambu Lab X1 Carbon 0.4 nozzle", "0.20mm Standard @BBL X1C", "Bambu PLA Basic @BBL X1C"]
 

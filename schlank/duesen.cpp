@@ -520,9 +520,9 @@ void pruefe_gegen_drucker(DuesenPlan &plan, const DynamicPrintConfig &cfg, size_
                    std::to_string(filamente) + " --filament");
         if (!supports_multi_nozzle_diameter_mode(cfg))
             fehler("Druckermodell \"" + cfg.opt_string("printer_model") +
-                   "\" hat keinen Mehrdurchmesser-Regelsatz (resources/info/multi_nozzle_rules.json). "
-                   "Für den H2C nur mit Patch patches/0001 gebaut. Bei gleich großen Düsen "
-                   "\"modus\": \"je_filament\" nutzen (ohne Patch).");
+                   "\" hat keinen Mehrdurchmesser-Regelsatz (resources/info/multi_nozzle_rules.json; Bambu "
+                   "führt dort H2D, H2D Pro, H3C, P3C, für den H2C kommt er aus patches/0001). Bei gleich großen Düsen "
+                   "\"modus\": \"je_filament\" nutzen.");
     } else {
         // auto_spuelen: Bambu wählt die Seite je Filament erst beim Slicen; die Profilvariante je Filament steht aber
         // schon vorher fest (setze_typen_vorab). Darum dort nur ein Typ für alle Düsen.
@@ -1086,7 +1086,7 @@ std::string feinbereich_json(const DuesenPlan &plan)
 }
 
 std::vector<std::string> pruefe_ergebnis(const DuesenPlan &plan, const MultiNozzleUtils::NozzleGroupResultBase *ergebnis,
-                                         size_t filamente)
+                                         size_t filamente, const std::set<unsigned int> *nur_benutzte)
 {
     std::vector<std::string> hinweise;
     if (!ergebnis) {
@@ -1098,6 +1098,7 @@ std::vector<std::string> pruefe_ergebnis(const DuesenPlan &plan, const MultiNozz
     const bool        wz_mehr = plan.werkzeugwechsler && plan.modus == Modus::Mehrdurchmesser;
     std::map<int, int> belegt; // Werkzeugwechsler + mehrdurchmesser: Düse -> Filament
     for (size_t i = 0; i < filamente; ++i) {
+        if (nur_benutzte && nur_benutzte->count(unsigned(i)) == 0) continue;
         const std::string nr = "Filament " + std::to_string(i + 1);
         const Duese *soll = nullptr;
         if (plan.modus != Modus::AutoSpuelen && i < plan.filament_platz.size())

@@ -16,3 +16,7 @@ Wirkung nur, wenn ein Düsenplan es verlangt: der Mehrdurchmesser-Modus gilt nur
 Patch 0001 streichen, sobald Bambu den H2C selbst in `multi_nozzle_rules.json` hat (`neue-version.yml` meldet das).
 Herkunft und Lizenz stehen im Kopf jedes Patches (AGPL-3.0). Hintergrund: `docs/T86_MEHR_GROESSEN.md`,
 `docs/PP4_BERICHT.md`.
+
+pp8 (gemischte Düsengrößen an H3C/P3C, H2D/H2D Pro): **kein neuer Patch.** Bambu hat diese Modelle selbst in
+`multi_nozzle_rules.json`; Patch 0002 greift dort nicht, weil `printpi-slicer` `filament_diameter_map` immer füllt.
+Siehe `docs/PP8.md`.

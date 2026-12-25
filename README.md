@@ -82,13 +82,31 @@ zu Bambu Lab.
 ## Studio-Daten am Modell (pp7, Entwurf)
 
 - Was in Bambu Studio am Modell eingestellt wurde, wirkt beim Slicen für einen anderen Drucker oder der Lauf endet mit
-  Exit 6 und klarem Grund – nichts fällt mehr still weg. Merktext `printpi-studio-v1`. Neue Argumente:
+  Exit 6 und klarem Grund – nichts fällt mehr still weg. Merktext `printpi-studio-v1` (seit pp8 `printpi-studio-v2`). Neue Argumente:
   `--bericht DATEI` (JSON: angewandt / verworfen je mit Grund, auch bei Abbruch), `--ereignisse DATEI` (Pause,
   Filamentwechsel, eigener G-Code je Schicht im JSON-Format von Bambu Studio), `--schichtprofil streng|verwerfen`,
   `--platte-aus-3mf` (Plattentyp, Druckreihenfolge, Vasenmodus der Platte), `--platte N`.
 - Ereignisse je Schicht aus der 3MF werden nie benutzt, nur im Bericht gezählt; sie kommen allein über `--ereignisse`.
 - Ohne neue Argumente und ohne solche Daten bleibt der G-Code wie bei pp6 (Probe `A0`).
 - Einzelheiten, Gründe, Bericht-Format und Belege: `docs/PP7.md`; Probe `probe/pp7/` im Bau-Workflow; am Gerät ungeprüft.
+
+## Mehrdüsen-Drucker: Filamentwechsel je Schicht, gemischte Größen an H3C/P3C (pp8, Entwurf)
+
+- **Filamentwechsel ab einer Schicht** (`--ereignisse`, Typ `ToolChange`) geht jetzt auch an H2C, H2D, H2D Pro, X2D,
+  H3C und P3C, mit und ohne `--duesen` (H2C mit mehreren Filamenten weiter nur mit Plan). Nach dem Slicen geprüft:
+  Wechsel in der richtigen Schicht, kein weiterer Wechsel, Düse des neuen Filaments. Der Bericht nennt je Wechsel die
+  Düse (`ereignisse[].duese`, Platz = `group_id` in `slice_info.config`) und die Folge der Filamente
+  (`filament_folge`). Abgewiesen mit festem Grund (Exit 6): `gemischte_duesen`, `dynamische_zuordnung`,
+  `gleiches_filament`, `gleiche_schicht`, `falsche_schicht`, `duese_fehlt`.
+- **Düsenplan an H2D, H2D Pro, X2D** (je Seite eine Düse): `"seite": "links"` = Platz 0, `"rechts"` = Platz 1,
+  `je_filament` = feste Seite je Filament; `mehrdurchmesser` an H2D und H2D Pro (X2D: Exit 6, Bambu hat keinen
+  Regelsatz).
+- **Gemischte Düsengrößen an H3C und P3C:** `"modus": "mehrdurchmesser"` wie am H2C, ohne neuen Patch (Bambu hat beide
+  Modelle im Regelsatz). Ein Filament je Werkzeug; eigene Schichthöhe je Düse und Feinbereich wie am H2C.
+- Mehrere Ereignisse, Pause und Wechsel in derselben Schicht, Wechsel in einem Höhenbereich und mit
+  Schichthöhen-Profil gehen. Merktexte `printpi-studio-v2`, `printpi-duesen-wechsel-v1`.
+- Einzelheiten, Belege, Tabelle je Modell und die Liste für die Prüfung am Gerät: `docs/PP8.md`; Probe `probe/pp8/`
+  im Bau-Workflow; am Gerät ungeprüft.
 
 ## T86 / pp4 Düsen am H2C
 

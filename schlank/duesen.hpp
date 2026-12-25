@@ -9,6 +9,7 @@
 #include "libslic3r/Model.hpp"
 #include "libslic3r/MultiNozzleUtils.hpp"
 
+#include <set>
 #include <string>
 #include <vector>
 
@@ -136,8 +137,10 @@ void pruefe_schichten(const DuesenPlan &plan, const Slic3r::DynamicPrintConfig &
 
 // Nach dem Slicen: gewählte Düse je Filament (Bambus Gruppierung, = group_id in slice_info.config) gegen den Plan.
 // Andere Größe oder anderer Typ -> std::invalid_argument; nur anderer Platz bei gleicher Größe/Art -> Hinweis.
+// nur_benutzte (pp8): wenn gesetzt, werden nur diese Filamente (0-basiert) geprüft. Für ein Filament, das nicht druckt,
+// nennt Bambus Gruppierung Düse 0 – das ist keine Wahl. Ohne Angabe wie bisher alle Filamente.
 std::vector<std::string> pruefe_ergebnis(const DuesenPlan &plan, const Slic3r::MultiNozzleUtils::NozzleGroupResultBase *ergebnis,
-                                         size_t filamente);
+                                         size_t filamente, const std::set<unsigned int> *nur_benutzte = nullptr);
 
 // Lädt plan.teile als ein Objekt (Teile behalten ihre Lage zueinander) oder als einzelne Objekte.
 Slic3r::Model lade_teile(const DuesenPlan &plan);

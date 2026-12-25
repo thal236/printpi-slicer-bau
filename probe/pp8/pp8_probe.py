@@ -206,6 +206,8 @@ def lauf(name, m, modell=None, filamente=None, plan_=None, args=(), res=None, pr
     if mm_:
         e["fein"] = json.loads(mm_.group(1))
     e["turm_zeile"] = bool(re.search(r"^Turm: ", text, re.M))
+    mm_ = re.search(r"^Filament: ([0-9.]+) mm", text, re.M)
+    e["filament_mm"] = float(mm_.group(1)) if mm_ else None
     if ber.exists():
         try:
             e["bericht"] = json.loads(ber.read_text(encoding="utf-8"))
@@ -302,8 +304,14 @@ def pruefe_wechsel(name, m, e, soll, basis=None, plan_=None, erwartung=""):
         if m in ZWEI_EXTRUDER and (len(fmaps) < f or str(d.get("extruder")) != fmaps[f - 1]):
             fehler.append(f"F{f}: Extruder {d.get('extruder')} laut Düse, filament_maps {fmaps}")
     if plan_ is not None and plan_.get("filamente"):
+        druckt = {1} | {f for _z, f in soll}
         for f, platz in enumerate(plan_["filamente"], start=1):
             a = info.get("filamente", {}).get(f)
+            if f not in druckt:
+                # Filament geladen, druckt aber nicht: steht nicht in slice_info und nicht in der Düsenliste des Berichts
+                if a is not None or f in je_fil:
+                    fehler.append(f"F{f} druckt nicht, steht aber in slice_info/Bericht")
+                continue
             if a is None:
                 fehler.append(f"F{f} fehlt in slice_info")
             elif str(a.get("group_id")) != str(platz):
@@ -313,7 +321,7 @@ def pruefe_wechsel(name, m, e, soll, basis=None, plan_=None, erwartung=""):
          ("; ".join(fehler) + " – " if fehler else "") +
          f"Wechsel {ist}, davor {e['vor']}, Folge {folge}, {duesen_text(e)}, Düse je Filament laut Bericht "
          f"{[(k, v.get('platz'), v.get('extruder')) for k, v in sorted(je_fil.items())]}, Turm-Abschnitte {e.get('turm')}, "
-         f"Spülen {e.get('spuelen')}")
+         f"Filament {e.get('filament_mm')} mm")
 
 
 # ---- Fähigkeit -------------------------------------------------------------------------------------------------
@@ -341,10 +349,18 @@ for M in ("X1C", "H2C", "H2D", "H2DP", "X2D", "H3C", "P3C"):
     else:
         e = lauf(f"W_{M}_ohne", M, WUERFEL, args=W10)
         pruefe_wechsel(f"W_{M}_ohne", M, e, [(10.0, 2)], basis, None, f"{M} ohne Plan: Wechsel auf Filament 2 genau in Schicht 10,0 mm, kein weiterer")
+    laenge = {}
     for pname, p in PLAENE.get(M, []):
         e = lauf(f"W_{M}_{pname}", M, WUERFEL, plan_=p, args=W10)
+        laenge[pname] = e.get("filament_mm")
         pruefe_wechsel(f"W_{M}_{pname}", M, e, [(10.0, 2)], basis, p,
                        f"{M} mit Plan {p['filamente']}: Wechsel in Schicht 10,0 mm, Filament 2 auf Platz {p['filamente'][1]}")
+    # Spülen: teilen sich beide Filamente eine Düse, wird beim Wechsel gespült (mehr Filament); an eigener Düse nicht.
+    if laenge.get("plan") and laenge.get("plan_eine"):
+        mehr = laenge["plan_eine"] - laenge["plan"]
+        fall(f"W_{M}_spuelen", f"{M}: beide Filamente auf einer Düse brauchen mehr Filament (Spülen) als je eigene Düse",
+             mehr > 20.0, f"eine Düse {laenge['plan_eine']} mm, eigene Düsen {laenge['plan']} mm, Unterschied {mehr:.1f} mm, "
+                          f"ohne Ereignis mit einem Filament {basis.get('filament_mm')} mm")
 
 # Fehlerfälle zu Teil 1
 e = lauf("F_dynamisch", "H2C", WUERFEL, plan_=plan("H2C", [0, 1, 2], None, modus="auto_spuelen", filamentweiche=True), args=W10)
@@ -497,6 +513,12 @@ for M in ("H3C", "P3C"):
     p = plan(M, [0, 2, 5], [0, 2, 5], modus="mehrdurchmesser", groessen={2: 0.6, 5: 0.2})
     e = lauf(f"D_{M}_mix3", M, D / "drei_farben.3mf", filamente=[f4, f6, f2], plan_=p)
     pruefe_mix(f"D_{M}_mix3", M, e, [0.4, 0.6, 0.2], [0.2, 0.3, 0.1], f"{M} 0,4 + 0,6 + 0,2 auf Platz 0/2/5: 0,2 / 0,3 / 0,1 mm", p)
+    # zwei gleich große Werkzeuge in umgekehrter Reihenfolge: Bambu darf sie tauschen (Hinweis), Größe muss stimmen
+    p = plan(M, [1, 3, 4], [3, 1, 4], modus="mehrdurchmesser", groessen={4: 0.6})
+    e = lauf(f"D_{M}_tausch", M, D / "drei_farben.3mf", filamente=[f4, f4, f6], plan_=p)
+    ist = [e["info"]["filamente"].get(f, {}).get("group_id") for f in (1, 2, 3)] if e["exit"] == 0 else []
+    pruefe_mix(f"D_{M}_tausch", M, e, [0.4, 0.4, 0.6], [0.2, 0.2, 0.3],
+               f"{M} Plan [3, 1, 4] mit 0,4/0,4/0,6: Düsen aus dem Plan, richtige Größe (Bambu wählte {ist})", p)
     # zwei Filamente auf einem Werkzeug im Mehrdurchmesser-Modus
     e = lauf(f"D_{M}_geteilt", M, D / "drei_farben.3mf", filamente=[f4, f4, f6],
              plan_=plan(M, [0, 1], [0, 0, 1], modus="mehrdurchmesser", groessen={1: 0.6}))
