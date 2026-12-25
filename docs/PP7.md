@@ -1,6 +1,7 @@
 # pp7: Studio-Daten am Modell melden statt still verlieren
 
-Stand: Entwurf. Alles hier ist nur durch Slicen geprüft (Bau-Workflow), **nichts am Drucker**.
+Stand: Entwurf (Pull Request, kein Release). Alles hier ist nur durch Slicen geprüft (Bau-Workflow, Lauf 51853882170),
+**nichts am Drucker**.
 
 ## Worum es geht
 
@@ -146,7 +147,54 @@ Dateivergleich), `skripte/probe.py` liefert dafür die Schichtdaten. Der Schritt
 pp6“ in `bau.yml` läuft bei jedem Bau von `schlank`, also auch für neue Studio-Versionen. Eigenständiger Test ohne
 libslic3r: `schlank/test/bericht_test.cpp`.
 
-Ergebnisse der Läufe: folgen (Abschnitt wird mit den Lauf-Nummern ergänzt).
+### Ergebnisse (Bau-Workflow, Pull Request, Variante `schlank`, Studio v02.09.02.65)
+
+| Lauf | Stand | Ergebnis |
+|---|---|---|
+| 51846143426 | nur der neue Programmcode | Bau, Düsenfälle (pp4), Werkzeugwechsler gegen pp5, Vergleich mit pp3 „gleich“, Vorschaubilder: alles grün |
+| 51848182754 | + Probe pp7 | 27 von 30 Fällen ok, A0 gleich. Falsch waren zwei Fehler der Probe selbst (P1: Toleranz der letzten Schicht, E8: scheiterte schon am Anordnen), offen der Vergleich mit `voll` |
+| 51851456252 | Probe berichtigt | 30 Fälle, 0 falsch, 1 offen (`voll` stürzt an der selbst erzeugten 3MF ab) |
+| **51853882170** | + Plattentyp, Studio-Projektdatei | **32 Fälle, 0 falsch, 0 offen**; alle anderen Schritte des Baus grün |
+
+Die Fälle des letzten Laufs:
+
+| Fall | Eingabe | Ergebnis |
+|---|---|---|
+| A0 | 9 Fälle ohne neue Argumente, je zweimal mit pp6 und neu (Würfel STL/3MF, Kopien auf Platte, T-Form, zwei Filamente, Höhenbereich, Schichthöhen-Profil, Platte mit Einstellung) | „gleich“ (Schichten, Filament, Druckzeit, Befehle, alle Einstellungen; `skripte/pp3_vergleich.py`) |
+| B1 | Quader 40 mm, Bereich 10–20 mm mit 0,10, Düse 0,4 | 250 Schichten; 100 × 0,10 nur zwischen 10 und 20 mm, 150 × 0,20 |
+| B2 | wie B1, Düse 0,8 | Exit 6 `ausserhalb_duese`, Bericht: Grenzen 0,16–0,56 mm |
+| P1 | Würfel 20 mm, Profil 0,2 → 0,08 → 0,28 | 135 Schichten, unten 0,20, Mitte 0,08, oben 0,28; Bericht `angewandt` |
+| P1_voll | von Bambu Studio selbst geschriebene Projektdatei, dasselbe Profil eingefügt | schlank 135 Schichten, unverändertes Bambu Studio 135, größte Abweichung 0,0 mm |
+| P2 | wie P1, Düse 0,2, `streng` | Exit 6 `ausserhalb_duese` (erlaubt 0,04–0,14, schlimmster Wert 0,28), keine Zieldatei |
+| P3 | wie P2, `verwerfen` | Exit 0, 200 Schichten zu 0,10, Bericht `verworfen`, Warnung von uns und die Schritt-Warnung des Kerns |
+| P4 | wie P1, erste Schichthöhe 0,25 | Exit 6 `erste_schicht` |
+| E1 | Pause bei 5,0 mm über `--ereignisse` | eine Pause, `M400 U1` (Pausen-G-Code des Ziels) nach dem Schichtwechsel 5,0 mm; Bericht Schicht 25, `z_ist` 5,0 |
+| E2, E2b | dieselbe Pause nur in der 3MF (ohne bzw. mit leerer `--ereignisse`) | keine Pause; Bericht `ereignisse_in_datei: 1` |
+| E3 | E1 mit Schichthöhe 0,28 | Pause bei 4,96 mm (nächstliegende Schicht, Abweichung 0,04) |
+| E4 | eigener Text `M117 PP7` bei 8,0 mm | Zeile genau einmal, nach dem Schichtwechsel 8,0 mm |
+| E5 | zwei Filamente, Wechsel auf 2 bei 10,0 mm | ein Wechsel, in der Schicht 10,0 mm; davor nur Filament 1 |
+| E6, E6b | Wechsel mit einem Filament; Wechsel auf Filament 3 bei zweien | Exit 6 `nur_ein_filament`; Exit 6 `filament_fehlt` |
+| E7 | Pause bei 25 mm am 20-mm-Würfel | Exit 6 `ueber_objekt` |
+| E8 | Pause bei „nacheinander“ (Platte, `--platte-aus-3mf`) | Exit 6 `nach_objekt` |
+| E9, E10 | kaputte Ereignis-Datei; `--schichtprofil klemmen` | Exit 2 |
+| L1, L1o, L1p | Platte 1 „nacheinander“: mit Schalter / ohne / mit Schalter und `print_sequence` in der Prozessdatei | Objekt für Objekt (200 Schichtwechsel) / Schicht für Schicht und `verworfen` (`ohne_schalter`) / Schicht für Schicht (`prozessdatei_geht_vor`) |
+| L2, L2a, L2b, L2x | zwei Platten: `--platte 2` mit Pause / `--platte 1` / ohne / `--platte 3` | nur das Objekt von Platte 2 (50 Schichten, Bettmitte, Objekt-Nr. 2), Pause bei 5,0 mm, Bericht 2 Ereignisse in der Datei für diese Platte und 1 für die andere / Platte 1 / Platte 1 / Exit 2 |
+| L2T | zwei Platten, Turm-Lage je Platte 15/200 und 200/25 | Turm von Platte 2 genau um +185/−175 mm versetzt |
+| L3 | Plattentyp der Platte „Textured PEI Plate“ | mit Schalter im G-Code, ohne „Cool Plate“ und `verworfen` |
+| S | `curr_bed_type` in der Prozessdatei | ohne Schalter entfernt und im Bericht genannt, mit Schalter angewandt |
+| R, V | Bericht-Felder; `--version` | vollständig; `v02.09.02.65-pp7`, `printpi-studio-v1` |
+
+Beobachtungen aus den Läufen:
+
+- Mit dem Profil endet die oberste Schicht bei 20,096 mm statt 20,0 mm. Das macht der Kern so; pp6 und das
+  unveränderte Bambu Studio liefern dieselben 135 Schichten.
+- Das unveränderte Bambu Studio (Kommandozeile) stürzt an den selbst erzeugten 3MF-Dateien gleich nach dem Start ab
+  (Signal 11, in einer Zeichenketten-Zuweisung; die Dateien haben keine Projekt-Einstellungen). Mit einer Projektdatei,
+  die es selbst geschrieben hat, slict es. `printpi-slicer` slict beide.
+- Zwei Würfel ohne Platte mit „nacheinander“ in der Prozessdatei scheitern schon am Anordnen (Exit 5 „passen nicht
+  auf das Bett“, 1 von 2). Das ist älter als pp7 und nicht Teil dieses Auftrags.
+- Unter den entfernten Schlüsseln des Prozessprofils steht auch `pre_start_fan_time`, das aus Bambus eigenem Profil
+  stammt (bisher nur als Hinweis auf stderr sichtbar).
 
 ## Offen
 
@@ -155,13 +203,21 @@ Ergebnisse der Läufe: folgen (Abschnitt wird mit den Lauf-Nummern ergänzt).
   Datei zeigt, was Studio wirklich schreibt (z. B. welchen Typ „Filament wechseln ab Schicht“ bekommt).
 - Filamentwechsel je Schicht an H2C/H2D/H3C/P3C und mit Düsenplan wird abgewiesen, nicht unterstützt.
 - Plattenwahl bei anderem Bett als in der Datei ordnet nicht neu an.
-- `first_layer_print_sequence`, `other_layers_print_sequence`, `spiral_mode` und `curr_bed_type` der Platte werden
-  angewandt wie im Bambu-CLI, sind aber nicht einzeln durch einen Probefall belegt (nur `print_sequence`).
+- `first_layer_print_sequence`, `other_layers_print_sequence(_nums)` und `spiral_mode` der Platte werden angewandt
+  wie im Bambu-CLI, sind aber nicht einzeln durch einen Probefall belegt (belegt: `print_sequence`, `curr_bed_type`).
+- Bemalung, Haftpunkte, eingebettete Profile und Projekt-Einstellungen stehen im Bericht, aber kein Probefall hat
+  eine Datei mit solchen Daten (dafür braucht es echte Studio-Dateien).
+- Die Probe vergleicht mit dem festen Release pp6. Bei einer neuen Studio-Version laufen die pp7-Fälle mit; der
+  Teil A0 kann dann wegen der anderen Studio-Version abweichen (wie schon der Vergleich mit pp3).
+- Ob die Zuordnung Teil → Platte über die Kennung oder über die Lage lief, steht nur im Log des Laufs (stderr), nicht
+  im Bericht.
 
 ## Nebenbefund: „ohne Netz“
 
 `README.md` sagte „ohne Netz, Platzhalter in `schlank/ohne_netz.cpp`“. Tatsächlich übersetzt `schlank/CMakeLists.txt`
 Bambus `slic3r/Utils/Http.cpp` und `BBLUtil.cpp` unverändert mit und linkt `libcurl` und OpenSSL; `ohne_netz.cpp` steht
-nicht in der Liste der Quelldateien. Das README ist entsprechend berichtigt. `printpi-slicer.cpp` selbst ruft kein
+nicht in der Liste der Quelldateien. `ldd` zeigt am fertigen Programm keine Netz-Bibliothek („keine“ im Schritt
+„Messen“, Lauf 51853882170) – die Abhängigkeiten werden statisch gebaut, das sagt also nichts darüber, ob Netzcode
+enthalten ist. Das README ist entsprechend berichtigt. `printpi-slicer.cpp` selbst ruft kein
 Netz auf; ob der Kern beim Slicen über `Http` etwas abruft, ist hier nicht untersucht. Nicht geändert, weil es nicht
 zum Auftrag pp7 gehört.
