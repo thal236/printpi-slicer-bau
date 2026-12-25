@@ -313,7 +313,7 @@ def fall(name, titel, plan, n_fil, modell, erwartet=0, prozess_zusatz=None, masc
                   'werkzeuge': sorted(set(w['werkzeuge'])), 'turm': w['turm'], 'layer_height': w['einst'].get('layer_height'),
                   'erste': w['einst'].get('initial_layer_print_height'),
                   'objekt': {k: sorted(x for x in v if x is not None) for k, v in w['objekt'].items()},
-                  'vorheizen_start': len(w['vorheizen_start'])})
+                  'vorheizen_start': len(w['vorheizen_start']), 'volume_type': w['einst'].get('filament_volume_type')})
         benutzt = set(kt)
         if erwarte_koepfe is not None and benutzt != set(erwarte_koepfe):
             PFLICHT.append(f'{name}: es drucken die Köpfe {sorted(benutzt)}, erwartet {sorted(erwarte_koepfe)}')
@@ -445,7 +445,10 @@ fall('gemalt', 'gemalte Deckfläche (Filament 2) auf Würfel (Filament 1), Filam
 fall('gemalt_koepfe', 'gemalte Deckfläche mit --koepfe 3,1 (gleiche Düsen)', None, 2, 'gemalt.3mf', extra=['--koepfe', '3,1'],
      erwarte_koepfe=[0, 2])
 fall('typ_hf', 'Düsentyp High Flow am 0,6-Kopf', {'duesen': [{'platz': 0, 'durchmesser': 0.4}, {'platz': 2, 'durchmesser': 0.6, 'typ': 'High Flow'}],
-                                                  'filamente': [0, 2]}, 2, 'farben2.3mf', erwarte_koepfe=[0, 2])
+                                                  'filamente': [0, 2]}, 2, 'farben2.3mf', erwarte_koepfe=[0, 2],
+     # Der Endcode des U1 schreibt den Düsentyp je Filamentplatz als Kommentar (filament_volume_type).
+     pruefe=lambda w, kt, e: [] if w['einst'].get('filament_volume_type', '').split(',')[-1].strip() == 'high_flow' else
+     [f'filament_volume_type im G-Code: {w["einst"].get("filament_volume_type")!r}, erwartet high_flow am letzten Platz'])
 
 
 # Füllung zusammenfassen (Patch 0001): 0,6-Düse, Schicht 0,2. OrcaSlicer fasst bis 0,6 zusammen, mit Plan bis 0,42.
@@ -622,6 +625,14 @@ if ref_da:
                     cfg[key] = [neu] * len(cfg[key]) if isinstance(cfg[key], list) else neu
                     geaendert.append(f'{key} {wert}→{neu}')
             json.dump(cfg, open(datei, 'w', encoding='utf-8'), indent=1, ensure_ascii=False)
+        if 'bridge_line_width' in rlog:
+            # Die Wertprüfung des amtlichen Programms (PrintConfig.cpp 12649–12668) rechnet die Brückenbreite in Prozent
+            # gegen die GRÖSSTE Düse und vergleicht mit der KLEINSTEN: 100 % (Vorgabe) von 0,6 = 0,6 > 0,4 -> abgelehnt.
+            # Für den Vergleich darum eine feste Breite, die beide Düsen erfüllen.
+            cfg = json.load(open(f'{o}/amt_prozess.json', encoding='utf-8'))
+            geaendert.append(f'bridge_line_width {cfg.get("bridge_line_width", "100% (Vorgabe)")}→0.4')
+            cfg['bridge_line_width'] = '0.4'
+            json.dump(cfg, open(f'{o}/amt_prozess.json', 'w', encoding='utf-8'), indent=1, ensure_ascii=False)
         if geaendert:
             ERG['amt_hinweis'] += '. Für den Vergleich angepasst: ' + ', '.join(sorted(set(geaendert)))
             rc_r, rt = referenz(f'{o}/amt_maschine.json', f'{o}/amt_prozess.json', fl, f'{o}/ref_amt2', os.path.join(A.modelle, 'farben13.3mf'), f'{o}/ref_amt2.log')
@@ -725,6 +736,8 @@ for e in ERG['faelle']:
         B.append(f'- {e["name"]}: Prüfung: {h}')
     if e.get('ausgabe') and e['ausgabe'].get('turm'):
         B.append(f'- {e["name"]}: Turm laut Programm: {json.dumps(e["ausgabe"]["turm"], ensure_ascii=False)}')
+    if e.get('volume_type') and 'high' in e['volume_type']:
+        B.append(f'- {e["name"]}: Düsentyp je Filamentplatz laut Endcode: {e["volume_type"]}')
     if e.get('vorheizen_start'):
         B.append(f'- {e["name"]}: im Startcode des Herstellers stehen {e["vorheizen_start"]} Vorheiz-Zeilen (SM_PRINT_EXTRUDER_PREHEAT) für alle Köpfe')
 B.append('')
