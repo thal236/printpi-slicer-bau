@@ -17,6 +17,9 @@
 // Projektwerte (printpi-projektwerte-v1): Spülmengen-Faktor (flush_multiplier) und Turm-Position (wipe_tower_x/y)
 // sind in Bambu keine Prozess-, sondern Projektwerte. Sie dürfen in der --process-Datei stehen (früher als „ungültige
 // Schlüssel“ verworfen) oder kommen mit --projekt-aus-3mf aus Metadata/project_settings.config der 3MF.
+// Studio-Daten am Modell (pp7, printpi-studio-v1): --bericht, --ereignisse, --schichtprofil, --platte-aus-3mf,
+// --platte N. Schichthöhen-Profil, Höhenbereiche und Ereignisse je Schicht wirken oder der Lauf endet mit Exit 6 und
+// klarem Grund; der Bericht nennt, was angewandt oder verworfen wurde. Siehe bericht.hpp, docs/PP7.md.
 
 #include "libslic3r/libslic3r.h"
 #include "libslic3r/Config.hpp"
@@ -28,6 +31,9 @@
 #include "libslic3r/Print.hpp"
 #include "libslic3r/BuildVolume.hpp"
 #include "libslic3r/GCode/GCodeProcessor.hpp"
+#include "libslic3r/GCode/ToolOrdering.hpp"
+#include "libslic3r/CustomGCode.hpp"
+#include "libslic3r/Slicing.hpp"
 #include "libslic3r/Format/bbs_3mf.hpp"
 #include "libslic3r/Utils.hpp"
 #include "libslic3r/Platform.hpp"
@@ -38,6 +44,7 @@
 
 #include "vorschau.hpp"
 #include "duesen.hpp"
+#include "bericht.hpp"
 
 #include <boost/filesystem.hpp>
 #include <boost/algorithm/string.hpp>
@@ -66,13 +73,18 @@ namespace {
 enum Exit { OK = 0, E_PARAM = 2, E_PROFIL = 3, E_MODELL = 4, E_BETT = 5, E_PRUEFUNG = 6, E_SLICEN = 7, E_EXPORT = 8, E_DUESENPLAN_FEHLT = 9 };
 
 struct Fehler : std::runtime_error {
-    int code;
-    Fehler(int c, const std::string &m) : std::runtime_error(m), code(c) {}
+    int         code;
+    std::string grund; // festes Wort für den Bericht (fehler_grund), leer = keines
+    Fehler(int c, const std::string &m, const std::string &g = std::string()) : std::runtime_error(m), code(c), grund(g) {}
 };
+
+// Bericht (--bericht). Global, damit main() ihn auch bei Abbruch schreiben kann.
+printpi::Bericht g_bericht;
 
 // Merktexte der Fähigkeiten, fest im Programm (printpi sucht sie im Programmtext oder in --version/--help).
 const char *const FAEHIGKEITEN[] = {"printpi-duesen-v1", printpi::MERKTEXT_DUESEN_GLEICH, printpi::MERKTEXT_DUESEN_MIX,
-                                    "printpi-projektwerte-v1", printpi::MERKTEXT_WERKZEUG};
+                                    "printpi-projektwerte-v1", printpi::MERKTEXT_WERKZEUG,
+                                    printpi::MERKTEXT_STUDIO};
 
 // Projektwerte (PresetBundle s_project_options), die printpi setzen darf. Sie stehen nicht im Prozessprofil; Bambu
 // Studio speichert sie im Projekt (project_settings.config). Spülmengen-Faktor je Extruder (Print.cpp: Spülmenge ×
@@ -87,6 +99,20 @@ bool ist_projekt_schluessel(const std::string &k)
     return false;
 }
 
+// Einstellungen je Platte aus Metadata/model_settings.config (<plate>), die --platte-aus-3mf anwendet. Alles andere
+// an der Platte (filament_map …) wird für den Zieldrucker neu bestimmt und nie übernommen.
+const char *const PLATTEN_SCHLUESSEL[] = {"curr_bed_type", "print_sequence", "first_layer_print_sequence",
+                                          "other_layers_print_sequence", "other_layers_print_sequence_nums", "spiral_mode"};
+
+bool ist_platten_schluessel(const std::string &k)
+{
+    for (const char *p : PLATTEN_SCHLUESSEL)
+        if (k == p) return true;
+    return false;
+}
+
+std::string slicer_version() { return std::string("v") + SLIC3R_VERSION + "-" + printpi::PP_STAND; }
+
 std::string faehigkeiten_text()
 {
     std::string t;
@@ -97,6 +123,7 @@ std::string faehigkeiten_text()
 void version()
 {
     std::cout << "printpi-slicer (libslic3r aus Bambu Studio)\n"
+              << "Version: " << slicer_version() << "\n"
               << "Faehigkeiten: " << faehigkeiten_text() << "\n";
 }
 
@@ -128,6 +155,20 @@ void hilfe()
         "                      ausdrücklich). \"filamentweiche\": true = Track Switch eingebaut und bereit.\n"
         "                      Werkzeugwechsler (H3C/P3C): Düsen ohne \"seite\", \"platz\" = Werkzeug 0..8 (P3C 0..6),\n"
         "                      \"filamente\" = Werkzeug je Filament; ohne --duesen wie das Bambu-CLI (alle Werkzeuge)\n"
+        "  --bericht DATEI     JSON-Bericht: was aus dem Modell angewandt oder verworfen wurde (je mit Grund), auch\n"
+        "                      bei Abbruch (dann mit \"exit\" und \"fehler\")\n"
+        "  --ereignisse DATEI  Ereignisse je Schicht der geslicten Platte als JSON wie Bambu Studio:\n"
+        "                      {\"mode\": \"MultiAsSingle\", \"gcodes\": [{\"type\": \"PausePrint\", \"print_z\": 5.0,\n"
+        "                      \"extruder\": 1, \"color\": \"\", \"extra\": \"\"}]}; type: PausePrint, ToolChange, Custom,\n"
+        "                      Template, ColorChange. Ersetzt die Ereignisse aus der 3MF, leere Liste = keine. Ohne\n"
+        "                      --ereignisse werden Ereignisse aus der 3MF nicht benutzt (Bericht: ereignisse_in_datei)\n"
+        "  --schichtprofil M   streng (Standard): Schichthöhen-Profil passt nicht zu Düse/erster Schicht = Exit 6;\n"
+        "                      verwerfen: ohne Profil slicen wie Bambu Studio, mit Warnung und im Bericht\n"
+        "  --platte-aus-3mf    Einstellungen der geslicten Platte anwenden (Plattentyp curr_bed_type, print_sequence,\n"
+        "                      first_layer_/other_layers_print_sequence, spiral_mode); steht der Schlüssel in der\n"
+        "                      --process-Datei selbst, geht sie vor; filament_map der Platte nie\n"
+        "  --platte N          Platte N der 3MF slicen statt Platte 1 (Teile, Lage, Turm-Lage, Einstellungen dieser\n"
+        "                      Platte); die Ausgabe enthält sie als Platte 1\n"
         "  --log N             Protokollstufe 0..5 (Standard 1 = nur Fehler)\n"
         "  --version           Version und Fähigkeiten (Merktexte)\n"
         "  --help              diese Hilfe\n"
@@ -136,8 +177,8 @@ void hilfe()
         "  \"Turm: x0 x1 y0 y1\" (Grundfläche mit Rand, mm). Gesetzte Turm-Position auf einem Teil oder neben dem\n"
         "  Bett = Exit 6\n"
         "\n"
-        "Exitcodes: 0 ok, 2 Parameter/Plan ungültig, 3 Profil, 4 Modell, 5 Bett/Platz, 6 Prüfung (Plan passt nicht zu\n"
-        "Drucker/Profil/Modell), 7 Slicen, 8 Export, 9 H2C mit mehreren Filamenten ohne --duesen\n"
+        "Exitcodes: 0 ok, 2 Parameter/Plan ungültig, 3 Profil, 4 Modell, 5 Bett/Platz, 6 Prüfung (Plan, Schichtprofil,\n"
+        "Höhenbereich oder Ereignis passt nicht zu Drucker/Profil/Modell), 7 Slicen, 8 Export, 9 H2C mit mehreren Filamenten ohne --duesen\n"
         "Fähigkeiten: " << faehigkeiten_text() << "\n";
 }
 
@@ -199,7 +240,22 @@ public:
                     m_projekt.set_key_value(k, cfg.option(k)->clone());
                     cfg.erase(k);
                 }
+        if (t == Preset::TYPE_PRINT) {
+            // Für --platte-aus-3mf: Schlüssel, die in der Prozessdatei selbst stehen (nicht geerbt), gehen vor der Platte.
+            try {
+                boost::nowide::ifstream ifs(datei.string());
+                nlohmann::json          j;
+                ifs >> j;
+                if (j.is_object())
+                    for (auto it = j.begin(); it != j.end(); ++it) m_prozess_schluessel.insert(it.key());
+            } catch (...) {}
+            // Platten-Einstellungen, die keine Prozesswerte sind (curr_bed_type …): merken, gelten nur mit --platte-aus-3mf.
+            for (const char *k : PLATTEN_SCHLUESSEL)
+                if (cfg.has(k) && !standard(t).has(k)) m_platte_prozess.set_key_value(k, cfg.option(k)->clone());
+        }
         Preset::normalize(cfg);
+        for (const std::string &k : cfg.keys())
+            if (!standard(t).has(k)) m_entfernt[t == Preset::TYPE_PRINTER ? "drucker" : t == Preset::TYPE_PRINT ? "prozess" : "filament"].push_back(k);
         std::string falsch = Preset::remove_invalid_keys(cfg, standard(t));
         if (!falsch.empty())
             boost::nowide::cerr << "Hinweis: ungültige Schlüssel entfernt (" << p.name << "): " << falsch << std::endl;
@@ -215,6 +271,12 @@ public:
 
     // Projektwerte aus der Prozessdatei (leer, wenn keine darin stehen).
     const DynamicPrintConfig &projektwerte() const { return m_projekt; }
+    // Schlüssel, die in der --process-Datei selbst stehen (oberste Datei).
+    const std::set<std::string> &prozess_schluessel() const { return m_prozess_schluessel; }
+    // Platten-Einstellungen aus der Prozessdatei, die keine Prozesswerte sind.
+    const DynamicPrintConfig &platte_prozess() const { return m_platte_prozess; }
+    // Unbekannte Schlüssel, die aus den Profilen entfernt wurden (für den Bericht).
+    const std::map<std::string, std::vector<std::string>> &entfernt() const { return m_entfernt; }
 
 private:
     // Name -> Datei: erst <name>.json im Unterordner, sonst alle Dateien (auch Unterordner) durchsuchen.
@@ -313,6 +375,9 @@ private:
     std::map<std::string, Profil>                          m_cache;
     std::map<Preset::Type, std::map<std::string, fs::path>> m_index;
     DynamicPrintConfig                                     m_projekt;
+    DynamicPrintConfig                                     m_platte_prozess;
+    std::set<std::string>                                  m_prozess_schluessel;
+    std::map<std::string, std::vector<std::string>>        m_entfernt;
 };
 
 // Projektwerte setzen (nach Düsenplan, vor dem Slicen). Spülmengen-Faktor: ein Wert gilt für alle Extruder (Bambu
@@ -352,7 +417,18 @@ void wende_projektwerte_an(DynamicPrintConfig &cfg, const DynamicPrintConfig &we
 // ---------------------------------------------------------------------------------------------
 // Modell laden und aufs Bett stellen
 // ---------------------------------------------------------------------------------------------
-Model lade_modell(const std::string &pfad, bool &hat_platten, DynamicPrintConfig *projekt_3mf = nullptr)
+// Was die 3MF außer dem Modell enthält (für Plattenwahl, Platten-Einstellungen und den Bericht).
+struct DateiInfo {
+    size_t                          platten              = 0;
+    std::vector<DynamicPrintConfig> platten_cfg;          // Einstellungen je Platte (<plate> in model_settings.config)
+    std::vector<std::set<size_t>>   platten_ids;          // identify_id der Teile je Platte
+    size_t                          eingebettete_profile = 0;
+    bool                            project_settings     = false;
+    Pointfs                         bett_quelle;          // printable_area des Druckers der Datei (leer = unbekannt)
+    bool                            hinweis_platte_1     = true;
+};
+
+Model lade_modell(const std::string &pfad, bool &hat_platten, DynamicPrintConfig *projekt_3mf, DateiInfo &info)
 {
     std::string klein = boost::algorithm::to_lower_copy(pfad);
     Model       model;
@@ -375,8 +451,19 @@ Model lade_modell(const std::string &pfad, bool &hat_platten, DynamicPrintConfig
             if (projekt_3mf)
                 for (const char *k : PROJEKT_SCHLUESSEL)
                     if (datei_cfg.has(k)) projekt_3mf->set_key_value(k, datei_cfg.option(k)->clone());
-            if (platten.size() > 1)
-                boost::nowide::cerr << "Hinweis: 3MF hat " << platten.size() << " Platten, Version 1 slict nur Platte 1." << std::endl;
+            if (platten.size() > 1 && info.hinweis_platte_1)
+                boost::nowide::cerr << "Hinweis: 3MF hat " << platten.size() << " Platten, ohne --platte N wird nur Platte 1 geslict." << std::endl;
+            info.platten              = platten.size();
+            info.project_settings     = !datei_cfg.empty();
+            info.eingebettete_profile = projekt_presets.size();
+            if (const auto *pa = datei_cfg.option<ConfigOptionPoints>("printable_area")) info.bett_quelle = pa->values;
+            for (const PlateData *p : platten) {
+                info.platten_cfg.push_back(p->config);
+                std::set<size_t> ids;
+                for (const auto &e : p->obj_inst_map)
+                    if (e.second.second > 0) ids.insert(size_t(e.second.second));
+                info.platten_ids.push_back(std::move(ids));
+            }
             release_PlateData_list(platten);
             for (Preset *p : projekt_presets) delete p;
         } else {
@@ -679,6 +766,388 @@ void schreibe_3mf(const std::string &ziel, const std::string &gcode, Model &mode
     if (!ok) throw Fehler(E_EXPORT, "3MF konnte nicht geschrieben werden: " + ziel);
 }
 
+// ---------------------------------------------------------------------------------------------
+// pp7: Studio-Daten am Modell – Plattenwahl, Platten-Einstellungen, Ereignisse, Schichtprofil, Höhenbereiche
+// ---------------------------------------------------------------------------------------------
+
+// Spaltenzahl des Plattenrasters wie Bambu Studio (PartPlate.hpp compute_colum_count).
+int spalten_wie_studio(int anzahl)
+{
+    const float wert = std::sqrt(float(anzahl)), rund = std::round(wert);
+    return std::max(1, int(wert > rund ? rund + 1 : rund));
+}
+
+// --platte N: nur die Teile von Platte N behalten und an die Stelle von Platte 1 schieben. Zuordnung über die
+// Kennung der Teile in der Datei (identify_id je Platte = ModelInstance::loaded_id); fehlt sie, nach Lage im
+// Plattenraster (Platte n liegt um Spalte·Breite·1,2 / −Zeile·Tiefe·1,2 versetzt, PartPlate.cpp
+// compute_shape_position). Das Raster rechnet mit dem Bett des Druckers der Datei (printable_area aus
+// project_settings.config), sonst mit dem Zielbett.
+void waehle_platte(Model &model, const DynamicPrintConfig &cfg, const DateiInfo &info, int platte)
+{
+    if (platte < 1 || size_t(platte) > info.platten)
+        throw Fehler(E_PARAM, "--platte " + std::to_string(platte) + ": die Datei hat " + std::to_string(info.platten) + " Platte(n)");
+    const BoundingBoxf bett    = info.bett_quelle.empty() ? bett_flaeche(cfg) : BoundingBoxf(info.bett_quelle);
+    const int          spalten = spalten_wie_studio(int(info.platten));
+    const int          zeile = (platte - 1) / spalten, spalte = (platte - 1) % spalten;
+    const Vec2d        ursprung(spalte * bett.size().x() * 1.2, -zeile * bett.size().y() * 1.2);
+    const Vec2d        rand = bett.size() * (0.5 / 5.0);
+    std::map<size_t, int> platte_von;
+    for (size_t p = 0; p < info.platten_ids.size(); ++p)
+        for (size_t id : info.platten_ids[p]) platte_von[id] = int(p) + 1;
+    size_t weg = 0, nach_lage = 0;
+    for (int o = int(model.objects.size()) - 1; o >= 0; --o) {
+        ModelObject *obj = model.objects[o];
+        for (int i = int(obj->instances.size()) - 1; i >= 0; --i) {
+            ModelInstance *inst = obj->instances[i];
+            bool           auf  = false;
+            auto           f    = inst->loaded_id > 0 ? platte_von.find(inst->loaded_id) : platte_von.end();
+            if (f != platte_von.end()) {
+                auf = f->second == platte;
+            } else {
+                const Vec3d m = obj->instance_bounding_box(size_t(i)).center();
+                auf = m.x() >= bett.min.x() + ursprung.x() - rand.x() && m.x() <= bett.max.x() + ursprung.x() + rand.x() &&
+                      m.y() >= bett.min.y() + ursprung.y() - rand.y() && m.y() <= bett.max.y() + ursprung.y() + rand.y();
+                ++nach_lage;
+            }
+            if (!auf) {
+                obj->delete_instance(size_t(i));
+                ++weg;
+            } else if (platte > 1) {
+                inst->set_offset(inst->get_offset() - Vec3d(ursprung.x(), ursprung.y(), 0.));
+            }
+        }
+        if (obj->instances.empty())
+            model.delete_object(size_t(o));
+        else
+            obj->invalidate_bounding_box();
+    }
+    boost::nowide::cerr << "Platte " << platte << " von " << info.platten << ": " << weg << " Teil(e) anderer Platten nicht geslict"
+                        << (nach_lage > 0 ? " (Zuordnung nach Lage für " + std::to_string(nach_lage) + " Teil(e))" : std::string()) << std::endl;
+    if (model.objects.empty()) throw Fehler(E_BETT, "Platte " + std::to_string(platte) + " ist leer");
+}
+
+// Platten-Einstellungen anwenden (mit --platte-aus-3mf) bzw. im Bericht als verworfen nennen. Vorlage: Bambu-CLI
+// new_print_config.apply(*part_plate->config()). Reihenfolge: Platte, dann Prozessdatei (geht vor).
+void wende_platte_an(DynamicPrintConfig &cfg, const DynamicPrintConfig &platte_cfg, const ProfilLader &lader, bool schalter)
+{
+    auto &liste = g_bericht.j["platte"]["einstellungen"];
+    for (const std::string &k : platte_cfg.keys()) {
+        nlohmann::json e = {{"schluessel", k}, {"wert", platte_cfg.opt_serialize(k)}};
+        if (cfg.has(k)) e["wert_ziel"] = cfg.opt_serialize(k);
+        std::string grund;
+        bool        vorgabe = false; // „wie global“ an der Platte: nichts zu übernehmen
+        if (k == "print_sequence")
+            vorgabe = platte_cfg.option<ConfigOptionEnum<PrintSequence>>(k)->value == PrintSequence::ByDefault;
+        else if (k == "curr_bed_type")
+            vorgabe = platte_cfg.option<ConfigOptionEnum<BedType>>(k)->value == btDefault;
+        if (!ist_platten_schluessel(k))
+            grund = "neu_bestimmt";
+        else if (vorgabe) {
+            e["stand"] = printpi::NICHT_VORHANDEN;
+            liste.push_back(e);
+            continue;
+        } else if (!schalter)
+            grund = "ohne_schalter";
+        else if (lader.prozess_schluessel().count(k) > 0)
+            grund = "prozessdatei_geht_vor";
+        if (grund.empty()) {
+            cfg.set_key_value(k, platte_cfg.option(k)->clone());
+            e["stand"] = printpi::ANGEWANDT;
+            boost::nowide::cerr << "Platte: " << k << "=" << platte_cfg.opt_serialize(k) << " angewandt" << std::endl;
+        } else {
+            e["stand"] = printpi::VERWORFEN;
+            e["grund"] = grund;
+            if (ist_platten_schluessel(k))
+                boost::nowide::cerr << "Hinweis: Platten-Einstellung " << k << "=" << platte_cfg.opt_serialize(k) << " nicht benutzt ("
+                                    << grund << ")" << std::endl;
+        }
+        liste.push_back(e);
+    }
+}
+
+const char *ereignis_typ(CustomGCode::Type t)
+{
+    switch (t) {
+    case CustomGCode::ColorChange: return "ColorChange";
+    case CustomGCode::PausePrint: return "PausePrint";
+    case CustomGCode::ToolChange: return "ToolChange";
+    case CustomGCode::Template: return "Template";
+    case CustomGCode::Custom: return "Custom";
+    default: return "Unknown";
+    }
+}
+
+// --ereignisse: JSON im Format von Bambu Studio (CustomGCode::Info::from_json, wie --load-custom-gcodes des
+// Bambu-CLI). "color" und "extruder" dürfen fehlen. Fehler in der Datei = Exit 2.
+CustomGCode::Info lese_ereignisse(const std::string &datei)
+{
+    CustomGCode::Info info;
+    try {
+        boost::nowide::ifstream ifs(datei);
+        if (!ifs) throw std::runtime_error("Datei nicht lesbar");
+        nlohmann::json j;
+        ifs >> j;
+        if (!j.is_object() || !j.contains("gcodes") || !j["gcodes"].is_array()) throw std::runtime_error("\"gcodes\" (Liste) fehlt");
+        for (auto &e : j["gcodes"]) {
+            if (!e.is_object()) throw std::runtime_error("Eintrag in \"gcodes\" ist kein Objekt");
+            if (!e.contains("color")) e["color"] = "";
+            if (!e.contains("extruder")) e["extruder"] = 1;
+        }
+        info.from_json(j);
+    } catch (const std::exception &e) {
+        throw Fehler(E_PARAM, "--ereignisse nicht lesbar: " + datei + " (" + e.what() + ")");
+    }
+    for (const CustomGCode::Item &it : info.gcodes) {
+        if (it.type == CustomGCode::Unknown)
+            throw Fehler(E_PARAM, "--ereignisse: unbekannter \"type\" (erlaubt: PausePrint, ToolChange, Custom, Template, ColorChange)");
+        if (!std::isfinite(it.print_z) || it.print_z <= 0.)
+            throw Fehler(E_PARAM, "--ereignisse: \"print_z\" muss größer 0 sein");
+        if ((it.type == CustomGCode::ToolChange || it.type == CustomGCode::ColorChange) && it.extruder < 1)
+            throw Fehler(E_PARAM, "--ereignisse: \"extruder\" (Filamentnummer ab 1) fehlt bei " + std::string(ereignis_typ(it.type)));
+    }
+    std::stable_sort(info.gcodes.begin(), info.gcodes.end());
+    if (info.mode == CustomGCode::Undef) CustomGCode::check_mode_for_custom_gcode_per_print_z(info);
+    return info;
+}
+
+std::string mm(double v) { return float_to_string_decimal_point(v, 3); }
+
+// Vor dem Slicen (nach print.apply): Schichthöhen-Profil, Höhenbereiche und Ereignisse prüfen und in den Bericht
+// schreiben. Bambu verwirft ein unpassendes Profil still (PrintObject::update_layer_height_profile) und lässt
+// Ereignisse in mehreren Fällen still weg (GCode.cpp/ToolOrdering.cpp); hier endet der Lauf stattdessen mit Exit 6
+// (der erste Verstoß wird gemeldet, der Bericht nennt alle). nr_von_id: laufende Nummer des Objekts in der Datei.
+void pruefe_vor_slicen(const Print &print, const std::map<size_t, int> &nr_von_id, bool profil_streng, size_t filamente,
+                       const CustomGCode::Info &ereignisse, bool mehrere_duesen)
+{
+    std::string erster, erster_grund;
+    auto merke = [&erster, &erster_grund](const std::string &grund, const std::string &text) {
+        if (erster.empty()) {
+            erster       = text;
+            erster_grund = grund;
+        }
+    };
+    double oben = 0.;
+    for (const PrintObject *po : print.objects()) {
+        const ModelObject       &mo = *po->model_object();
+        const SlicingParameters &sp = po->slicing_parameters();
+        oben = std::max(oben, double(sp.object_print_z_max));
+        nlohmann::json o;
+        o["name"] = mo.name;
+        auto nr   = nr_von_id.find(mo.id().id);
+        o["nr"]   = nr == nr_von_id.end() ? 0 : nr->second;
+        o["hoehe_mm"] = sp.object_print_z_height();
+
+        // Schichthöhen-Profil: Gründe in der Reihenfolge des Kerns (Höhe, Düsengrenzen, erste Schicht).
+        std::vector<coordf_t> p  = mo.layer_height_profile.get();
+        nlohmann::json        sj = {{"in_datei", !p.empty()}, {"stand", p.empty() ? printpi::NICHT_VORHANDEN : printpi::ANGEWANDT}};
+        if (!p.empty()) {
+            for (size_t i = 1; i < p.size(); i += 2) p[i] = sp.to_base_layer_height(p[i]);
+            double pmin = 1e9, pmax = 0.;
+            for (size_t i = 1; i < p.size(); i += 2) {
+                pmin = std::min(pmin, double(p[i]));
+                pmax = std::max(pmax, double(p[i]));
+            }
+            sj["min_max_mm"] = {pmin, pmax};
+            sj["grenzen_mm"] = {sp.min_layer_height, sp.max_layer_height};
+            std::string grund, text;
+            if (p.size() < 2 || (p.size() & 1) != 0 || std::abs(p[p.size() - 2] - sp.object_print_z_height()) > 1e-3) {
+                grund = "hoehe_passt_nicht";
+                text  = "Profil endet bei " + (p.size() < 2 ? std::string("?") : mm(p[p.size() - 2])) + " mm, das Objekt ist " +
+                       mm(sp.object_print_z_height()) + " mm hoch";
+            } else if (pmin < sp.min_layer_height - EPSILON || pmax > sp.max_layer_height + EPSILON) {
+                grund = "ausserhalb_duese";
+                const double schlimm = (sp.min_layer_height - pmin > pmax - sp.max_layer_height) ? pmin : pmax;
+                sj["schlimmster_wert_mm"] = schlimm;
+                text = "Schichthöhen " + mm(pmin) + " bis " + mm(pmax) + " mm, die Zieldüse erlaubt " + mm(sp.min_layer_height) +
+                       " bis " + mm(sp.max_layer_height) + " mm (schlimmster Wert " + mm(schlimm) + " mm)";
+            } else if (!sp.has_raft() && p[1] != sp.first_object_layer_height) {
+                grund = "erste_schicht";
+                sj["erste_schicht_profil_mm"] = p[1];
+                sj["erste_schicht_ziel_mm"]   = sp.first_object_layer_height;
+                text = "erste Schicht im Profil " + mm(p[1]) + " mm, im Zielprofil " + mm(sp.first_object_layer_height) + " mm";
+            }
+            // Gegenprobe mit dem Kern selbst: bleibt das Profil dort nicht unverändert, wurde es verworfen.
+            std::vector<coordf_t> kern;
+            bool                  reset = false;
+            PrintObject::update_layer_height_profile(mo, sp, kern, reset);
+            if (grund.empty() && kern != p) {
+                grund = "vom_kern_verworfen";
+                text  = "der Slicer-Kern übernimmt das Profil nicht";
+            }
+            if (!grund.empty()) {
+                sj["stand"] = printpi::VERWORFEN;
+                sj["grund"] = grund;
+                text = "Schichthöhen-Profil von \"" + mo.name + "\" passt nicht (" + grund + "): " + text;
+                if (profil_streng)
+                    merke(grund, text + "; --schichtprofil verwerfen slict ohne das Profil");
+                else {
+                    boost::nowide::cerr << "Warnung: " << text << " – Profil verworfen, gleichmäßige Schichten" << std::endl;
+                    g_bericht.warnung(text + " – Profil verworfen");
+                }
+            }
+        }
+        o["schichtprofil"] = sj;
+
+        // Höhenbereiche: layer_height gegen die Düsengrenzen, Filamentnummern gegen die Filamentzahl.
+        nlohmann::json bj = nlohmann::json::array();
+        for (const auto &r : mo.layer_config_ranges) {
+            const DynamicPrintConfig &rc    = r.second.get();
+            nlohmann::json            werte = nlohmann::json::object();
+            for (const std::string &k : rc.keys()) werte[k] = rc.opt_serialize(k);
+            nlohmann::json b = {{"z_von", r.first.first}, {"z_bis", r.first.second}, {"stand", printpi::ANGEWANDT}, {"werte", werte}};
+            std::string    grund, text;
+            if (rc.has("layer_height")) {
+                const double h = rc.opt_float("layer_height");
+                if (h < sp.min_layer_height - EPSILON || h > sp.max_layer_height + EPSILON) {
+                    grund = "ausserhalb_duese";
+                    b["grenzen_mm"] = {sp.min_layer_height, sp.max_layer_height};
+                    text = "layer_height " + mm(h) + " mm, die Zieldüse erlaubt " + mm(sp.min_layer_height) + " bis " +
+                           mm(sp.max_layer_height) + " mm";
+                }
+            }
+            for (const char *k : {"extruder", "wall_filament", "sparse_infill_filament", "solid_infill_filament",
+                                  "support_filament", "support_interface_filament"})
+                if (grund.empty() && rc.has(k) && rc.opt_int(k) > int(filamente)) {
+                    grund = "filament_fehlt";
+                    text  = std::string(k) + " = " + std::to_string(rc.opt_int(k)) + ", es gibt nur " + std::to_string(filamente) + " Filament(e)";
+                }
+            if (!grund.empty()) {
+                b["stand"] = printpi::VERWORFEN;
+                b["grund"] = grund;
+                merke(grund, "Höhenbereich " + mm(r.first.first) + "–" + mm(r.first.second) + " mm von \"" + mo.name + "\" passt nicht (" +
+                                 grund + "): " + text);
+            }
+            bj.push_back(b);
+        }
+        o["bereiche"] = bj;
+
+        bool farbe = false, stuetzen = false, naht = false, fuzzy = false;
+        for (const ModelVolume *v : mo.volumes) {
+            farbe    = farbe || !v->mmu_segmentation_facets.empty();
+            stuetzen = stuetzen || !v->supported_facets.empty();
+            naht     = naht || !v->seam_facets.empty();
+            fuzzy    = fuzzy || !v->fuzzy_skin_facets.empty();
+        }
+        o["bemalung"]   = {{"farbe", farbe}, {"stuetzen", stuetzen}, {"naht", naht}, {"fuzzy", fuzzy}};
+        o["haftpunkte"] = mo.brim_points.size();
+        g_bericht.j["objekte"].push_back(o);
+    }
+
+    // Ereignisse: Fälle, in denen Bambu sie still weglässt.
+    auto &ej = g_bericht.j["ereignisse"];
+    for (size_t i = 0; i < ereignisse.gcodes.size(); ++i) {
+        const CustomGCode::Item &it = ereignisse.gcodes[i];
+        std::string              grund, text;
+        if (print.is_sequential_print()) {
+            grund = "nach_objekt";
+            text  = "bei „nacheinander drucken“ (print_sequence by object) gibt Bambu keine Ereignisse je Schicht aus";
+        } else if (it.print_z > oben + EPSILON) {
+            grund = "ueber_objekt";
+            text  = "Höhe " + mm(it.print_z) + " mm liegt über dem höchsten Objekt (" + mm(oben) + " mm)";
+        } else if (it.type == CustomGCode::ToolChange) {
+            if (!CustomGCode::tool_changes_active(print.full_print_config())) {
+                grund = "gemischte_duesen";
+                text  = "Filamentwechsel je Schicht ist bei gemischten Düsengrößen abgeschaltet";
+            } else if (mehrere_duesen) {
+                grund = "mehrere_duesen";
+                text  = "Filamentwechsel je Schicht an Druckern mit mehreren Düsen/Werkzeugen oder mit Düsenplan ist ungeprüft";
+            } else if (print.object_extruders().size() != 1) {
+                grund = "mehrfarbiges_objekt";
+                text  = "Filamentwechsel je Schicht geht nur, wenn alle Objekte genau ein Filament nutzen";
+            } else if (ereignisse.mode != CustomGCode::MultiAsSingle) {
+                grund = "modus_passt_nicht";
+                text  = "Filamentwechsel je Schicht braucht \"mode\": \"MultiAsSingle\"";
+            }
+        }
+        if (!grund.empty()) {
+            ej[i]["grund"] = grund;
+            merke(grund, std::string("Ereignis ") + ereignis_typ(it.type) + " bei " + mm(it.print_z) + " mm geht nicht (" + grund + "): " + text);
+        }
+    }
+    if (!erster.empty()) throw Fehler(E_PRUEFUNG, erster, erster_grund);
+}
+
+// Nach dem Slicen: jedes Ereignis im Ergebnis belegen. Pause und eigener Text über die Marken im G-Code
+// (GCodeProcessor::reserved_tag Pause_Print / Custom_Code, Schicht aus „; CHANGE_LAYER“/„; Z_HEIGHT“), Filamentwechsel
+// über die Filamente je Schicht (ToolOrdering). Rückgabe: leer = alles belegt, sonst Text des ersten Fehlers.
+std::string belege_ereignisse(const std::string &gcode_pfad, const Print &print, const GCodeProcessorResult &result,
+                              const CustomGCode::Info &ereignisse)
+{
+    if (ereignisse.gcodes.empty()) return {};
+    printpi::GcodeMarken gm =
+        printpi::suche_marken(gcode_pfad, ";" + GCodeProcessor::reserved_tag(GCodeProcessor::ETags::Layer_Change),
+                              ";" + GCodeProcessor::reserved_tag(GCodeProcessor::ETags::Pause_Print),
+                              ";" + GCodeProcessor::reserved_tag(GCodeProcessor::ETags::Custom_Code));
+    const std::vector<LayerTools> &lts = print.tool_ordering().layer_tools();
+    auto       &ej = g_bericht.j["ereignisse"];
+    std::string erster;
+    size_t      pausen = 0;
+    for (size_t i = 0; i < ereignisse.gcodes.size(); ++i) {
+        const CustomGCode::Item &it = ereignisse.gcodes[i];
+        bool   ok = false;
+        double z_ist = 0.;
+        int    schicht = 0;
+        if (it.type == CustomGCode::ToolChange) {
+            // Der Wechsel gilt ab der ersten Schicht mit print_z >= Höhe (ToolOrdering::collect_extruders).
+            auto lt = std::find_if(lts.begin(), lts.end(), [&it](const LayerTools &l) { return it.print_z < l.print_z + EPSILON; });
+            if (lt != lts.end() && lt->extruder_override == unsigned(it.extruder) && lt->has_extruder(unsigned(it.extruder - 1))) {
+                ok      = true;
+                z_ist   = lt->print_z;
+                schicht = int(lt - lts.begin()) + 1;
+            }
+        } else {
+            const std::string art = it.type == CustomGCode::PausePrint ? "pause" : "eigen";
+            if (it.type == CustomGCode::PausePrint) ++pausen;
+            const int s = printpi::naechste_schicht(gm.schicht_z, it.print_z);
+            for (printpi::Marke &m : gm.marken)
+                if (!m.benutzt && m.art == art && m.schicht == s + 1) {
+                    m.benutzt = true;
+                    ok        = true;
+                    z_ist     = m.z;
+                    schicht   = m.schicht;
+                    break;
+                }
+        }
+        if (ok) {
+            ej[i]["stand"]   = printpi::ANGEWANDT;
+            ej[i]["z_ist"]   = z_ist;
+            ej[i]["schicht"] = schicht;
+            ej[i].erase("grund");
+            boost::nowide::cerr << "Ereignis " << ereignis_typ(it.type) << ": Soll " << mm(it.print_z) << " mm, Ist " << mm(z_ist)
+                                << " mm (Schicht " << schicht << ")" << std::endl;
+        } else {
+            ej[i]["grund"] = "nicht_im_gcode";
+            if (erster.empty())
+                erster = std::string("Ereignis ") + ereignis_typ(it.type) + " bei " + mm(it.print_z) +
+                         " mm steht nicht im Ergebnis (nicht_im_gcode; z. B. zwei Ereignisse in derselben Schicht)";
+        }
+    }
+    if (erster.empty() && result.pause_printing.size() != pausen)
+        erster = "Pausen im Ergebnis: " + std::to_string(result.pause_printing.size()) + ", erwartet " + std::to_string(pausen);
+    size_t fremd = 0;
+    for (const printpi::Marke &m : gm.marken)
+        if (!m.benutzt) ++fremd;
+    if (fremd > 0) g_bericht.warnung(std::to_string(fremd) + " Marke(n) für Pause/eigenen G-Code im Ergebnis ohne zugehöriges Ereignis");
+    return erster;
+}
+
+// Schritt-Warnungen des Kerns (z. B. „variable layer height profile has been reset“, PrintObjectSlice.cpp) auf
+// stderr und in den Bericht; bisher gingen sie verloren.
+void melde_schritt_warnungen(const Print &print)
+{
+    auto melde = [](const std::string &wer, const std::string &text) {
+        if (text.empty()) return;
+        const std::string t = wer.empty() ? text : wer + ": " + text;
+        boost::nowide::cerr << "Warnung (Schritt): " << t << std::endl;
+        g_bericht.warnung(t);
+    };
+    for (const PrintObject *po : print.objects())
+        for (int s = 0; s < int(posCount); ++s)
+            for (const auto &w : po->step_state_with_warnings(PrintObjectStep(s)).warnings) melde(po->model_object()->name, w.message);
+    for (int s = 0; s < int(psCount); ++s)
+        for (const auto &w : print.step_state_with_warnings(PrintStep(s)).warnings) melde("", w.message);
+}
+
 int lauf(int argc, char **argv)
 {
     std::string              profil_dir, resources, maschine, prozess, ziel, eingabe, duesen_datei;
@@ -686,6 +1155,9 @@ int lauf(int argc, char **argv)
     int                      log_stufe = 1;
     bool                     mit_vorschau = true;
     bool                     projekt_aus_3mf = false;
+    std::string              bericht_datei, ereignisse_arg, schichtprofil = "streng";
+    bool                     ereignisse_gegeben = false, platte_aus_3mf = false;
+    int                      platte = 0; // 0 = nicht angegeben (Platte 1 wie bisher)
 
     for (int i = 1; i < argc; ++i) {
         std::string a = argv[i];
@@ -705,10 +1177,30 @@ int lauf(int argc, char **argv)
         else if (a == "--ohne-vorschau") mit_vorschau = false;
         else if (a == "--projekt-aus-3mf") projekt_aus_3mf = true;
         else if (a == "--duesen") duesen_datei = wert("--duesen");
+        else if (a == "--bericht") bericht_datei = wert("--bericht");
+        else if (a == "--ereignisse") { ereignisse_arg = wert("--ereignisse"); ereignisse_gegeben = true; }
+        else if (a == "--schichtprofil") schichtprofil = wert("--schichtprofil");
+        else if (a == "--platte-aus-3mf") platte_aus_3mf = true;
+        else if (a == "--platte") {
+            const std::string w = wert("--platte");
+            if (w.empty() || w.size() > 4 || w.find_first_not_of("0123456789") != std::string::npos || std::stoi(w) < 1)
+                throw Fehler(E_PARAM, "--platte braucht eine Nummer ab 1: " + w);
+            platte = std::stoi(w);
+        }
         else if (!a.empty() && a[0] == '-') throw Fehler(E_PARAM, "Unbekannte Option: " + a);
         else if (eingabe.empty()) eingabe = a;
         else throw Fehler(E_PARAM, "Version 1 nimmt nur eine Modelldatei: " + a);
     }
+    if (!bericht_datei.empty()) {
+        // Kein alter Bericht bleibt stehen; ab hier schreibt main() ihn auch bei Abbruch.
+        boost::system::error_code ec;
+        fs::remove(bericht_datei, ec);
+        g_bericht.datei       = bericht_datei;
+        g_bericht.j["slicer"] = slicer_version();
+    }
+    if (schichtprofil != "streng" && schichtprofil != "verwerfen")
+        throw Fehler(E_PARAM, "--schichtprofil kennt nur streng und verwerfen: " + schichtprofil);
+    if (ereignisse_gegeben && !fs::is_regular_file(ereignisse_arg)) throw Fehler(E_PARAM, "Ereignis-Datei fehlt: " + ereignisse_arg);
     std::optional<printpi::DuesenPlan> plan;
     if (!duesen_datei.empty()) {
         try {
@@ -843,14 +1335,69 @@ int lauf(int argc, char **argv)
 
     if (plan) boost::nowide::cerr << printpi::plan_text(*plan, cfg);
 
+    g_bericht.j["drucker"] = drucker.name;
+    if (const auto *nd = cfg.option<ConfigOptionFloatsNullable>("nozzle_diameter")) g_bericht.j["duese_mm"] = nd->values;
+    try {
+        g_bericht.j["schicht_min_max_mm"] = {Slicing::min_layer_height_from_nozzle(cfg, 1), Slicing::max_layer_height_from_nozzle(cfg, 1)};
+    } catch (const std::exception &) {}
+    for (const auto &e : lader.entfernt()) g_bericht.j["profil_schluessel_entfernt"][e.first] = e.second;
+
     // Modell
     bool               hat_platten = false;
     Model              model;
     DynamicPrintConfig projekt_3mf;
+    DateiInfo          datei_info;
+    datei_info.hinweis_platte_1 = platte == 0;
     try {
-        model = teile_aus_plan ? printpi::lade_teile(*plan) : lade_modell(eingabe, hat_platten, projekt_aus_3mf ? &projekt_3mf : nullptr);
+        model = teile_aus_plan ? printpi::lade_teile(*plan) : lade_modell(eingabe, hat_platten, projekt_aus_3mf ? &projekt_3mf : nullptr, datei_info);
     } catch (const std::invalid_argument &e) {
         throw Fehler(E_MODELL, e.what());
+    }
+    const int platte_nr = platte > 0 ? platte : 1, platte_idx = platte_nr - 1;
+    if (platte > 1 && !hat_platten) throw Fehler(E_PARAM, "--platte " + std::to_string(platte) + ": die Datei hat keine Platten");
+    // Laufende Nummer je Objekt in der Datei (Profil und Bereiche hängen in der 3MF an dieser Nummer).
+    std::map<size_t, int> nr_von_id;
+    for (size_t o = 0; o < model.objects.size(); ++o) nr_von_id[model.objects[o]->id().id] = int(o) + 1;
+    g_bericht.j["platte"]["geslict"]  = platte_nr;
+    g_bericht.j["platte"]["in_datei"] = datei_info.platten;
+    g_bericht.j["nicht_benutzt"]["project_settings"]     = datei_info.project_settings;
+    g_bericht.j["nicht_benutzt"]["eingebettete_profile"] = datei_info.eingebettete_profile;
+
+    // Ereignisse je Schicht: nur aus --ereignisse. Die aus der 3MF werden nie benutzt, nur gezählt.
+    CustomGCode::Info ereignisse;
+    {
+        size_t in_datei = 0, andere = 0;
+        for (const auto &pg : model.plates_custom_gcodes) (pg.first == platte_idx ? in_datei : andere) += pg.second.gcodes.size();
+        g_bericht.j["nicht_benutzt"]["ereignisse_in_datei"]       = in_datei;
+        g_bericht.j["nicht_benutzt"]["andere_platten_ereignisse"] = andere;
+        if (in_datei + andere > 0)
+            boost::nowide::cerr << "Hinweis: " << in_datei << " Ereignis(se) je Schicht in der 3MF für Platte " << platte_nr << ", " << andere
+                                << " für andere Platten – nicht benutzt (Ereignisse nur über --ereignisse)" << std::endl;
+        if (ereignisse_gegeben) ereignisse = lese_ereignisse(ereignisse_arg);
+        model.plates_custom_gcodes.clear();
+        model.curr_plate_index = 0;
+        if (!ereignisse.gcodes.empty()) model.plates_custom_gcodes[0] = ereignisse;
+        auto &ej = g_bericht.j["ereignisse"];
+        for (const CustomGCode::Item &it : ereignisse.gcodes) {
+            nlohmann::json e = {{"typ", ereignis_typ(it.type)}, {"z_soll", it.print_z}, {"stand", printpi::VERWORFEN}, {"grund", "abbruch"}};
+            if (it.type == CustomGCode::ToolChange || it.type == CustomGCode::ColorChange) {
+                e["filament"] = it.extruder;
+                if (it.extruder >= 1 && size_t(it.extruder) <= filament_p.size()) e["filament_profil"] = filament_p[size_t(it.extruder) - 1].name;
+            }
+            ej.push_back(e);
+        }
+        for (size_t i = 0; i < ereignisse.gcodes.size(); ++i) {
+            const CustomGCode::Item &it = ereignisse.gcodes[i];
+            if (it.type != CustomGCode::ToolChange && it.type != CustomGCode::ColorChange) continue;
+            std::string grund;
+            if (it.type == CustomGCode::ToolChange && filament_p.size() < 2) grund = "nur_ein_filament";
+            else if (size_t(it.extruder) > filament_p.size()) grund = "filament_fehlt";
+            if (grund.empty()) continue;
+            ej[i]["grund"] = grund;
+            throw Fehler(E_PRUEFUNG, std::string("Ereignis ") + ereignis_typ(it.type) + " bei " + mm(it.print_z) + " mm: Filament " +
+                                         std::to_string(it.extruder) + ", es gibt " + std::to_string(filament_p.size()) +
+                                         " Filament(e) (" + grund + ")", grund);
+        }
     }
     // Zuordnung Teil -> Filament passt nicht zum Modell: Plan-Prüfung (Exit 6), nicht Modellfehler.
     try {
@@ -858,7 +1405,9 @@ int lauf(int argc, char **argv)
     } catch (const std::invalid_argument &e) {
         throw Fehler(E_PRUEFUNG, e.what());
     }
-    if (hat_platten)
+    if (hat_platten && platte > 0)
+        waehle_platte(model, cfg, datei_info, platte);
+    else if (hat_platten)
         nur_platte_1(model, cfg);
     else
         platziere(model, cfg);
@@ -875,11 +1424,29 @@ int lauf(int argc, char **argv)
     if (projekt_aus_3mf && !teile_aus_plan && projekt_3mf.empty())
         boost::nowide::cerr << "Hinweis: --projekt-aus-3mf, aber keine Projektwerte in der Datei" << std::endl;
     {
-        DynamicPrintConfig werte = projekt_3mf;
+        DynamicPrintConfig werte = projekt_3mf, aus_prozess = lader.projektwerte();
         for (const std::string &k : lader.projektwerte().keys()) werte.erase(k);
+        // --platte N: Turm-Lage dieser Platte (wipe_tower_x/y sind Listen je Platte), geslict wird sie als Platte 1.
+        if (platte_idx > 0)
+            for (DynamicPrintConfig *w : {&werte, &aus_prozess})
+                for (const char *k : {"wipe_tower_x", "wipe_tower_y"})
+                    if (auto *o = w->option<ConfigOptionFloats>(k); o && !o->values.empty()) {
+                        const double v = o->get_at(size_t(platte_idx));
+                        o->values      = {v};
+                    }
         wende_projektwerte_an(cfg, werte, "3MF");
-        wende_projektwerte_an(cfg, lader.projektwerte(), "Prozessdatei");
+        wende_projektwerte_an(cfg, aus_prozess, "Prozessdatei");
     }
+    // Einstellungen der geslicten Platte (nur mit --platte-aus-3mf, sonst im Bericht als verworfen).
+    if (hat_platten && size_t(platte_idx) < datei_info.platten_cfg.size())
+        wende_platte_an(cfg, datei_info.platten_cfg[size_t(platte_idx)], lader, platte_aus_3mf);
+    else if (platte_aus_3mf)
+        boost::nowide::cerr << "Hinweis: --platte-aus-3mf, aber die Datei hat keine Platten" << std::endl;
+    if (platte_aus_3mf)
+        for (const std::string &k : lader.platte_prozess().keys()) {
+            cfg.set_key_value(k, lader.platte_prozess().option(k)->clone());
+            boost::nowide::cerr << "Platte (Prozessdatei): " << k << "=" << cfg.opt_serialize(k) << std::endl;
+        }
     const bool turm_gesetzt = projekt_3mf.has("wipe_tower_x") || projekt_3mf.has("wipe_tower_y") ||
                               lader.projektwerte().has("wipe_tower_x") || lader.projektwerte().has("wipe_tower_y");
 
@@ -905,10 +1472,18 @@ int lauf(int argc, char **argv)
     Print print;
     print.set_plate_origin(Vec3d(0, 0, 0));
     print.apply(model, cfg);
+    {
+        bool mehrere_duesen = plan.has_value() || is_single_ext_multi_nozzle(cfg);
+        if (const auto *nd = cfg.option<ConfigOptionFloatsNullable>("nozzle_diameter")) mehrere_duesen = mehrere_duesen || nd->values.size() > 1;
+        pruefe_vor_slicen(print, nr_von_id, schichtprofil == "streng", filament_p.size(), ereignisse, mehrere_duesen);
+    }
     std::vector<StringObjectException> warnungen;
     StringObjectException              fehler = print.validate(&warnungen);
     for (const auto &w : warnungen)
-        if (!w.string.empty()) boost::nowide::cerr << "Warnung: " << w.string << std::endl;
+        if (!w.string.empty()) {
+            boost::nowide::cerr << "Warnung: " << w.string << std::endl;
+            g_bericht.warnung(w.string);
+        }
     if (!fehler.string.empty()) throw Fehler(E_PRUEFUNG, "Prüfung fehlgeschlagen: " + fehler.string);
     if (print.empty()) throw Fehler(E_BETT, "Nichts zu slicen (kein Objekt im Druckraum)");
 
@@ -938,6 +1513,21 @@ int lauf(int argc, char **argv)
     } catch (const std::exception &e) {
         throw Fehler(E_SLICEN, std::string("Slicen fehlgeschlagen: ") + e.what());
     }
+    melde_schritt_warnungen(print);
+    {
+        size_t i = 0;
+        for (const PrintObject *po : print.objects()) {
+            if (i < g_bericht.j["objekte"].size()) g_bericht.j["objekte"][i]["schichtprofil"]["schichten"] = po->layer_count();
+            ++i;
+        }
+        // Ereignisse belegen; fehlt eines im Ergebnis, gibt es keine Zieldatei.
+        const std::string fehlt = belege_ereignisse(gcode_pfad, print, result, ereignisse);
+        if (!fehlt.empty()) {
+            boost::system::error_code ec;
+            fs::remove(gcode_pfad, ec); // bei .gcode ist das die Zieldatei
+            throw Fehler(E_PRUEFUNG, fehlt, "nicht_im_gcode");
+        }
+    }
     if (plan) {
         // Hat Bambu je Filament die geplante Düse (Größe, Typ, Seite) genommen? Quelle wie group_id in slice_info.config.
         try {
@@ -963,6 +1553,7 @@ int lauf(int argc, char **argv)
     std::printf("Geschaetzte Druckzeit: %d s\n", int(zeit));
     std::printf("Filament: %.2f mm, %.2f g\n", ps.total_used_filament, ps.total_weight);
     std::printf("Rechenzeit: %.1f s\n", sek);
+    if (!g_bericht.schreibe(OK)) throw Fehler(E_EXPORT, "Bericht konnte nicht geschrieben werden: " + g_bericht.datei);
     return OK;
 }
 
@@ -970,16 +1561,20 @@ int lauf(int argc, char **argv)
 
 int main(int argc, char **argv)
 {
+    // Der Bericht (--bericht) wird auch bei Abbruch geschrieben, mit "exit", "fehler" und ggf. "fehler_grund".
     try {
         return lauf(argc, argv);
     } catch (const Fehler &f) {
         boost::nowide::cerr << "FEHLER: " << f.what() << std::endl;
+        g_bericht.schreibe(f.code, f.what(), f.grund);
         return f.code;
     } catch (const std::exception &e) {
         boost::nowide::cerr << "FEHLER: " << e.what() << std::endl;
+        g_bericht.schreibe(E_SLICEN, e.what());
         return E_SLICEN;
     } catch (...) {
         boost::nowide::cerr << "FEHLER: unbekannter Fehler" << std::endl;
+        g_bericht.schreibe(E_SLICEN, "unbekannter Fehler");
         return E_SLICEN;
     }
 }
