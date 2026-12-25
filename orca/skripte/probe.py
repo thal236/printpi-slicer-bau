@@ -288,6 +288,22 @@ def objekt_text(w):
                      for o, v in sorted(w['objekt_werkzeug'].items())) or '–'
 
 
+def wert_gleich(a, b):
+    """Einstellungswerte gleich? Das amtliche CLI schreibt Filamentwerte teils nur einmal ("10"), wo printpi-slicer je
+    Filament einen Wert schreibt ("10,10"); bei lauter gleichen Einträgen ist das dasselbe."""
+    if a == b:
+        return True
+    if a is None or b is None:
+        return False
+    a, b = a.replace('"', ''), b.replace('"', '')
+    for x, y in ((a, b), (b, a)):
+        for trenner in (',', ';'):
+            teile = x.split(trenner)
+            if len(teile) > 1 and all(t == teile[0] for t in teile) and teile[0] == y:
+                return True
+    return a == b
+
+
 def werkzeug_text(liste):
     if not liste:
         return 'keine'
@@ -406,7 +422,7 @@ def vergleichszeile(titel, u, r_text, rc_u, rc_r, log_r):
         # Einstellungen, die die Programme in den G-Code schreiben (Kommentarzeilen „; schlüssel = wert“) und die sich unterscheiden
         eu, er = u['einstellungen'], r['einstellungen']
         zeile['einstellungen'] = [f'{k}: printpi `{eu.get(k, "(fehlt)")[:90]}` / Referenz `{er.get(k, "(fehlt)")[:90]}`'
-                                  for k in sorted(set(eu) | set(er)) if eu.get(k) != er.get(k)][:30]
+                                  for k in sorted(set(eu) | set(er)) if not wert_gleich(eu.get(k), er.get(k))][:45]
         zeile['einstellungen_anzahl'] = (len(eu), len(er))
         ohne = lambda liste: [x for x in liste if not x.startswith('M73')]  # Fortschrittsanzeige folgt nur aus der Zeit
         zeile['diff'] = [x for x in difflib.unified_diff(ohne(r['befehle']), ohne(u['befehle']), 'referenz', 'printpi', lineterm='', n=0)][:40]
