@@ -156,7 +156,8 @@ jobs:
             --resources /tmp/orca-test/printpi-slicer/resources --modelle /tmp/orca-modelle --aus ergebnis/probe \
             "${REF[@]}" > /tmp/probe.log 2>&1
           RC=$?
-          tail -n 150 /tmp/probe.log
+          # Ganzer Bericht ins Job-Protokoll (Artefakte sind nicht von überall abrufbar)
+          cat /tmp/probe.log
           cat ergebnis/probe/bericht.md >> "$GITHUB_STEP_SUMMARY" || true
           # Große Dateien nicht ins Artefakt
           find ergebnis/probe -name '*.gcode' -size +20M -delete || true

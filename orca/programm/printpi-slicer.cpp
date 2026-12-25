@@ -9,7 +9,11 @@
 //
 // Unterschiede zur Bambu-Fassung:
 //   - kein --duesen (Düsenplan für Bambu H2C/H3C/P3C); dafür --koepfe 1,2,… (Druckkopf je Filament, Werkzeugwechsler
-//     wie Snapmaker U1). Ohne --koepfe: Filament n druckt auf Kopf n.
+//     wie Snapmaker U1). Ohne --koepfe: Filament n druckt auf Kopf n. OrcaSlicer kennt bei Nicht-Bambu-Druckern keine
+//     freie Zuordnung: der Werkzeugbefehl T<n> ist immer der Filamentplatz n. --koepfe belegt darum die Filamentplätze
+//     um (Platz = Kopf) und stellt die Teile des Modells auf den neuen Platz um.
+//   - mehrere Filamente ohne gesetzte Turm-Position: liegt Orcas Vorgabe-Position neben dem Bett, wird der Turm
+//     ins Bett geschoben (das amtliche Programm platziert ihn über die Oberfläche).
 //   - Filamentprofile dürfen von der Orca-Filamentbibliothek erben (Ordner OrcaFilamentLibrary neben --profile-dir).
 //   - Vorschaubilder auch im G-Code (Kommentarblock „thumbnail begin“), in den Größen aus dem Druckerprofil
 //     (Einstellung thumbnails); Klipper-Drucker zeigen sie so an. In der .gcode.3mf wie bei der Bambu-Fassung.
@@ -33,6 +37,9 @@
 #include "libslic3r/BuildVolume.hpp"
 #include "libslic3r/GCode/GCodeProcessor.hpp"
 #include "libslic3r/GCode/ThumbnailData.hpp"
+#include "libslic3r/GCode/WipeTower.hpp"
+#include "libslic3r/GCode/WipeTowerEstimate.hpp"
+#include "libslic3r/Geometry.hpp"
 #include "libslic3r/Arrange.hpp"
 #include "libslic3r_version.h"
 #include "libslic3r/Format/bbs_3mf.hpp"
@@ -125,8 +132,9 @@ void hilfe()
         "  --process NAME      Prozessprofil\n"
         "  --filament NAME     Filamentprofil, mehrfach möglich (Filament 1, 2, ...)\n"
         "  --out DATEI         Ziel: .gcode oder .gcode.3mf\n"
-        "  --koepfe LISTE      Druckkopf je Filament, 1-basiert, mit Komma (z. B. 2,1,4,3); nur Drucker mit mehreren\n"
-        "                      Köpfen (Werkzeugwechsler). Ohne Angabe: Filament n auf Kopf n\n"
+        "  --koepfe LISTE      Druckkopf je Filament, 1-basiert, mit Komma (z. B. 2,1,4,3 oder 3 für ein Filament auf\n"
+        "                      Kopf 3); nur Drucker mit mehreren Köpfen (Werkzeugwechsler), jeder Kopf höchstens einmal.\n"
+        "                      Ohne Angabe: Filament n auf Kopf n. Nicht mit gemalten Mehrfarb-Flächen\n"
         "  --ohne-vorschau     keine Vorschaubilder (weder im G-Code noch in der .gcode.3mf)\n"
         "  --projekt-aus-3mf   Projektwerte aus Metadata/project_settings.config der 3MF übernehmen (Spülmengen-Faktor\n"
         "                      flush_multiplier[_fast], prime_volume_mode, Turm-Position wipe_tower_x/y, Drehung); Werte\n"
@@ -550,10 +558,11 @@ void ergaenze_projekt_je_filament(DynamicPrintConfig &cfg, size_t n)
     }
 }
 
-// Zuordnung Filament -> Extruder (Druckkopf). Ein Extruder: alles auf 1. Mehrere Extruder (Werkzeugwechsler, IDEX):
-// mit --koepfe wie angegeben, sonst Filament n auf Kopf n (mehr Filamente als Köpfe: Exit 6, außer --koepfe sagt wohin).
-// Die Zuordnung wird fest vorgegeben (filament_map_mode Manual), damit Orca sie nicht selbst umverteilt.
-void ergaenze_extruder(DynamicPrintConfig &cfg, size_t filamente, const std::vector<int> &koepfe)
+// Zuordnung Filamentplatz -> Extruder (Druckkopf). Ein Extruder: alles auf 1. Mehrere Extruder (Werkzeugwechsler):
+// Platz n = Kopf n, fest vorgegeben (filament_map_mode Manual). OrcaSlicer schreibt bei Nicht-Bambu-Druckern den
+// Werkzeugbefehl T<Platz-1>; filament_map wählt dort nur die Variante der Filamentwerte (Standard/High Flow je Kopf).
+// Eine andere Zuordnung (--koepfe) setzt lauf() durch Umbelegen der Plätze um, nicht hier.
+void ergaenze_extruder(DynamicPrintConfig &cfg, size_t plaetze)
 {
     const auto *duesen = cfg.option<ConfigOptionFloats>("nozzle_diameter");
     size_t extruder = duesen ? duesen->values.size() : 1;
@@ -564,29 +573,74 @@ void ergaenze_extruder(DynamicPrintConfig &cfg, size_t filamente, const std::vec
 
     auto &fmap = cfg.option<ConfigOptionInts>("filament_map", true)->values;
     auto &vmap = cfg.option<ConfigOptionInts>("filament_volume_map", true)->values;
-    fmap.assign(filamente, 1);
-    vmap.resize(filamente, nvt[0]);
-    if (!koepfe.empty()) {
-        if (extruder == 1) throw Fehler(E_PARAM, "--koepfe: der Drucker hat nur einen Druckkopf");
-        if (koepfe.size() != filamente)
-            throw Fehler(E_PARAM, "--koepfe: " + std::to_string(koepfe.size()) + " Angaben für " + std::to_string(filamente) + " Filament(e)");
-        for (int k : koepfe)
-            if (k < 1 || size_t(k) > extruder)
-                throw Fehler(E_PARAM, "--koepfe: Kopf " + std::to_string(k) + " gibt es nicht (Drucker hat " + std::to_string(extruder) + ")");
-    }
+    fmap.assign(plaetze, 1);
+    vmap.resize(plaetze, nvt[0]);
     if (extruder > 1) {
-        if (koepfe.empty() && filamente > extruder)
-            throw Fehler(E_PRUEFUNG, std::to_string(filamente) + " Filamente, aber nur " + std::to_string(extruder) +
-                                         " Druckköpfe: Zuordnung mit --koepfe angeben");
-        for (size_t i = 0; i < filamente; ++i) {
-            fmap[i] = koepfe.empty() ? int(i) + 1 : koepfe[i];
+        for (size_t i = 0; i < plaetze; ++i) {
+            fmap[i] = int(std::min(i, extruder - 1)) + 1;
             vmap[i] = nvt[size_t(fmap[i] - 1)];
         }
         cfg.set_key_value("filament_map_mode", new ConfigOptionEnum<FilamentMapMode>(fmmManual));
-        std::string t;
-        for (size_t i = 0; i < filamente; ++i) t += (i ? ", " : "") + std::to_string(i + 1) + "->" + std::to_string(fmap[i]);
-        boost::nowide::cerr << "Köpfe (Filament->Kopf): " << t << std::endl;
     }
+}
+
+// --koepfe: Teile des Modells vom Filament (Reihenfolge wie --filament) auf den Filamentplatz = Kopf umstellen.
+// koepfe[i] = Kopf für Filament i+1. Gemalte Mehrfarb-Flächen tragen die Filamentnummer in den Dreiecksdaten; das
+// stellt dieses Programm nicht um und lehnt es ab (Exit 6).
+void stelle_modell_auf_koepfe_um(Model &model, const std::vector<int> &koepfe)
+{
+    auto neu = [&koepfe](int alt, const std::string &wo) -> int {
+        if (alt <= 0) alt = 1;
+        if (size_t(alt) > koepfe.size())
+            throw Fehler(E_PRUEFUNG, wo + " nutzt Filament " + std::to_string(alt) + ", angegeben sind nur " + std::to_string(koepfe.size()));
+        return koepfe[size_t(alt) - 1];
+    };
+    for (ModelObject *o : model.objects) {
+        for (ModelVolume *v : o->volumes) {
+            if (!v->mmu_segmentation_facets.empty())
+                throw Fehler(E_PRUEFUNG, "--koepfe geht nicht mit gemalten Mehrfarb-Flächen (Objekt \"" + o->name + "\")");
+            const int ziel = neu(v->extruder_id(), "Objekt \"" + o->name + "\"");
+            v->config.set_key_value("extruder", new ConfigOptionInt(ziel));
+        }
+        const ConfigOption *oe = o->config.option("extruder");
+        o->config.set_key_value("extruder", new ConfigOptionInt(neu(oe ? oe->getInt() : 1, "Objekt \"" + o->name + "\"")));
+        for (auto &bereich : o->layer_config_ranges)
+            if (const ConfigOption *e = bereich.second.option("extruder"); e && e->getInt() > 0)
+                bereich.second.set_key_value("extruder", new ConfigOptionInt(neu(e->getInt(), "Höhenbereich in \"" + o->name + "\"")));
+    }
+}
+
+// Mehrere Filamente, Turm an, Turm-Position nicht vom Benutzer gesetzt: Orcas Vorgabe (x 15, y 220) liegt auf kleineren
+// Betten neben der Druckfläche, die Prüfung lehnt den Druck dann ab („Prime tower is partially outside …“). Wie
+// Orcas Profil-Prüfprogramm (OrcaSlicer_profile_validator.cpp, place_wipe_tower): Grundfläche schätzen und mit Rand
+// ins Bett schieben. Liegt der Turm schon im Bett, bleibt er, wo er ist.
+void schiebe_turm_ins_bett(DynamicPrintConfig &cfg, const Model &model, size_t plaetze)
+{
+    if (plaetze < 2 || !cfg.opt_bool("enable_prime_tower")) return;
+    const auto *flaeche = cfg.option<ConfigOptionPoints>("printable_area");
+    auto       *x = cfg.option<ConfigOptionFloats>("wipe_tower_x", true);
+    auto       *y = cfg.option<ConfigOptionFloats>("wipe_tower_y", true);
+    if (!flaeche || flaeche->values.size() < 3 || x->values.empty() || y->values.empty()) return;
+    double hoehe = 0.;
+    for (const ModelObject *o : model.objects)
+        for (size_t i = 0; i < o->instances.size(); ++i) hoehe = std::max(hoehe, o->instance_bounding_box(i).max.z());
+    std::vector<unsigned int> ids;
+    for (size_t i = 0; i < plaetze; ++i) ids.push_back(unsigned(i));
+    const WipeTowerFootprint f = estimate_wipe_tower_footprint(cfg, resolve_wipe_tower_type(cfg), ids, cfg.opt_float("layer_height"), hoehe);
+    if (f.depth < EPSILON || f.width < EPSILON) return;
+    const double   rand = WIPE_TOWER_MARGIN + f.brim_width;
+    Slic3r::Polygon kasten({Point::new_scale(0., 0.), Point::new_scale(f.width, 0.), Point::new_scale(f.width, f.depth), Point::new_scale(0., f.depth)});
+    kasten.rotate(Geometry::deg2rad(cfg.opt_float("wipe_tower_rotation_angle")));
+    kasten.translate(Point::new_scale(x->get_at(0), y->get_at(0)));
+    const Polygons bett{Slic3r::Polygon::new_scale(flaeche->values)};
+    const Vec2f    weg = WipeTower::move_box_inside_polygon(get_extents(kasten), bett, scaled<coord_t>(rand));
+    const double   dx = weg.x(), dy = weg.y(); // schon in mm
+    if (std::abs(dx) < 0.01 && std::abs(dy) < 0.01) return;
+    x->values.assign(1, x->get_at(0) + dx);
+    y->values.assign(1, y->get_at(0) + dy);
+    boost::nowide::cerr << "Hinweis: Turm-Vorgabe lag neben dem Bett, verschoben nach x " << float_to_string_decimal_point(x->get_at(0), 1)
+                        << ", y " << float_to_string_decimal_point(y->get_at(0), 1) << " (Grundfläche geschätzt "
+                        << float_to_string_decimal_point(f.width, 1) << " x " << float_to_string_decimal_point(f.depth, 1) << " mm)" << std::endl;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -844,23 +898,49 @@ int lauf(int argc, char **argv)
     Preset              prozess_p = lade(Preset::TYPE_PRINT, prozess);
     std::vector<Preset> filament_p;
     for (const auto &f : filamente) filament_p.push_back(lade(Preset::TYPE_FILAMENT, f));
+    // Druckköpfe: Filamentplatz n = Kopf n. Mit --koepfe die Filamentprofile auf die Plätze ihrer Köpfe legen;
+    // nicht belegte Plätze davor bekommen das erste Filament als Platzhalter (wird nicht gedruckt, nicht geheizt).
+    size_t extruder = 1;
+    if (const auto *nd = drucker.config.option<ConfigOptionFloats>("nozzle_diameter")) extruder = std::max<size_t>(1, nd->values.size());
+    if (!koepfe.empty()) {
+        if (extruder == 1) throw Fehler(E_PARAM, "--koepfe: der Drucker hat nur einen Druckkopf");
+        if (koepfe.size() != filament_p.size())
+            throw Fehler(E_PARAM, "--koepfe: " + std::to_string(koepfe.size()) + " Angaben für " + std::to_string(filament_p.size()) + " Filament(e)");
+        std::set<int> belegt;
+        for (int k : koepfe) {
+            if (k < 1 || size_t(k) > extruder)
+                throw Fehler(E_PARAM, "--koepfe: Kopf " + std::to_string(k) + " gibt es nicht (Drucker hat " + std::to_string(extruder) + ")");
+            if (!belegt.insert(k).second) throw Fehler(E_PARAM, "--koepfe: Kopf " + std::to_string(k) + " doppelt belegt");
+        }
+        std::vector<Preset> plaetze(size_t(*belegt.rbegin()), filament_p.front());
+        std::string         t;
+        for (size_t i = 0; i < koepfe.size(); ++i) {
+            plaetze[size_t(koepfe[i]) - 1] = filament_p[i];
+            t += (i ? ", " : "") + std::to_string(i + 1) + "->" + std::to_string(koepfe[i]);
+        }
+        filament_p = std::move(plaetze);
+        boost::nowide::cerr << "Köpfe (Filament->Kopf): " << t << std::endl;
+    } else if (extruder > 1) {
+        if (filament_p.size() > extruder)
+            throw Fehler(E_PRUEFUNG, std::to_string(filament_p.size()) + " Filamente, aber nur " + std::to_string(extruder) + " Druckköpfe");
+        std::string t;
+        for (size_t i = 0; i < filament_p.size(); ++i) t += (i ? ", " : "") + std::to_string(i + 1) + "->" + std::to_string(i + 1);
+        boost::nowide::cerr << "Köpfe (Filament->Kopf): " << t << std::endl;
+    }
     DynamicPrintConfig cfg;
     try {
-        // Zuordnung Filament -> Kopf muss schon beim Zusammensetzen bekannt sein: Orca wählt danach die Variante der
+        // Zuordnung Platz -> Kopf muss schon beim Zusammensetzen bekannt sein: Orca wählt danach die Variante der
         // Filamentwerte (z. B. Standard/High Flow je Kopf am Snapmaker U1).
-        size_t extruder = 1;
-        if (const auto *nd = drucker.config.option<ConfigOptionFloats>("nozzle_diameter")) extruder = std::max<size_t>(1, nd->values.size());
         std::optional<std::vector<int>> karte;
         if (extruder > 1) {
             std::vector<int> k(filament_p.size(), 1);
-            for (size_t i = 0; i < k.size(); ++i) k[i] = i < koepfe.size() ? koepfe[i] : int(std::min(i, extruder - 1)) + 1;
-            for (int &x : k) x = std::min<int>(std::max(1, x), int(extruder)); // den Bereich meldet ergaenze_extruder
+            for (size_t i = 0; i < k.size(); ++i) k[i] = int(std::min(i, extruder - 1)) + 1;
             karte = k;
         }
         cfg = PresetBundle::construct_full_config(drucker, prozess_p, bundle.project_config, filament_p, true, karte, std::nullopt);
         cfg.normalize_fdm();
         if (filament_p.size() > 1) ergaenze_projekt_je_filament(cfg, filament_p.size());
-        ergaenze_extruder(cfg, filament_p.size(), koepfe);
+        ergaenze_extruder(cfg, filament_p.size());
     } catch (const Fehler &) {
         throw;
     } catch (const std::exception &e) {
@@ -875,6 +955,7 @@ int lauf(int argc, char **argv)
     Model              model;
     DynamicPrintConfig projekt_3mf;
     model = lade_modell(eingabe, hat_platten, projekt_aus_3mf ? &projekt_3mf : nullptr);
+    if (!koepfe.empty()) stelle_modell_auf_koepfe_um(model, koepfe);
     if (hat_platten)
         nur_platte_1(model, cfg);
     else
@@ -888,6 +969,9 @@ int lauf(int argc, char **argv)
         wende_projektwerte_an(cfg, werte, "3MF");
         wende_projektwerte_an(cfg, lader.projektwerte(), "Prozessdatei");
     }
+    if (!(projekt_3mf.has("wipe_tower_x") || projekt_3mf.has("wipe_tower_y") || lader.projektwerte().has("wipe_tower_x") ||
+          lader.projektwerte().has("wipe_tower_y")))
+        schiebe_turm_ins_bett(cfg, model, filament_p.size());
     const bool turm_gesetzt = projekt_3mf.has("wipe_tower_x") || projekt_3mf.has("wipe_tower_y") ||
                               lader.projektwerte().has("wipe_tower_x") || lader.projektwerte().has("wipe_tower_y");
 

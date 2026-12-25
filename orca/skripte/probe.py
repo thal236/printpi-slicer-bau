@@ -130,7 +130,8 @@ def unser(profil_dir, maschine, prozess, filamente, ziel, modell, log, extra=())
 
 def referenz(maschine, prozess, filamente, ordner, modell, log):
     os.makedirs(ordner, exist_ok=True)
-    b = [A.referenz, '--slice', '0', '--load-settings', f'{maschine};{prozess}', '--load-filaments', ';'.join(filamente),
+    # --allow-newer-file: die Test-3MF tragen eine Bambu-Studio-Versionsangabe, die das Orca-CLI sonst mit -24 abweist.
+    b = [A.referenz, '--slice', '0', '--allow-newer-file', '--load-settings', f'{maschine};{prozess}', '--load-filaments', ';'.join(filamente),
          '--outputdir', ordner, '--export-3mf', 'aus.gcode.3mf', modell]
     return starte(b, log)
 
@@ -254,6 +255,13 @@ def summe(t):
         return sum(float(x) for x in t.split(',') if x.strip())
     except ValueError:
         return None
+
+
+def startbefehl(u):
+    for b in u['start']:
+        if re.match(r'(PRINT_START|START_PRINT|M1002|M190|M140)', b):
+            return b[:170]
+    return u['start'][0][:170] if u['start'] else ''
 
 
 def werkzeug_text(liste):
@@ -433,14 +441,37 @@ for dr in FAELLE['drucker']:
         if r_text:
             open(f'{o}/ref_wuerfel.gcode', 'w', encoding='utf-8').write(r_text)
     ERG['vergleich'].append(vergleichszeile(f'{kurz} Würfel', uf, r_text, rc_f, rc_r, f'{o}/ref_wuerfel.log'))
+    if ref_da and r_text is None:
+        # Das amtliche CLI prüft Wertebereiche und lehnt manche mitgelieferten Profile ab ("… not in range [a, b]").
+        # Dann beide Programme noch einmal mit dem nächsten erlaubten Wert, damit es überhaupt einen Vergleich gibt.
+        rlog = open(f'{o}/ref_wuerfel.log', encoding='utf-8', errors='replace').read()
+        grenzen = re.findall(r'^(\w+): (-?[\d.]+) not in range \[(-?[\d.]+), (-?[\d.]+)\]', rlog, re.M)
+        if grenzen:
+            geaendert = []
+            for typ in ('maschine', 'prozess', 'filament'):
+                cfg = json.load(open(f'{o}/{typ}.json', encoding='utf-8'))
+                for key, wert, lo, hi in grenzen:
+                    if key in cfg:
+                        neu = hi if float(wert) > float(hi) else lo
+                        cfg[key] = [neu] * len(cfg[key]) if isinstance(cfg[key], list) else neu
+                        geaendert.append(f'{key} {wert}→{neu}')
+                json.dump(cfg, open(f'{o}/{typ}_grenze.json', 'w', encoding='utf-8'), indent=1, ensure_ascii=False)
+            rc_g, _, _ = unser(pdir, f'{o}/maschine_grenze.json', f'{o}/prozess_grenze.json', [f'{o}/filament_grenze.json'],
+                               f'{o}/wuerfel_grenze.gcode', wuerfel, f'{o}/wuerfel_grenze.log')
+            rc_r2, _, _ = referenz(f'{o}/maschine_grenze.json', f'{o}/prozess_grenze.json', [f'{o}/filament_grenze.json'],
+                                   f'{o}/ref_grenze', wuerfel, f'{o}/ref_grenze.log')
+            tg = gcode_aus(f'{o}/wuerfel_grenze.gcode')
+            rt = gcode_aus(f'{o}/ref_grenze/aus.gcode.3mf') or gcode_aus(f'{o}/ref_grenze/plate_1.gcode')
+            ERG['vergleich'].append(vergleichszeile(f'{kurz} Würfel, angepasst ({", ".join(sorted(set(geaendert)))})',
+                                                    auswerten(tg) if tg else None, rt, rc_g, rc_r2, f'{o}/ref_grenze.log'))
 
     # 3) Mehrfarbig: 2 Filamente (alle Drucker), 4 Filamente und Kopfzuordnung (Drucker mit mehreren Köpfen)
     versuche = [('farben2', 2, [])]
     if dr.get('koepfe', 1) >= 4:
         versuche += [('farben4', 4, []), ('farben4_koepfe4321', 4, ['--koepfe', '4,3,2,1']),
-                     ('farben2_koepfe31', 2, ['--koepfe', '3,1'])]
+                     ('farben2_koepfe31', 2, ['--koepfe', '3,1']), ('wuerfel_kopf3', 1, ['--koepfe', '3'])]
     for name, n, extra in versuche:
-        modell = os.path.join(A.modelle, f'farben{n}.3mf')
+        modell = os.path.join(A.modelle, f'farben{n}.3mf' if n > 1 else 'wuerfel.stl')
         fl = [f'{o}/filament.json'] * n
         rc, mb, sek = unser(pdir, f'{o}/maschine.json', f'{o}/prozess.json', fl, f'{o}/{name}.gcode.3mf', modell, f'{o}/{name}.log', extra)
         t = gcode_aus(f'{o}/{name}.gcode.3mf')
@@ -453,12 +484,14 @@ for dr in FAELLE['drucker']:
         e['koepfe'] = m.group(1) if m else ''
         if u:
             e.update({'schichten': u['schichten'], 'werkzeuge': werkzeug_text(u['werkzeuge']), 'zeit': u['zeit'],
+                      'startbefehl': startbefehl(u), 'hinweise': re.findall(r'^Hinweis: (.+)$', logtext, re.M),
                       'filament_mm': u['filament_mm'], 'erstes_werkzeug': u['werkzeuge'][0] if u['werkzeuge'] else None,
                       'turm': bool(re.search(r'^Turm: ', logtext, re.M))})
         else:
             e['log'] = log_ende(f'{o}/{name}.log', 6)
         if ref_da and not extra:
             rc_r, _, _ = referenz(f'{o}/maschine.json', f'{o}/prozess.json', fl, f'{o}/ref_{name}', modell, f'{o}/ref_{name}.log')
+            e['ref_exit'] = rc_r
             rt = gcode_aus(f'{o}/ref_{name}/aus.gcode.3mf') or gcode_aus(f'{o}/ref_{name}/plate_1.gcode')
             if rt:
                 open(f'{o}/ref_{name}.gcode', 'w', encoding='utf-8').write(rt)
@@ -479,6 +512,8 @@ for dr in FAELLE['drucker']:
         f5 = sum((['--filament', fil] for _ in range(5)), [])
         fehlerfall('--koepfe 5,1,1,1 (Kopf 5 gibt es nicht)', 2, *basis, *mpf, *f4, '--koepfe', '5,1,1,1', '--out', f'{o}/x.gcode',
                    os.path.join(A.modelle, 'farben4.3mf'))
+        fehlerfall('--koepfe 1,1 (Kopf doppelt)', 2, *basis, *mpf, '--filament', fil, '--filament', fil, '--koepfe', '1,1', '--out',
+                   f'{o}/x.gcode', os.path.join(A.modelle, 'farben2.3mf'))
         fehlerfall('--koepfe mit 3 Angaben für 4 Filamente', 2, *basis, *mpf, *f4, '--koepfe', '1,2,3', '--out', f'{o}/x.gcode',
                    os.path.join(A.modelle, 'farben4.3mf'))
         fehlerfall('5 Filamente ohne --koepfe', 6, *basis, *mpf, *f5, '--out', f'{o}/x.gcode', os.path.join(A.modelle, 'farben5.3mf'))
@@ -565,16 +600,19 @@ for titel, text in ERG['referenz_log'].items():
     B += [f'<details><summary>Referenz ohne G-Code: {titel} (Ende des Protokolls)</summary>', '', '```', text, '```', '', '</details>', '']
 
 B += ['## Mehrfarbig (Würfel n mit Filament n, alle Filamente = Vorgabe-Filament)', '',
-      '| Fall | Option | Exit | Köpfe (Filament->Kopf) | Werkzeugbefehle im G-Code | erster T-Befehl | Schichten | Turm | Druckzeit s |',
-      '|---|---|---|---|---|---|---|---|---|']
+      '| Fall | Option | Exit | Köpfe (Filament->Kopf) | Werkzeugbefehle im G-Code | erster T-Befehl | Schichten | Turm | Druckzeit s | Startbefehl |',
+      '|---|---|---|---|---|---|---|---|---|---|']
 for e in ERG['mehrfarbig']:
     B.append(f'| {e["fall"]} | {e["option"] or "–"} | {e["exit"]} | {e.get("koepfe") or "ein Kopf"} | {e.get("werkzeuge", "–")} | '
              f'{"T" + str(e["erstes_werkzeug"]) if e.get("erstes_werkzeug") is not None else "–"} | {zahl(e.get("schichten"))} | '
-             f'{"ja" if e.get("turm") else "nein"} | {zahl(e.get("zeit"), 0)} |')
+             f'{"ja" if e.get("turm") else "nein"} | {zahl(e.get("zeit"), 0)} | `{(e.get("startbefehl") or "–").replace("|", "/")}` |')
 B.append('')
 for e in ERG['mehrfarbig']:
     if e.get('log'):
         B += [f'Protokoll {e["fall"]}:', '```', e['log'], '```', '']
+    for h in e.get('hinweise') or []:
+        B.append(f'- {e["fall"]}: Hinweis des Programms: {h}')
+B.append('')
 
 B += ['## Fehlerfälle (Exitcodes)', '', '| Fall | Exit | erwartet | Meldung |', '|---|---|---|---|']
 for f in ERG['fehler']:

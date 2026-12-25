@@ -15,3 +15,6 @@ target_link_libraries(printpi-slicer libslic3r boost_libs cereal::cereal nanosvg
 # Orca übersetzt mit clang -Wall -Werror. Unser Programm und der Renderer aus schlank/ (dort mit gcc gebaut) sollen an
 # einer neuen Warnung nicht scheitern: Warnungen bleiben sichtbar, brechen den Bau aber nicht ab.
 target_compile_options(printpi-slicer PRIVATE -Wno-error)
+# Nur Bibliotheken eintragen, aus denen wirklich etwas gebraucht wird. Ohne das hängt das Programm an libX11, das
+# OpenCASCADE (Anzeige-Teil, hier nie benutzt) in seine Linkliste schreibt; ein Pi ohne Fenstersystem hat es nicht.
+target_link_options(printpi-slicer PRIVATE -Wl,--as-needed)

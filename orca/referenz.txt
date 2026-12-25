@@ -1,3 +1,5 @@
 # Referenz für den G-Code-Vergleich: amtliches OrcaSlicer-AppImage für Linux aarch64, Release v2.5.4.
-# Format: <sha256>  <dateiname>. Solange hier keine Prüfsumme steht, hält der Lauf die gefundene nur fest
+# Format: <sha256>  <dateiname>. Festgehalten im Lauf 51840949384 (selbst berechnet = digest laut GitHub).
+# Solange hier keine Prüfsumme steht, hält der Lauf die gefundene nur fest
 # (ergebnis/referenz.md); steht eine da, bricht der Vergleich bei Abweichung ab.
+e776090e702561546c2efb37f87de89622e966005c461285238417a09b072ec1  OrcaSlicer_Linux_AppImage_Ubuntu2404_aarch64_V2.5.4.AppImage
