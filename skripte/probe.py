@@ -66,6 +66,40 @@ def auswerten(gcode: Path) -> dict:
             "stuetz_abschnitte": stuetz_abschnitte, "stuetz_mm": round(stuetz_e, 1)}
 
 
+def schicht_daten(zeilen) -> dict:
+    """Schichten mit Höhe und Ereignissen aus Bambu-G-Code (für die pp7-Probe, probe/pp7/pp7_probe.py).
+
+    zeilen: G-Code als Zeilen. Je Schicht („; CHANGE_LAYER“, Höhe aus „; Z_HEIGHT: z“): z, Pausen-Marke
+    („; PAUSE_PRINTING“) mit der Befehlszeile danach, Marke für eigenen G-Code („; CUSTOM_GCODE“) mit der Zeile
+    danach, Filamentwechsel (M620 S<n>A, n < 255) und ob extrudiert wird. „vor“ sind die Wechsel vor der ersten Schicht.
+    """
+    schichten: list = []
+    vor: list = []
+    marke = None
+    for z in zeilen:
+        z = z.rstrip("\r\n")
+        if marke and z.strip():
+            schichten[-1][marke].append(z.strip())
+            marke = None
+            continue
+        if z.startswith("; CHANGE_LAYER"):
+            schichten.append({"z": None, "pause": [], "eigen": [], "wechsel": [], "druckt": False})
+        elif z.startswith("; Z_HEIGHT:") and schichten and schichten[-1]["z"] is None:
+            schichten[-1]["z"] = float(z.split(":", 1)[1])
+        elif z == "; PAUSE_PRINTING" and schichten:
+            marke = "pause"
+        elif z == "; CUSTOM_GCODE" and schichten:
+            marke = "eigen"
+        elif z.startswith("M620 S"):
+            m = re.match(r"M620 S(\d+)A", z)
+            if m and int(m.group(1)) < 255:
+                (schichten[-1]["wechsel"] if schichten else vor).append(int(m.group(1)))
+        elif schichten and z.startswith("G1 ") and re.search(r" E" + ZAHL, z) and (" X" in z or " Y" in z):
+            if float(re.search(r" E" + ZAHL, z).group(1)) > 0:
+                schichten[-1]["druckt"] = True
+    return {"schichten": schichten, "vor": vor}
+
+
 def lage_pruefen(mitten: list, soll: list | None, versatz: tuple = (0.0, 0.0)) -> str:
     """Soll = Lage im Modell; im G-Code steht Modell − extruder_offset (X1: 0x2 → Y 2 mm kleiner)."""
     if not soll:

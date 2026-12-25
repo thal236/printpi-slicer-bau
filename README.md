@@ -14,8 +14,11 @@ Herunterladen, nur als Ergebnis der Bau-Läufe unter *Actions* (90 Tage).
   keine. Ein Bau ohne Fensteroberfläche (`SLIC3R_GUI=OFF`) geht nicht: das Kommandozeilenprogramm nutzt GUI-Klassen
   (PartPlate, Camera, GLCanvas …). Der erste Versuch liegt in `patches/ruhend/` und wird nicht angewandt.
 - Variante `schlank`: eigenes kleines Kommandozeilenprogramm **`printpi-slicer`** (Ordner `schlank/`), das nur die
-  Rechenbibliothek `libslic3r` von Bambu Studio nutzt – ohne wxWidgets, GTK, OpenGL/GLEW/glfw, ffmpeg und **ohne Netz**
-  (kein curl; Http und Protokoll-Verschlüsselung, auf die libslic3r verweist, sind leere Platzhalter in `schlank/ohne_netz.cpp`). Bambus
+  Rechenbibliothek `libslic3r` von Bambu Studio nutzt – ohne wxWidgets, GTK, OpenGL/GLEW/glfw und ffmpeg. **Netz:**
+  `printpi-slicer.cpp` ruft selbst kein Netz auf. Gelinkt ist aber libcurl, weil `schlank/CMakeLists.txt` Bambus
+  `slic3r/Utils/Http.cpp` unverändert mitübersetzt (libslic3r verweist darauf); die leeren Platzhalter in
+  `schlank/ohne_netz.cpp` werden zurzeit nicht übersetzt. „Ohne Netz“ ist damit nicht belegt (Stand pp7, siehe
+  `docs/PP7.md` „Nebenbefund“). Bambus
   Quelltext bleibt unverändert; beim Bau wird `schlank/` nach `src/printpi-slicer` kopiert und mit einer Zeile
   `add_subdirectory(printpi-slicer)` eingebunden, gebaut wird nur dieses Ziel (`-DSLIC3R_GUI=OFF`).
   Lizenz **AGPL-3.0** wie Bambu Studio, der Quelltext liegt hier öffentlich.
@@ -41,7 +44,7 @@ Herunterladen, nur als Ergebnis der Bau-Läufe unter *Actions* (90 Tage).
   die Netze werden nicht kopiert. Abschalten mit `--ohne-vorschau`. Eigenständiger Test ohne libslic3r:
   `g++ -std=c++17 -O2 -I schlank schlank/vorschau.cpp schlank/test/vorschau_test.cpp -o vorschau_test && ./vorschau_test`.
   Der Bau prüft die Bilder der Probe-Slices (`skripte/vorschau_pruefen.py`) und legt sie nach `ergebnis/vorschau/`.
-  Exitcode ≠ 0 bei Fehler (2 Parameter/Plan, 3 Profil, 4 Modell, 5 Bett, 6 Prüfung, 7 Slicen, 8 Export, 9 H2C mit mehreren Filamenten ohne `--duesen`; H3C/P3C seit pp6 nicht mehr).
+  Exitcode ≠ 0 bei Fehler (2 Parameter/Plan, 3 Profil, 4 Modell, 5 Bett, 6 Prüfung (auch Schichtprofil, Höhenbereich, Ereignis: pp7), 7 Slicen, 8 Export, 9 H2C mit mehreren Filamenten ohne `--duesen`; H3C/P3C seit pp6 nicht mehr).
 - Der Job `vergleich` vergleicht den G-Code des Probe-Slice von `pi` und `schlank` mit `voll`
   (`skripte/vergleich.py`, Ergebnis `vergleich.md` als Artefakt und in der Laufzusammenfassung).
 - Alle Varianten nutzen denselben Abhängigkeits-Cache (offizielles `deps/`-Projekt).
@@ -75,6 +78,17 @@ zu Bambu Lab.
 - `Invalid T command (T65535)` im Log stammt aus Bambus End-G-Code (Filament ins AMS zurück), harmlos.
 - Pull Requests bauen nur `schlank` (der Pi braucht nur diese Fassung). Einzelheiten, Belege und Probe:
   `docs/PP6_WERKZEUGWECHSLER.md`; am Gerät ungeprüft.
+
+## Studio-Daten am Modell (pp7, Entwurf)
+
+- Was in Bambu Studio am Modell eingestellt wurde, wirkt beim Slicen für einen anderen Drucker oder der Lauf endet mit
+  Exit 6 und klarem Grund – nichts fällt mehr still weg. Merktext `printpi-studio-v1`. Neue Argumente:
+  `--bericht DATEI` (JSON: angewandt / verworfen je mit Grund, auch bei Abbruch), `--ereignisse DATEI` (Pause,
+  Filamentwechsel, eigener G-Code je Schicht im JSON-Format von Bambu Studio), `--schichtprofil streng|verwerfen`,
+  `--platte-aus-3mf` (Plattentyp, Druckreihenfolge, Vasenmodus der Platte), `--platte N`.
+- Ereignisse je Schicht aus der 3MF werden nie benutzt, nur im Bericht gezählt; sie kommen allein über `--ereignisse`.
+- Ohne neue Argumente und ohne solche Daten bleibt der G-Code wie bei pp6 (Probe `A0`).
+- Einzelheiten, Gründe, Bericht-Format und Belege: `docs/PP7.md`; Probe `probe/pp7/` im Bau-Workflow; am Gerät ungeprüft.
 
 ## T86 / pp4 Düsen am H2C
 
