@@ -38,6 +38,7 @@ mehrfarbig ohne Plan Exit 9, mit Plan Exit 6).
 - `modus`: `je_filament` (Standard, = Studio „Nozzle Manual“) oder `auto_spuelen`/`auto` (= „Auto For Flush“, ohne
   `filamente`, ein Typ für alle Werkzeuge). `mehrdurchmesser` am Werkzeugwechsler: Exit 6, noch nicht freigegeben
   (Studio hat dafür einen eigenen Weg über gewählten Durchmesser/Fluss je Filament, ungeprüft).
+  **Seit pp8 freigegeben** (ein Filament je Werkzeug), siehe `docs/PP8.md`.
 - **Mehrere Filamente auf einem Werkzeug** nur auf dem AMS-Werkzeug (Platz `ams_nozzle_idx`, H3C/P3C: 0), dort wird
   gespült. Jedes andere Werkzeug hält 1 Filament, sonst Exit 6. Grund: Studios Gruppierung gibt jedem „fixed nozzle“
   die Kapazität 1, nur das AMS-Werkzeug mehr (`ToolOrdering.cpp`: `per_nozzle_capacity`, `ams_nozzle_capacity`).

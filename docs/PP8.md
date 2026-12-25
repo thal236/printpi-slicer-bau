@@ -62,7 +62,8 @@ selben Bau-Lauf (pp7-Probe A0 gegen Release pp6, Werkzeugwechsler-Probe gegen pp
   - zwei Wechsel in derselben Schicht: der erste bliebe wirkungslos (`gleiche_schicht`), ebenso zwei Pausen/eigene
     Texte in derselben Schicht (bei pp7 `nicht_im_gcode`),
   - das neue Filament hat in Bambus Gruppierung genau eine Düse (`duese_fehlt`, `dynamische_zuordnung`),
-  - mit Düsenplan wie bisher: gewählte Düse je Filament gegen den Plan (Größe, Typ, Seite).
+  - mit Düsenplan wie bisher: gewählte Düse je Filament gegen den Plan (Größe, Typ, Seite); bei einem
+    Wechsel-Ereignis nur für die Filamente, die drucken (geladene, unbenutzte Filamente sind dabei üblich).
 - **Ohne Plan an zwei Extrudern** (H2D, H2D Pro, X2D): Bambus Gruppierung bestimmt die Seite. Bei einem Wechsel wird
   `filament_map` nach dem Slicen aus dem Ergebnis übernommen (wie das Original-CLI), damit `filament_maps` in
   `slice_info.config` zur Düse passt. Ohne Wechsel-Ereignis bleibt es wie pp7.
@@ -141,7 +142,109 @@ Bisher Exit 6 („kein Düsenlager“). Jetzt: je Seite eine Düse, `"seite": "l
 jedem Bau von `schlank`. Prüfung am G-Code (`M620 S<n>A` je Schicht, Marken, Schichthöhen je Werkzeug), an
 `slice_info.config` (`group_id`, `filament_maps`, `<nozzle>`) und am Bericht.
 
-ERGEBNISSE_FOLGEN
+### Läufe (Bau-Workflow `bau.yml`, Pull Request #18, Variante `schlank`, Studio v02.09.02.65)
+
+| Lauf | Stand | Ergebnis |
+|---|---|---|
+| 51861187349 | erster Stand | Bau grün. pp8-Probe 86 Fälle, 6 falsch: (a) Probe verlangte ein unbenutztes Filament in `slice_info` (Fehler der Probe), (b) H2C mit Plan und einem geladenen, aber unbenutzten Filament: Exit 6 aus der Planprüfung (siehe „Befund“ unten). pp6-Probe: 3 Abweichungen, alle gewollt (Mehrdurchmesser an H3C/P3C und Düsenplan am H2D jetzt Exit 0 statt 6). Düsenfälle pp4, pp7-Probe (32 Fälle, A0 gleich pp6), Vergleich mit pp3 „gleich“: grün |
+| **51863820706** | Planprüfung bei Wechsel-Ereignis nur für druckende Filamente, Probe nachgebessert, pp6-Sollwerte angepasst | **alles grün:** pp8-Probe **92 Fälle, 0 falsch, 0 offen**; pp7-Probe 32 Fälle, 0 falsch (A0 gleich pp6); Werkzeugwechsler-Probe gegen pp5 ohne Abweichung; Düsenfälle pp4 ok; Vergleich mit pp3 „gleich“; Vorschaubilder ok |
+
+### Teil 1 (Lauf 51863820706): Wechsel auf Filament 2 ab 10,0 mm, Würfel 20 mm, zwei Filamente
+
+Geprüft je Fall: genau ein `M620 S1A` und zwar in Schicht 10,0 mm, kein weiterer Wechsel in den Schichten, Wechsel
+vor dem Druck wie ohne Ereignis, Bericht `angewandt` mit `z_ist` 10,0 und Düse, `group_id` in `slice_info.config`
+= Düse im Bericht (mit Plan = geplanter Platz), `filament_maps` passt zur Seite der Düse.
+
+| Modell | ohne Plan | Plan (F1, F2 → Platz) | Plan vertauscht | beide auf einer Düse |
+|---|---|---|---|---|
+| X1C (Gegenprobe) | F1, F2 → Düse 0 | – | – | – |
+| H2C | Exit 9 (wie bisher: nur mit Plan) | [0, 1] → 0, 1; `filament_maps` „1 2“ | [2, 0] → 2, 0; „2 1“ | [0, 0] → 0, 0; +61 mm Filament (Spülen) |
+| H2D | Bambu wählt: beide Düse 0 (links), „1 1“ | [0, 1] → 0, 1; „1 2“ | [1, 0] → 1, 0; „2 1“ | [1, 1] → 1, 1; „2 2“; +61 mm |
+| H2D Pro | beide Düse 0, „1 1“ | [0, 1] → 0, 1; „1 2“ | [1, 0] → 1, 0; „2 1“ | – |
+| X2D | beide Düse 0, „1 1“ | [0, 1] → 0, 1; „1 2“ | [1, 0] → 1, 0; „2 1“ | – |
+| H3C | Bambu wählt: F1 → 1, F2 → 0 | [0, 2] → 0, 2 | [5, 3] → 5, 3 | [0, 0] → 0, 0; +116 mm |
+| P3C | F1 → 1, F2 → 0 | [0, 2] → 0, 2 | [5, 3] → 5, 3 | [0, 0] → 0, 0; +116 mm |
+
+- **Turm:** in allen Fällen vorhanden (51–52 Turm-Abschnitte). **Spülen:** an eigener Düse je Filament kein
+  Mehrverbrauch; teilen sich beide Filamente eine Düse, braucht der Druck 61 mm (H2C, H2D) bzw. 116 mm (H3C, P3C) mehr
+  Filament als mit eigenen Düsen (Fälle `W_<Modell>_spuelen`).
+- Ohne Plan an H2D/H2D Pro/X2D legt Bambus Gruppierung beide Filamente auf die linke Düse (wie schon bei pp5
+  beobachtet); wer die Seite bestimmen will, schickt den Plan.
+- Abweisungen (alle Exit 6, keine Zieldatei): H2C Filamentweiche + `auto_spuelen` → `dynamische_zuordnung`; H2C und
+  H3C `mehrdurchmesser` + Wechsel → `gemischte_duesen`; Wechsel auf Filament 1, das schon druckt →
+  `gleiches_filament`; zwei Wechsel bei 10,05 und 10,1 mm → `gleiche_schicht`; zwei Pausen bei 5,0 und 5,05 mm →
+  `gleiche_schicht`.
+
+### Teil 3 (Lauf 51863820706), je an X1C, H3C (Plan [0, 1, 2]), H2D (ohne Plan), H2C (Plan [0, 1, 2])
+
+| Fall | Eingabe | Ergebnis (an allen vier Modellen) |
+|---|---|---|
+| M1 | Pause 4,0 · Wechsel → 2 ab 8,0 · eigener Text 12,0 · Wechsel → 1 ab 14,0 · Wechsel → 3 ab 16,0 | Wechsel genau in den Schichten 8,0 / 14,0 / 16,0 mm auf Filament 2 / 1 / 3, Pause in 4,0, Text in 12,0; `filament_folge` 1 → 2 → 1 → 3; H3C/H2C: Düsen 0, 1, 2 wie Plan |
+| M2 | Pause und Wechsel → 2 beide bei 10,0 | beide in Schicht 10,0 mm; die Pause steht vor dem Wechsel |
+| M3 | Quader 40 mm mit Höhenbereich 10–20 mm (0,10 mm), Wechsel bei 15,05 | 250 Schichten, Wechsel in Schicht 15,1 mm (erste Schicht ab 15,05) |
+| M4 | Würfel mit Schichthöhen-Profil 0,2 → 0,08 → 0,28, Wechsel bei 10,0 | Wechsel in Schicht 10,0204 mm (erste Schicht ab 10,0), Bericht `z_ist` 10,020365 |
+
+In M2–M4 sind drei Filamente geladen, es drucken zwei; das dritte steht weder in `slice_info.config` noch in
+`duesen_je_filament`.
+
+### Teil 2 (Lauf 51863820706): gemischte Größen, Prozess 0,20 mm, `--machine` 0,4-Variante
+
+Geprüft: `multi_nozzle_diameter_mode` in `slice_info.config`, `group_id` je Filament zeigt auf eine `<nozzle>` des
+Plans mit der geplanten Größe, keine Düse doppelt, Schichthöhen je Werkzeug aus dem G-Code (ohne Brücken, Turm,
+Stützen) im Fenster 0,2–0,7 × Düse und häufigste Höhe wie erwartet.
+
+| Fall | H3C | P3C | H2D | H2D Pro |
+|---|---|---|---|---|
+| 0,4 + 0,6 | 0,2 / 0,3 mm | 0,2 / 0,3 | 0,2 / 0,3 | 0,2 / 0,3 |
+| 0,4 + 0,6 mit Bambus Original-Regelsatz (`--resources`, ohne Patch 0001) | – | – | 0,2 / 0,3 | 0,2 / 0,3 |
+| 0,4 + 0,2 | 0,2 / 0,1 | 0,2 / 0,1 | 0,2 / 0,1 | 0,2 / 0,1 |
+| 0,4 + 0,6 + 0,2 auf Platz 0 / 2 / 5 | 0,2 / 0,3 / 0,1; Düsen 0, 2, 5 | ebenso | – | – |
+| `"schichthoehe": 0.24`, 0,4 + 0,6 | 0,24 / 0,36 | 0,24 / 0,36 | 0,24 / 0,36 | 0,24 / 0,36 |
+| Feinbereich `"auto"` (Sockel 0,4, Aufsatz 0,2 bei Z 10–14) | aktiv, Z 10–14, Feinschicht 0,08: 0,2-Düse druckt 0,04 | ebenso | ebenso | ebenso |
+| Feinbereich 0,08 als Zahl | 0,2-Düse 0,04 im Bereich | ebenso | ebenso | ebenso |
+| Plan [3, 1, 4] mit 0,4 / 0,4 / 0,6 | Exit 0; Bambu tauscht die gleich großen Werkzeuge (F1 → 1, F2 → 3), Hinweis | ebenso | – | – |
+| zwei Filamente auf einem Werkzeug | Exit 6 | Exit 6 | – | – |
+| 0,4-Filamentprofil auf 0,6-Düse | Exit 6 | Exit 6 | Exit 6 | Exit 6 |
+
+X2D `mehrdurchmesser`: Exit 6 (kein Regelsatz). H2D mit `auto_spuelen` im Plan: Exit 6.
+Gleiche Größe mit Plan an H2D, H2D Pro, X2D: [0, 1] → Düsen 0, 1 (`filament_maps` „1 2“), [1, 0] → 1, 0 („2 1“).
+
+### Tabelle je Modell
+
+| Modell | gleiche Größe | gemischte Größe | eigene Schichthöhe je Düse | Feinbereich |
+|---|---|---|---|---|
+| H2C | ja, mit Plan (`je_filament`, `auto_spuelen`; pp3/pp4) | ja, `mehrdurchmesser` mit Patch 0001 + 0002 (pp4) | ja (Bambus Zusammenfassen der Schichten, pp4) | ja, Zahl oder `auto` (pp4) |
+| H2D | ja: ohne Plan (Bambu verteilt, pp5), **neu** mit Plan feste Seite je Filament | **neu** ja, `mehrdurchmesser` links ≠ rechts; läuft mit Bambus Original-Regelsatz | ja (belegt 0,2/0,3, 0,2/0,1, 0,24/0,36) | ja (belegt `auto` und Zahl) |
+| H2D Pro | wie H2D | wie H2D | wie H2D | wie H2D |
+| X2D | ja: ohne Plan, **neu** mit Plan feste Seite | **nein**, Exit 6: Bambu führt das Modell nicht im Regelsatz; ginge nur mit einem Patch wie 0001 (nicht gebaut, Bambu nennt keine Werte für das Modell) | – | – |
+| H3C | ja (pp6: Plan oder ohne Plan wie Bambu-CLI) | **neu** ja, ohne Patch; ein Filament je Werkzeug | ja (belegt 0,2/0,3/0,1, 0,24/0,36) | ja (belegt `auto` und Zahl) |
+| P3C | wie H3C | wie H3C | wie H3C | wie H3C |
+
+„Ohne Patch“ heißt genau: kein neuer Patch, und für H2D/H2D Pro reicht Bambus Originaldatei
+`multi_nozzle_rules.json` (Fälle `D_H2D_mix_originalregeln`, `D_H2DP_mix_originalregeln`). Das Programm selbst ist
+weiter mit Patch 0001/0002 gebaut; 0002 ändert nur den Rückfall ohne `filament_diameter_map`, der hier nicht läuft.
+Gegen das unveränderte Bambu Studio (`voll`) ist der Fall nicht gegengeprüft.
+
+## Befunde und Offenes
+
+- **Am Drucker ist nichts geprüft** (Liste unten).
+- **Befund (nicht geändert, wie pp7):** Steht im Düsenplan ein Filament, das im Druck nicht vorkommt, meldet Bambus
+  Gruppierung dafür Düse 0, und die Planprüfung nach dem Slicen endet am H2C mit Exit 6 („Bambu wählte Düse 0 …“),
+  wenn das Filament laut Plan auf einer anderen Seite liegt (Lauf 51861187349, Fälle M2–M4 am H2C). pp8 prüft **nur
+  bei einem Wechsel-Ereignis** bloß die druckenden Filamente; ohne Ereignis bleibt das Verhalten wie pp7, damit sich
+  ohne neue Argumente nichts ändert. Sinnvoll wäre, das allgemein zu lockern – eigener Auftrag.
+- Mehrdurchmesser an H3C/P3C: nur ein Filament je Werkzeug. Mehrere Farben am AMS-Werkzeug plus eine andere
+  Düsengröße bräuchte `extruder_ams_count` (AMS-Angabe), das `printpi-slicer` nicht setzt (schon bei pp6 offen).
+- Filamentwechsel je Schicht im Mehrdurchmesser-Modus bleibt abgewiesen (im Kern abgeschaltet).
+- Filamentwechsel je Schicht mit Filamentweiche + `auto_spuelen` bleibt abgewiesen; mit Filamentweiche und
+  `je_filament` ist der Fall nicht durch einen Probefall belegt.
+- Wechsel-Ereignisse an Objekten mit eigenem Stützfilament: die Prüfung zählt nur die beteiligten Filamente
+  (Objektfilament und Wechsel-Filamente); kein Probefall.
+- `nozzle_volume_type` (High Flow, TPU285) im Mehrdurchmesser-Modus an H3C/P3C/H2D: nicht durch einen Probefall belegt.
+- Düsenplan an H2D/H2D Pro/X2D: `extruder_nozzle_slot` usw. werden wie am H2C gesetzt; belegt ist das Ergebnis
+  (`group_id`, `filament_maps`), nicht jede einzelne Einstellung.
+- Echte Studio-Dateien fehlen weiter (alle Probe-Dateien sind selbst erzeugt), wie bei pp7.
+- Die pp6-Probe hat zwei Sollwerte gewechselt (`…_mehrdurchmesser_seit_pp8`, `H2D_plan_seit_pp8`: Exit 0 statt 6).
 
 ## Am Gerät zu prüfen (nichts davon ist getestet)
 

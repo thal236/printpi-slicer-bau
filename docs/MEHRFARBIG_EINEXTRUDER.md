@@ -70,7 +70,7 @@ printpi-slicer --profile-dir resources/profiles/BBL \
   - `filament_colour`, `filament_multi_colour`, `filament_colour_type` (Platzhalterfarben),
   - `flush_volumes_vector` (140 je Filament ein/aus), `flush_volumes_matrix` (n × n, 280 mm³ je Wechsel,
     0 auf der Diagonale), `flush_multiplier` 1.
-- **Kein `--duesen`** bei X1C, P1S, A1 (und H2D): der Düsenplan ist nur für den H2C (Exit 6 sonst).
+- **Kein `--duesen`** bei X1C, P1S, A1 (und H2D): der Düsenplan ist nur für den H2C (Exit 6 sonst). Seit pp8 geht der Düsenplan auch an H2D, H2D Pro und X2D (feste Seite je Filament, `docs/PP8.md`).
 - Teil → Filament wie bisher in der 3MF: `Metadata/model_settings.config`, `<metadata key="extruder" value="2"/>` am
   Objekt oder Teil (1-basiert). Gemalte Mehrfarb-Flächen (`mmu_segmentation`) gehen ebenso.
 - **Keine** 3MF-Projektwerte nötig (`project_settings.config` wird nicht gelesen; `filament_map` u. ä. dort
