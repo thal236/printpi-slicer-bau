@@ -66,9 +66,15 @@ zu Bambu Lab.
   `orca/hersteller.txt`), gebaut wird nur über `.github/workflows/orca.yml`. Der Bambu-Bau ist davon unberührt; der
   Vorschau-Renderer `schlank/vorschau.cpp` wird unverändert mitbenutzt.
 - Gleiche Aufrufform und Exitcodes wie `schlank`. Unterschiede für printpi: `--profile-dir` ist der Ordner des
-  Herstellers, Profilnamen von OrcaSlicer, `--koepfe` statt `--duesen`, Vorschaubild auch im G-Code.
+  Herstellers, Profilnamen von OrcaSlicer, `--koepfe` statt `--duesen` (Druckkopf je Filament am U1), Vorschaubild
+  auch im G-Code, Filamentfarben für die Spülmengen als `filament_colour` in der `--process`-Datei.
+- Stand 25.12.2026 (Lauf 51849762801): baut für arm64 ohne Fenster und Netz; alle neun Probe-Drucker slicen ein- und
+  zweifarbig, U1 auch vierfarbig. Einfarbig ist der G-Code Befehl für Befehl gleich dem amtlichen OrcaSlicer v2.5.4
+  (AppImage aarch64 als Referenz, Prüfsumme in `orca/referenz.txt`), mehrfarbig bei gleichen Filamentfarben ebenso.
+  Programm 49 MB, Paket 14 MB. Speicher: Würfel 47 MB, mittleres Modell rund 205 MB, großes Modell rund 780 MB
+  (Ziel 600 MB verfehlt).
 - Paket `printpi-slicer-v2.5.4-pp1-orca-arm64.tar.xz` nur als Artefakt des Laufs, kein Release.
-- Bericht mit Belegen, Vergleich gegen das amtliche OrcaSlicer und Messwerten: `docs/ORCA_BERICHT.md`.
+- Bericht mit Belegen, Vergleichstabelle, Messwerten, Pflege und Änderungen für printpi: `docs/ORCA_BERICHT.md`.
   **An keinem Drucker getestet.**
 
 ### Lizenz und Quelltext der Variante `orca` (AGPL-3.0)

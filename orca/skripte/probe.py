@@ -7,13 +7,17 @@ Aufruf: probe.py --programm <printpi-slicer> --resources <resources> --modelle <
 Je Drucker aus faelle.json:
   wuerfel       Würfel 20 mm, einfarbig. Dreimal: printpi-slicer mit Profilnamen (prüft das Auflösen der Vererbung),
                 printpi-slicer mit flachen Profilen, Referenz (amtliches OrcaSlicer-CLI) mit denselben flachen Profilen.
-  farben2       zwei Würfel, zwei Filamente (Mehrfarbig-Versuch), printpi-slicer und Referenz.
-Drucker mit mehreren Köpfen (Snapmaker U1) zusätzlich: farben4, farben4 mit --koepfe 4,3,2,1 und Fehlerfälle.
-Messung (Speicher, Zeit) für die Drucker unter "messen": wuerfel, mittel, gross (mit Baumstützen).
+                Lehnt die Referenz ein Profil wegen eines Wertebereichs ab, beide noch einmal mit dem Grenzwert.
+  farben2       zwei Würfel, zwei Filamente, 3MF ohne Platte (unser Programm ordnet an) – nur printpi-slicer.
+  farben2p      dasselbe mit Lage aus der Datei und fester Turm-Position – printpi-slicer und Referenz. Weicht es ab,
+                Gegenprobe: unser Programm mit den Filamentfarben der Referenz (Spülmengen hängen an den Farben).
+Drucker mit mehreren Köpfen (Snapmaker U1) zusätzlich: farben4, farben4p, --koepfe 4,3,2,1, --koepfe 3,1, einfarbig
+auf Kopf 3 und Fehlerfälle. Messung (Speicher, Zeit) für die Drucker unter "messen": wuerfel, mittel, gross (Baumstützen).
 
 Vergleich inhaltlich: Schichten, Filament, Druckzeit, Temperaturbefehle, Start- und Endcode, Werkzeugwechsel, dazu
 die Zahl abweichender Befehlszeilen (ohne Kommentare). Ergebnis: <aus>/bericht.md und <aus>/ergebnis.json.
-Exit 1, wenn ein Pflichtfall (einfarbiger Würfel je Drucker, Fehlerfälle) nicht das erwartete Ergebnis hat.
+Exit 1, wenn ein Pflichtfall nicht das erwartete Ergebnis hat: einfarbiger Würfel je Drucker slict, G-Code mit
+Profilnamen = mit flachen Profilen, einfarbig identisch mit der Referenz (wenn sie G-Code liefert), Exitcodes der Fehlerfälle.
 """
 import argparse
 import base64
