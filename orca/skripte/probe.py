@@ -173,7 +173,7 @@ WERKZEUG = re.compile(r'^T(\d+)\s*$')
 def auswerten(text):
     w = {'schichten': 0, 'zeit': None, 'filament_mm': None, 'filament_g': None, 'temperaturen': [], 'werkzeuge': [],
          'befehle': [], 'start': [], 'ende': [], 'e_summe': 0.0, 'vorschau': [], 'turm': False, 'objekt_werkzeug': {},
-         'geheizt': set()}
+         'geheizt': set(), 'einstellungen': {}}
     aktuell = None
     zeilen = text.splitlines()
     erste_schicht = None
@@ -205,6 +205,9 @@ def auswerten(text):
             m = re.match(r';\s*(?:total )?filament used \[g\]\s*=\s*(.+)', z)
             if m:
                 w['filament_g'] = summe(m.group(1))
+            m = re.match(r'; ([a-z][a-z0-9_]+) = (.*)$', z)
+            if m:
+                w['einstellungen'][m.group(1)] = m.group(2)
             m = re.match(r';\s*(thumbnail(?:_\w+)?) begin (\d+)x(\d+) (\d+)', z)
             if m:
                 w['vorschau'].append((m.group(1), int(m.group(2)), int(m.group(3)), nr))
@@ -400,6 +403,11 @@ def vergleichszeile(titel, u, r_text, rc_u, rc_r, log_r):
     zeile.update(z)
     zeile['urteil'] = urteil
     if urteil != 'identisch':
+        # Einstellungen, die die Programme in den G-Code schreiben (Kommentarzeilen „; schlüssel = wert“) und die sich unterscheiden
+        eu, er = u['einstellungen'], r['einstellungen']
+        zeile['einstellungen'] = [f'{k}: printpi `{eu.get(k, "(fehlt)")[:90]}` / Referenz `{er.get(k, "(fehlt)")[:90]}`'
+                                  for k in sorted(set(eu) | set(er)) if eu.get(k) != er.get(k)][:30]
+        zeile['einstellungen_anzahl'] = (len(eu), len(er))
         ohne = lambda liste: [x for x in liste if not x.startswith('M73')]  # Fortschrittsanzeige folgt nur aus der Zeit
         zeile['diff'] = [x for x in difflib.unified_diff(ohne(r['befehle']), ohne(u['befehle']), 'referenz', 'printpi', lineterm='', n=0)][:40]
     return zeile
@@ -530,7 +538,11 @@ for dr in FAELLE['drucker']:
         else:
             e['log'] = log_ende(f'{o}/{name}.log', 6)
         if ref_da and mit_ref:
-            rc_r, _, _ = referenz(f'{o}/maschine.json', pz, fl, f'{o}/ref_{name}', modell, f'{o}/ref_{name}.log')
+            # Gleiche Lage für beide: das amtliche CLI übernimmt die Lage aus der 3MF ohne Platte unverändert, verschiebt
+            # aber eine 3MF mit Platte um den halben Unterschied der Bettgröße (Läufe 51842360538 und 51844692513).
+            # printpi-slicer ordnet eine 3MF ohne Platte neu an und übernimmt die Lage nur mit Platte. Darum bekommt die
+            # Referenz dieselbe Geometrie ohne Plattenblock.
+            rc_r, _, _ = referenz(f'{o}/maschine.json', pz, fl, f'{o}/ref_{name}', modell.replace('p.3mf', '.3mf'), f'{o}/ref_{name}.log')
             e['ref_exit'] = rc_r
             rt = gcode_aus(f'{o}/ref_{name}/aus.gcode.3mf') or gcode_aus(f'{o}/ref_{name}/plate_1.gcode')
             if rt:
@@ -541,7 +553,8 @@ for dr in FAELLE['drucker']:
     # 4) Fehlerfälle (nur am ersten Drucker mit mehreren Köpfen und am ersten mit einem Kopf)
     def fehlerfall(titel, erwartet, *args):
         rc, _, _ = starte([A.programm] + list(args), f'{o}/fehler.log', 300)
-        ERG['fehler'].append({'fall': f'{kurz} {titel}', 'exit': rc, 'erwartet': erwartet, 'meldung': log_ende(f'{o}/fehler.log', 1)})
+        meld = [x for x in open(f'{o}/fehler.log', encoding='utf-8', errors='replace').read().splitlines() if x.startswith('FEHLER')]
+        ERG['fehler'].append({'fall': f'{kurz} {titel}', 'exit': rc, 'erwartet': erwartet, 'meldung': meld[-1] if meld else log_ende(f'{o}/fehler.log', 1)})
         if rc != erwartet:
             PFLICHT_FEHLER.append(f'{kurz} {titel}: Exit {rc}, erwartet {erwartet}')
 
@@ -636,7 +649,12 @@ for z in ERG['vergleich']:
 B.append('')
 for z in ERG['vergleich']:
     if z.get('diff'):
-        B += [f'<details><summary>Anfang des Unterschieds: {z["fall"]}</summary>', '', '```diff'] + z['diff'] + ['```', '', '</details>', '']
+        B += [f'<details><summary>Anfang des Unterschieds: {z["fall"]}</summary>', '']
+        if 'einstellungen' in z:
+            B += [f'Einstellungen im G-Code (printpi {z["einstellungen_anzahl"][0]}, Referenz {z["einstellungen_anzahl"][1]} Zeilen), verschieden:', '']
+            B += [f'- {x}' for x in z['einstellungen']] or ['- keine']
+            B.append('')
+        B += ['```diff'] + z['diff'] + ['```', '', '</details>', '']
 for titel, text in ERG['referenz_log'].items():
     B += [f'<details><summary>Referenz ohne G-Code: {titel} (Ende des Protokolls)</summary>', '', '```', text, '```', '', '</details>', '']
 
