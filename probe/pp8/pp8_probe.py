@@ -240,7 +240,7 @@ def fall(name, erwartung, ok, ist):
     ist = str(ist).replace("|", "/").replace("\n", " ")
     ZEILEN.append(f"| {name} | {erwartung} | {ist} | {urteil} |")
     ERGEBNISSE.append({"fall": name, "erwartung": erwartung, "ist": ist, "urteil": urteil})
-    print(f"== {name}: {urteil} – {ist}", flush=True)
+    print(f"== {name}: {urteil} – [{erwartung}] {ist}", flush=True)
 
 
 def grund(e):
