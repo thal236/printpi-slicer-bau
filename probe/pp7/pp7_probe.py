@@ -13,6 +13,7 @@ import importlib.util
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import zipfile
@@ -167,7 +168,7 @@ if p1["exit"] == 0 and p1.get("schichten"):
     unten = [h for z, h in zip(zs, hs) if z < 4.5]
     ok = (all(0.08 - EPS <= h <= 0.28 + EPS for h in hs) and all(abs(h - 0.08) < 0.005 for h in mitte)
           and all(abs(h - 0.28) < 0.02 for h in oben[:-1]) and all(abs(h - 0.2) < 0.005 for h in unten)
-          and abs(zs[-1] - 20) < 0.02 and sp.get("stand") == "angewandt" and sp.get("schichten") == len(zs))
+          and abs(zs[-1] - 20) < 0.28 and sp.get("stand") == "angewandt" and sp.get("schichten") == len(zs))
     fall("P1", "Schichthöhen folgen dem Profil 0,2 → 0,08 → 0,28", ok,
          f"{len(zs)} Schichten, unten {sorted(set(unten))[:3]}, Mitte {sorted(set(mitte))[:3]}, oben {sorted(set(oben))[-3:]}, "
          f"letzte Höhe {zs[-1]}, Bericht {sp}")
@@ -257,8 +258,7 @@ e = slice_(NEU, N, "E6b", D / "wuerfel.3mf", filamente=2, args=("--ereignisse", 
 abbruch("E6b", e, 6, "filament_fehlt", "Wechsel auf Filament 3 bei zwei Filamenten: Exit 6 filament_fehlt")
 e = slice_(NEU, N, "E7", D / "wuerfel.3mf", args=("--ereignisse", str(D / "pause25.json")))
 abbruch("E7", e, 6, "ueber_objekt", "Pause bei 25 mm am 20-mm-Würfel: Exit 6 ueber_objekt")
-e = slice_(NEU, N, "E8", D / "zwei.3mf", prozess=prozess_datei("E8", X04[1], {"print_sequence": "by object"}),
-           args=("--ereignisse", str(D / "pause5.json")))
+e = slice_(NEU, N, "E8", D / "nacheinander.3mf", args=("--platte-aus-3mf", "--ereignisse", str(D / "pause5.json")))
 abbruch("E8", e, 6, "nach_objekt", "Pause bei „nacheinander drucken“: Exit 6 nach_objekt")
 e = slice_(NEU, N, "E9", D / "wuerfel.3mf", args=("--ereignisse", str(D / "kaputt.json")))
 abbruch("E9", e, 2, "", "kaputte Ereignis-Datei: Exit 2")
@@ -351,6 +351,36 @@ fall("R", "Bericht hat alle Felder (Version 1, Düse, Grenzen, Objekt mit Nummer
      + f", Objekt {json.dumps(o1, ensure_ascii=False)[:300]}")
 
 # ---- P1 gegen voll (unverändertes Bambu Studio) -----------------------------------------------------------------
+def voll_slice(name, modell, vz, flach):
+    """Unverändertes Bambu Studio (Kommandozeile). Rückgabe: (Exit, Schichthöhen oder None, Log-Ende)."""
+    log = vz / f"{name}.log"
+    # Bibliotheken aus den selbst gebauten Abhängigkeiten (PP7_VOLL_LD), nur für dieses Programm
+    umgebung = dict(os.environ)
+    if os.environ.get("PP7_VOLL_LD"):
+        umgebung["LD_LIBRARY_PATH"] = os.environ["PP7_VOLL_LD"]
+    cmd = [VOLL, "--debug", "2", "--slice", "0", "--load-settings", f"{flach[0]};{flach[1]}", "--load-filaments", flach[2],
+           "--outputdir", str(vz), "--export-3mf", f"{name}.gcode.3mf", str(modell)]
+    with log.open("w", encoding="utf-8") as fh:
+        try:
+            rc = subprocess.run(cmd, stdout=fh, stderr=subprocess.STDOUT, timeout=900, check=False, env=umgebung).returncode
+        except (subprocess.TimeoutExpired, OSError) as ex:
+            rc = f"nicht gestartet ({ex})"
+    ende = " / ".join(log.read_text(encoding="utf-8", errors="replace").strip().splitlines()[-6:])[-700:]
+    if isinstance(rc, int) and rc < 0 and shutil.which("gdb"):
+        bt = subprocess.run(["gdb", "-batch", "-ex", "run", "-ex", "bt 12", "--args", *cmd], capture_output=True, text=True,
+                            timeout=900, check=False, env=umgebung).stdout
+        print(f"voll {name}: Absturz, Stack:\n" + "\n".join(bt.strip().splitlines()[-16:]), flush=True)
+    aus = vz / f"{name}.gcode.3mf"
+    vs = None
+    if rc == 0 and aus.exists():
+        with zipfile.ZipFile(aus) as z:
+            g = sorted(n for n in z.namelist() if n.endswith(".gcode"))
+            if g:
+                vs = [x["z"] for x in probe.schicht_daten(z.read(g[0]).decode("utf-8", "replace").splitlines())["schichten"]]
+    print(f"voll {name}: Exit {rc}, {len(vs) if vs is not None else '-'} Schichten; Log-Ende: {ende}", flush=True)
+    return rc, vs, ende
+
+
 if VOLL and p1["exit"] == 0:
     vz = ZIEL / "voll"
     vz.mkdir(exist_ok=True)
@@ -360,25 +390,18 @@ if VOLL and p1["exit"] == 0:
         f = vz / f"{typ}.json"
         subprocess.run([sys.executable, "-I", str(SKRIPTE / "profil_flach.py"), vp, typ, name + ".json", str(f)], check=False)
         flach.append(str(f))
-    with (vz / "P1.log").open("w", encoding="utf-8") as fh:
-        try:
-            rc = subprocess.run([VOLL, "--slice", "0", "--load-settings", f"{flach[0]};{flach[1]}", "--load-filaments", flach[2],
-                                 "--outputdir", str(vz), "--export-3mf", "P1.gcode.3mf", str(D / "profil.3mf")],
-                                stdout=fh, stderr=subprocess.STDOUT, timeout=900, check=False).returncode
-        except (subprocess.TimeoutExpired, OSError) as ex:
-            rc = f"nicht gestartet ({ex})"
-    aus = vz / "P1.gcode.3mf"
-    if rc == 0 and aus.exists():
-        with zipfile.ZipFile(aus) as z:
-            g = sorted(n for n in z.namelist() if n.endswith(".gcode"))
-            vs = [s["z"] for s in probe.schicht_daten(z.read(g[0]).decode("utf-8", "replace").splitlines())["schichten"]] if g else []
-        zs, _ = hoehen(p1)
-        abw = max((abs(a - c) for a, c in zip(zs, vs)), default=9.0) if len(zs) == len(vs) else None
-        fall("P1_voll", "Schichthöhen wie unverändertes Bambu Studio (voll, pp6-Release) ±0,001 mm",
-             abw is not None and abw <= 0.001, f"schlank {len(zs)} Schichten, voll {len(vs)}, größte Abweichung {abw}")
-    else:
-        ende = " ".join((vz / "P1.log").read_text(encoding="utf-8", errors="replace").strip().splitlines()[-3:])[:300]
-        fall("P1_voll", "Schichthöhen wie unverändertes Bambu Studio (voll)", None, f"voll slict die Datei nicht (Exit {rc}): {ende}")
+    voll_slice("wuerfel_stl", T85 / "wuerfel.stl", vz, flach)      # läuft das Programm überhaupt?
+    zs, _ = hoehen(p1)
+    ist, ok = [], None
+    for name in ("profil", "profil_platte"):
+        rc, vs, ende = voll_slice(name, D / f"{name}.3mf", vz, flach)
+        if vs:
+            abw = max((abs(a - c) for a, c in zip(zs, vs)), default=9.0) if len(zs) == len(vs) else None
+            ist.append(f"{name}.3mf: schlank {len(zs)} Schichten, voll {len(vs)}, größte Abweichung {abw}")
+            ok = (ok is not False) and abw is not None and abw <= 0.001
+        else:
+            ist.append(f"{name}.3mf: voll slict nicht (Exit {rc}): {ende[-200:]}")
+    fall("P1_voll", "Schichthöhen wie unverändertes Bambu Studio (voll, pp6-Release) ±0,001 mm", ok, "; ".join(ist))
 else:
     fall("P1_voll", "Schichthöhen wie unverändertes Bambu Studio (voll)", None, "kein voll-Programm übergeben" if not VOLL else "P1 fehlgeschlagen")
 

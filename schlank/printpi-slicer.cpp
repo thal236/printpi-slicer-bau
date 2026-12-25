@@ -1110,7 +1110,7 @@ std::string belege_ereignisse(const std::string &gcode_pfad, const Print &print,
         }
         if (ok) {
             ej[i]["stand"]   = printpi::ANGEWANDT;
-            ej[i]["z_ist"]   = z_ist;
+            ej[i]["z_ist"]   = std::round(z_ist * 1e6) / 1e6; // ohne Rechenrest (9.999999999999996)
             ej[i]["schicht"] = schicht;
             ej[i].erase("grund");
             boost::nowide::cerr << "Ereignis " << ereignis_typ(it.type) << ": Soll " << mm(it.print_z) << " mm, Ist " << mm(z_ist)

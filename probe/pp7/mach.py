@@ -113,6 +113,7 @@ def alle(ordner):
     schreibe(o / "wuerfel.3mf", [WUERFEL])
     schreibe(o / "bereich.3mf", [(20, 20, 40, 118, 118, 1)], bereiche={1: [(10, 20, {"layer_height": "0.1"})]})
     schreibe(o / "profil.3mf", [WUERFEL], profile={1: PROFIL})
+    schreibe(o / "profil_platte.3mf", [WUERFEL], profile={1: PROFIL}, platten=[{"objekte": [1]}])
     schreibe(o / "pause_in_datei.3mf", [WUERFEL], ereignisse={1: [(5.0, "PausePrint", 1, "")]})
     schreibe(o / "zwei.3mf", [(20, 20, 20, 50, 118, 1), (20, 20, 20, 190, 118, 1)])
     schreibe(o / "nacheinander.3mf", [(20, 20, 20, 50, 118, 1), (20, 20, 20, 190, 118, 1)],
