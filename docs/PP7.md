@@ -192,7 +192,8 @@ Beobachtungen aus den Läufen:
   (Signal 11, in einer Zeichenketten-Zuweisung; die Dateien haben keine Projekt-Einstellungen). Mit einer Projektdatei,
   die es selbst geschrieben hat, slict es. `printpi-slicer` slict beide.
 - Zwei Würfel ohne Platte mit „nacheinander“ in der Prozessdatei scheitern schon am Anordnen (Exit 5 „passen nicht
-  auf das Bett“, 1 von 2). Das ist älter als pp7 und nicht Teil dieses Auftrags.
+  auf das Bett“, 1 von 2; Lauf 51848182754, Fall E8). Der Code zum Anordnen ist in pp7 unverändert; mit pp6 wurde der
+  Fall nicht gegengeprüft. Nicht Teil dieses Auftrags.
 - Unter den entfernten Schlüsseln des Prozessprofils steht auch `pre_start_fan_time`, das aus Bambus eigenem Profil
   stammt (bisher nur als Hinweis auf stderr sichtbar).
 
