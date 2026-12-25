@@ -172,7 +172,9 @@ WERKZEUG = re.compile(r'^T(\d+)\s*$')
 
 def auswerten(text):
     w = {'schichten': 0, 'zeit': None, 'filament_mm': None, 'filament_g': None, 'temperaturen': [], 'werkzeuge': [],
-         'befehle': [], 'start': [], 'ende': [], 'e_summe': 0.0, 'vorschau': []}
+         'befehle': [], 'start': [], 'ende': [], 'e_summe': 0.0, 'vorschau': [], 'turm': False, 'objekt_werkzeug': {},
+         'geheizt': set()}
+    aktuell = None
     zeilen = text.splitlines()
     erste_schicht = None
     letzte_custom = None
@@ -189,6 +191,11 @@ def auswerten(text):
                     erste_schicht = len(w['befehle'])
             elif z.startswith(';TYPE:Custom') or z.startswith('; FEATURE: Custom'):
                 letzte_custom = len(w['befehle'])
+            elif z.startswith(';TYPE:Prime tower') or z.startswith('; FEATURE: Prime tower'):
+                w['turm'] = True
+            m = re.match(r'; printing object (.+?) id:\d+', z)
+            if m and erste_schicht is not None:
+                w['objekt_werkzeug'].setdefault(m.group(1), set()).add(aktuell)
             m = re.match(r';\s*(?:model printing time|estimated printing time \(normal mode\))\s*[:=]\s*(.+?)(?:;|$)', z)
             if m and w['zeit'] is None:
                 w['zeit'] = dauer(m.group(1))
@@ -208,9 +215,16 @@ def auswerten(text):
         w['befehle'].append(b)
         if TEMP.match(b):
             w['temperaturen'].append(b)
+            m = re.match(r'M10[49]\b(?=.*\bS([\d.]+))(?=.*\bT(\d+))', b)
+            if m and float(m.group(1)) > 0:
+                w['geheizt'].add(int(m.group(2)))
         m = WERKZEUG.match(b)
         if m:
             w['werkzeuge'].append(int(m.group(1)))
+            aktuell = int(m.group(1))
+        m = re.match(r'EXCLUDE_OBJECT_START NAME=(\S+?)(?:_id_\d+_copy_\d+)?$', b)
+        if m and erste_schicht is not None:
+            w['objekt_werkzeug'].setdefault(m.group(1), set()).add(aktuell)
         teile = b.split()
         c = teile[0].upper()
         if c == 'M82':
@@ -264,6 +278,13 @@ def startbefehl(u):
     return u['start'][0][:170] if u['start'] else ''
 
 
+def objekt_text(w):
+    def t(x):
+        return '?' if x is None else f'T{x}'
+    return ', '.join(f'{o}:{"+".join(t(x) for x in sorted(v, key=lambda y: -1 if y is None else y))}'
+                     for o, v in sorted(w['objekt_werkzeug'].items())) or '–'
+
+
 def werkzeug_text(liste):
     if not liste:
         return 'keine'
@@ -291,6 +312,7 @@ def vergleiche(u, r):
         'start': (len(u['start']), len(r['start']), u['start'] == r['start']),
         'ende': (len(u['ende']), len(r['ende']), u['ende'] == r['ende']),
         'werkzeuge': (werkzeug_text(u['werkzeuge']), werkzeug_text(r['werkzeuge']), u['werkzeuge'] == r['werkzeuge']),
+        'turm': ('ja' if u['turm'] else 'nein', 'ja' if r['turm'] else 'nein', u['turm'] == r['turm']),
         'abweichende_zeilen': d,
     }
     if d == 0:
@@ -378,7 +400,8 @@ def vergleichszeile(titel, u, r_text, rc_u, rc_r, log_r):
     zeile.update(z)
     zeile['urteil'] = urteil
     if urteil != 'identisch':
-        zeile['diff'] = [x for x in difflib.unified_diff(r['befehle'], u['befehle'], 'referenz', 'printpi', lineterm='', n=0)][:40]
+        ohne = lambda liste: [x for x in liste if not x.startswith('M73')]  # Fortschrittsanzeige folgt nur aus der Zeit
+        zeile['diff'] = [x for x in difflib.unified_diff(ohne(r['befehle']), ohne(u['befehle']), 'referenz', 'printpi', lineterm='', n=0)][:40]
     return zeile
 
 
@@ -466,14 +489,20 @@ for dr in FAELLE['drucker']:
                                                     auswerten(tg) if tg else None, rt, rc_g, rc_r2, f'{o}/ref_grenze.log'))
 
     # 3) Mehrfarbig: 2 Filamente (alle Drucker), 4 Filamente und Kopfzuordnung (Drucker mit mehreren Köpfen)
-    versuche = [('farben2', 2, [])]
+    # farbenN: 3MF ohne Platte (unser Programm ordnet an, Turm an Orcas Vorgabe-Stelle) – nur unser Programm.
+    # farbenNp: 3MF mit Platte (Lage aus der Datei) und fester Turm-Position für beide Programme – Vergleich mit der Referenz.
+    schreibe_flach(her, 'process', prozess, f'{o}/prozess_turm.json', {'wipe_tower_x': ['170'], 'wipe_tower_y': ['150']})
+    versuche = [('farben2', 2, [], 'farben2.3mf', False), ('farben2p', 2, [], 'farben2p.3mf', True)]
     if dr.get('koepfe', 1) >= 4:
-        versuche += [('farben4', 4, []), ('farben4_koepfe4321', 4, ['--koepfe', '4,3,2,1']),
-                     ('farben2_koepfe31', 2, ['--koepfe', '3,1']), ('wuerfel_kopf3', 1, ['--koepfe', '3'])]
-    for name, n, extra in versuche:
-        modell = os.path.join(A.modelle, f'farben{n}.3mf' if n > 1 else 'wuerfel.stl')
+        versuche += [('farben4', 4, [], 'farben4.3mf', False), ('farben4p', 4, [], 'farben4p.3mf', True),
+                     ('farben4_koepfe4321', 4, ['--koepfe', '4,3,2,1'], 'farben4.3mf', False),
+                     ('farben2_koepfe31', 2, ['--koepfe', '3,1'], 'farben2.3mf', False),
+                     ('wuerfel_kopf3', 1, ['--koepfe', '3'], 'wuerfel.stl', False)]
+    for name, n, extra, mdatei, mit_ref in versuche:
+        modell = os.path.join(A.modelle, mdatei)
         fl = [f'{o}/filament.json'] * n
-        rc, mb, sek = unser(pdir, f'{o}/maschine.json', f'{o}/prozess.json', fl, f'{o}/{name}.gcode.3mf', modell, f'{o}/{name}.log', extra)
+        pz = f'{o}/prozess_turm.json' if mit_ref else f'{o}/prozess.json'
+        rc, mb, sek = unser(pdir, f'{o}/maschine.json', pz, fl, f'{o}/{name}.gcode.3mf', modell, f'{o}/{name}.log', extra)
         t = gcode_aus(f'{o}/{name}.gcode.3mf')
         u = auswerten(t) if t else None
         if t:
@@ -484,13 +513,14 @@ for dr in FAELLE['drucker']:
         e['koepfe'] = m.group(1) if m else ''
         if u:
             e.update({'schichten': u['schichten'], 'werkzeuge': werkzeug_text(u['werkzeuge']), 'zeit': u['zeit'],
-                      'startbefehl': startbefehl(u), 'hinweise': re.findall(r'^Hinweis: (.+)$', logtext, re.M),
+                      'objekte': objekt_text(u), 'geheizt': ', '.join(f'T{x}' for x in sorted(u['geheizt'])) or '–',
+                      'hinweise': re.findall(r'^Hinweis: (.+)$', logtext, re.M),
                       'filament_mm': u['filament_mm'], 'erstes_werkzeug': u['werkzeuge'][0] if u['werkzeuge'] else None,
                       'turm': bool(re.search(r'^Turm: ', logtext, re.M))})
         else:
             e['log'] = log_ende(f'{o}/{name}.log', 6)
-        if ref_da and not extra:
-            rc_r, _, _ = referenz(f'{o}/maschine.json', f'{o}/prozess.json', fl, f'{o}/ref_{name}', modell, f'{o}/ref_{name}.log')
+        if ref_da and mit_ref:
+            rc_r, _, _ = referenz(f'{o}/maschine.json', pz, fl, f'{o}/ref_{name}', modell, f'{o}/ref_{name}.log')
             e['ref_exit'] = rc_r
             rt = gcode_aus(f'{o}/ref_{name}/aus.gcode.3mf') or gcode_aus(f'{o}/ref_{name}/plate_1.gcode')
             if rt:
@@ -576,8 +606,8 @@ for i in ERG['drucker']:
 B += ['## Vergleich mit der Referenz (gleiche flache Profile, gleiches Modell)', '',
       'Angaben „printpi / Referenz“. Urteil: identisch = alle Befehlszeilen gleich; gleichwertig = Schichten, Filament (±0,5 %), '
       'Zeit (±1 %), Temperaturen, Start-/Endcode und Werkzeugwechsel gleich, aber einzelne Befehlszeilen verschieden; sonst abweichend.', '',
-      '| Fall | Exit | Schichten | Filament mm | Druckzeit s | Temperaturbefehle | Startcode (Zeilen) | Endcode (Zeilen) | Werkzeugwechsel | abweichende Befehlszeilen | Urteil |',
-      '|---|---|---|---|---|---|---|---|---|---|---|']
+      '| Fall | Exit | Schichten | Filament mm | Druckzeit s | Temperaturbefehle | Startcode (Zeilen) | Endcode (Zeilen) | Werkzeugwechsel | Turm | abweichende Befehlszeilen | Urteil |',
+      '|---|---|---|---|---|---|---|---|---|---|---|---|']
 
 
 def paar(v, stellen=None):
@@ -588,10 +618,11 @@ def paar(v, stellen=None):
 
 for z in ERG['vergleich']:
     if 'schichten' not in z:
-        B.append(f'| {z["fall"]} | {z["exit_unser"]} / {z["exit_ref"]} | – | – | – | – | – | – | – | – | {z["urteil"]} |')
+        B.append(f'| {z["fall"]} | {z["exit_unser"]} / {z["exit_ref"]} | – | – | – | – | – | – | – | – | – | {z["urteil"]} |')
         continue
     B.append(f'| {z["fall"]} | {z["exit_unser"]} / {z["exit_ref"]} | {paar(z["schichten"])} | {paar(z["filament_mm"], 2)} | {paar(z["zeit"], 0)} | '
-             f'{paar(z["temperaturen"])} | {paar(z["start"])} | {paar(z["ende"])} | {paar(z["werkzeuge"])} | {z["abweichende_zeilen"]} | {z["urteil"]} |')
+             f'{paar(z["temperaturen"])} | {paar(z["start"])} | {paar(z["ende"])} | {paar(z["werkzeuge"])} | {paar(z["turm"])} | '
+             f'{z["abweichende_zeilen"]} | {z["urteil"]} |')
 B.append('')
 for z in ERG['vergleich']:
     if z.get('diff'):
@@ -599,13 +630,13 @@ for z in ERG['vergleich']:
 for titel, text in ERG['referenz_log'].items():
     B += [f'<details><summary>Referenz ohne G-Code: {titel} (Ende des Protokolls)</summary>', '', '```', text, '```', '', '</details>', '']
 
-B += ['## Mehrfarbig (Würfel n mit Filament n, alle Filamente = Vorgabe-Filament)', '',
-      '| Fall | Option | Exit | Köpfe (Filament->Kopf) | Werkzeugbefehle im G-Code | erster T-Befehl | Schichten | Turm | Druckzeit s | Startbefehl |',
+B += ['## Mehrfarbig (Würfel n mit Filament n, alle Filamente = Vorgabe-Filament; farbenNp = Lage aus der Datei, Turm fest bei x 170 / y 150)', '',
+      '| Fall | Option | Exit | Köpfe (Filament->Kopf) | Werkzeugbefehle im G-Code | Objekt gedruckt mit | Temperatur gesetzt für | Schichten | Turm | Druckzeit s |',
       '|---|---|---|---|---|---|---|---|---|---|']
 for e in ERG['mehrfarbig']:
     B.append(f'| {e["fall"]} | {e["option"] or "–"} | {e["exit"]} | {e.get("koepfe") or "ein Kopf"} | {e.get("werkzeuge", "–")} | '
-             f'{"T" + str(e["erstes_werkzeug"]) if e.get("erstes_werkzeug") is not None else "–"} | {zahl(e.get("schichten"))} | '
-             f'{"ja" if e.get("turm") else "nein"} | {zahl(e.get("zeit"), 0)} | `{(e.get("startbefehl") or "–").replace("|", "/")}` |')
+             f'{e.get("objekte", "–")} | {e.get("geheizt", "–")} | {zahl(e.get("schichten"))} | '
+             f'{"ja" if e.get("turm") else "nein"} | {zahl(e.get("zeit"), 0)} |')
 B.append('')
 for e in ERG['mehrfarbig']:
     if e.get('log'):

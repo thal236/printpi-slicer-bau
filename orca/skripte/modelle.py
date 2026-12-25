@@ -6,6 +6,7 @@ Aufruf: modelle.py <ziel-ordner>
   mittel.stl    Pilz, rund 120 000 Dreiecke (~6 MB)
   gross.stl     Pilz, rund 1,9 Mio. Dreiecke (~96 MB), braucht Stützen unter dem Hut
   farben2.3mf, farben4.3mf, farben5.3mf   2/4/5 Würfel 15 mm nebeneinander, Würfel n mit Filament n
+  farben2p.3mf, farben4p.3mf              dasselbe mit Plattenblock (Lage aus der Datei, kein Anordnen)
 Die 3MF schreibt der vorhandene Erzeuger skripte/mehrfarbig_3mf.py (gemeinsam genutzt, unverändert).
 """
 import math
@@ -80,6 +81,32 @@ def pilz(datei, nt, nz):
 
 pilz(os.path.join(ziel, 'mittel.stl'), 300, 200)
 pilz(os.path.join(ziel, 'gross.stl'), 1200, 800)
+
+
+def mit_platte(quelle, datei, anzahl):
+    """Kopie der 3MF mit Plattenblock in Metadata/model_settings.config (Platte 1 mit allen Objekten). Damit
+    übernehmen printpi-slicer und das amtliche Programm die Lage aus der Datei, statt neu anzuordnen.
+    Objekt n hat in mehrfarbig_3mf.py die Kennung 2n (Netz 2n-1)."""
+    import zipfile
+    block = ['  <plate>', '    <metadata key="plater_id" value="1"/>', '    <metadata key="plater_name" value=""/>',
+             '    <metadata key="locked" value="false"/>']
+    for n in range(1, anzahl + 1):
+        block += ['    <model_instance>', f'      <metadata key="object_id" value="{2 * n}"/>',
+                  '      <metadata key="instance_id" value="0"/>', f'      <metadata key="identify_id" value="{100 + n}"/>',
+                  '    </model_instance>']
+    block.append('  </plate>')
+    with zipfile.ZipFile(quelle) as ein, zipfile.ZipFile(datei, 'w', zipfile.ZIP_DEFLATED) as aus:
+        for name in ein.namelist():
+            daten = ein.read(name)
+            if name == 'Metadata/model_settings.config':
+                text = daten.decode('utf-8')
+                assert '</config>' in text
+                daten = text.replace('</config>', '\n'.join(block) + '\n</config>').encode('utf-8')
+            aus.writestr(name, daten)
+
+
 for n in (2, 4, 5):
     mehrfarbig_3mf.schreibe(os.path.join(ziel, f'farben{n}.3mf'), [[(0, 0, 0, 15, 15, 15, i)] for i in range(1, n + 1)])
+for n in (2, 4):
+    mit_platte(os.path.join(ziel, f'farben{n}.3mf'), os.path.join(ziel, f'farben{n}p.3mf'), n)
 print('Modelle in', ziel)
