@@ -204,6 +204,7 @@ jobs:
           # voll braucht Bibliotheken aus den selbst gebauten Abhängigkeiten (z. B. libavcodec), wie nachvergleich.yml
           L=$(find "$PWD/bs/deps/build/destdir" -name 'libavcodec.so*' -printf '%h\n' | head -1)
           export PP7_VOLL_LD="$L"   # nur für voll, das neue Programm läuft ohne
+          command -v gdb > /dev/null || sudo apt-get install -y -q gdb > /dev/null 2>&1 || true   # Stack bei Absturz von voll
           LD_LIBRARY_PATH="$L" ldd /tmp/pp6voll/printpi-slicer/bambu-studio | grep 'not found' || echo "voll: alle Bibliotheken gefunden"
           set +e
           python3 -I probe/pp7/pp7_probe.py /tmp/t86paket/printpi-slicer/printpi-slicer \

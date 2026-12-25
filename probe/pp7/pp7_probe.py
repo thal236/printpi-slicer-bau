@@ -305,6 +305,33 @@ if e["exit"] == 0 and e.get("schichten"):
 else:
     fall("L1p", "Prozessdatei geht vor", False, f"Exit {e['exit']}: {e['fehler'][:200]}")
 
+
+def konfig(e, k):
+    """Wert aus dem CONFIG_BLOCK des G-Codes (womit wirklich geslict wurde)."""
+    for z in e.get("zeilen", []):
+        if z.startswith(f"; {k} = "):
+            return z.split(" = ", 1)[1].strip()
+    return None
+
+
+# Plattentyp der Platte (curr_bed_type) mit und ohne Schalter
+l3, l3o = slice_(NEU, N, "L3", D / "plattentyp.3mf", args=("--platte-aus-3mf",)), slice_(NEU, N, "L3o", D / "plattentyp.3mf")
+es, eso = einstellung(l3, "curr_bed_type"), einstellung(l3o, "curr_bed_type")
+fall("L3", "Plattentyp der Platte (Textured PEI Plate): mit Schalter im G-Code, ohne Schalter nicht und Bericht verworfen",
+     l3["exit"] == 0 and l3o["exit"] == 0 and konfig(l3, "curr_bed_type") == "Textured PEI Plate"
+     and konfig(l3o, "curr_bed_type") not in (None, "Textured PEI Plate") and es.get("stand") == "angewandt"
+     and eso.get("stand") == "verworfen" and eso.get("grund") == "ohne_schalter",
+     f"Exit {l3['exit']}/{l3o['exit']}, curr_bed_type mit „{konfig(l3, 'curr_bed_type')}“, ohne „{konfig(l3o, 'curr_bed_type')}“, "
+     f"Bericht mit {es}, ohne {eso} {l3['fehler'][:100]}")
+# Plattentyp in der Prozessdatei: ohne Schalter wie bisher als unbekannter Schlüssel entfernt (im Bericht genannt), mit Schalter gilt er
+pt = prozess_datei("S", X04[1], {"curr_bed_type": "Textured PEI Plate"})
+s1, s2 = slice_(NEU, N, "S1", D / "wuerfel.3mf", prozess=pt), slice_(NEU, N, "S2", D / "wuerfel.3mf", prozess=pt, args=("--platte-aus-3mf",))
+weg = b(s1).get("profil_schluessel_entfernt", {}).get("prozess", [])
+fall("S", "curr_bed_type in der Prozessdatei: ohne Schalter entfernt und im Bericht genannt, mit --platte-aus-3mf angewandt",
+     s1["exit"] == 0 and s2["exit"] == 0 and "curr_bed_type" in weg and konfig(s1, "curr_bed_type") != "Textured PEI Plate"
+     and konfig(s2, "curr_bed_type") == "Textured PEI Plate",
+     f"Exit {s1['exit']}/{s2['exit']}, entfernt {weg}, curr_bed_type ohne „{konfig(s1, 'curr_bed_type')}“, mit „{konfig(s2, 'curr_bed_type')}“")
+
 e = slice_(NEU, N, "L2", D / "platten.3mf", args=("--platte", "2", "--ereignisse", str(D / "pause5.json")))
 if e["exit"] == 0 and e.get("schichten"):
     zs, _ = hoehen(e)
@@ -401,6 +428,32 @@ if VOLL and p1["exit"] == 0:
             ok = (ok is not False) and abw is not None and abw <= 0.001
         else:
             ist.append(f"{name}.3mf: voll slict nicht (Exit {rc}): {ende[-200:]}")
+    # Bambu Studio stürzt an den selbst erzeugten Dateien ab (Lauf 51851456252). Darum zusätzlich eine von Bambu Studio
+    # selbst geschriebene Projektdatei: das Ergebnis des Würfel-Laufs ohne G-Code, dazu nur das Schichthöhen-Profil.
+    basis, projekt = vz / "wuerfel_stl.gcode.3mf", ZIEL / "dateien" / "studio_profil.3mf"
+    if basis.exists():
+        with zipfile.ZipFile(basis) as ein, zipfile.ZipFile(projekt, "w", zipfile.ZIP_DEFLATED) as aus:
+            namen = ein.namelist()
+            for n in namen:
+                if n.endswith((".gcode", ".gcode.md5", "slice_info.config", "model_settings.config.rels")):
+                    continue
+                daten = ein.read(n)
+                if n == "Metadata/model_settings.config":
+                    daten = re.sub(rb'\s*<metadata key="gcode_file"[^>]*/>', b"", daten)
+                aus.writestr(n, daten)
+            aus.writestr("Metadata/layer_heights_profile.txt", "object_id=1|" + ";".join(str(w) for w in mach.PROFIL) + "\n")
+        print("studio_profil.3mf aus", sorted(namen), flush=True)
+        rc, vs, ende = voll_slice("studio_profil", projekt, vz, flach)
+        sn = slice_(NEU, N, "P1s", projekt)
+        if sn["exit"] == 0 and sn.get("schichten") and vs:
+            zn, _ = hoehen(sn)
+            sp = (b(sn).get("objekte") or [{}])[0].get("schichtprofil", {})
+            abw = max((abs(a - c) for a, c in zip(zn, vs)), default=9.0) if len(zn) == len(vs) else None
+            ist.append(f"studio_profil.3mf (von Bambu Studio geschrieben, Profil eingefügt): schlank {len(zn)} Schichten, voll {len(vs)}, "
+                       f"größte Abweichung {abw}, Bericht {sp.get('stand')}")
+            ok = abw is not None and abw <= 0.001 and len(zn) == len(zs) and sp.get("stand") == "angewandt"
+        else:
+            ist.append(f"studio_profil.3mf: schlank Exit {sn['exit']} {sn['fehler'][:120]}, voll Exit {rc}: {ende[-200:]}")
     fall("P1_voll", "Schichthöhen wie unverändertes Bambu Studio (voll, pp6-Release) ±0,001 mm", ok, "; ".join(ist))
 else:
     fall("P1_voll", "Schichthöhen wie unverändertes Bambu Studio (voll)", None, "kein voll-Programm übergeben" if not VOLL else "P1 fehlgeschlagen")

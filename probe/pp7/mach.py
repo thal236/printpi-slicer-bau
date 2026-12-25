@@ -118,6 +118,7 @@ def alle(ordner):
     schreibe(o / "zwei.3mf", [(20, 20, 20, 50, 118, 1), (20, 20, 20, 190, 118, 1)])
     schreibe(o / "nacheinander.3mf", [(20, 20, 20, 50, 118, 1), (20, 20, 20, 190, 118, 1)],
              platten=[{"objekte": [1, 2], "werte": {"print_sequence": "by object"}}])
+    schreibe(o / "plattentyp.3mf", [WUERFEL], platten=[{"objekte": [1], "werte": {"bed_type": "Textured PEI Plate"}}])
     # Zwei Platten: Platte 1 Würfel 20 mm, Platte 2 Quader 10 mm hoch; Ereignisse in der Datei: 1 auf Platte 1, 2 auf Platte 2
     schreibe(o / "platten.3mf", [(20, 20, 20, 100, 100, 1), (30, 30, 10, P2X + 113, 113, 1)],
              platten=[{"objekte": [1]}, {"objekte": [2]}],
