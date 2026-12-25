@@ -57,6 +57,32 @@ Herunterladen, nur als Ergebnis der Bau-Läufe unter *Actions* (90 Tage).
 Dieses Repo enthält nur Bau- und Messskripte. Bambu Studio ist eine Marke von Bambu Lab; dieses Projekt gehört nicht
 zu Bambu Lab.
 
+## Variante `orca`: printpi-slicer auf Basis von OrcaSlicer (Entwurf, v2.5.4-pp1)
+
+- Eigenes kleines Kommandozeilenprogramm wie `schlank`, aber mit `libslic3r` aus **OrcaSlicer**
+  (<https://github.com/OrcaSlicer/OrcaSlicer>), festes Tag `v2.5.4`. Für Drucker, die OrcaSlicer kennt, Bambu Studio aber
+  nicht: Snapmaker U1, Elegoo Centauri Carbon / Carbon 2, Prusa CORE One, Qidi, Sovol SV08, Creality K2.
+- Alles dazu liegt in `orca/` (Programm `orca/programm/`, Skripte `orca/skripte/`, Herstellerliste
+  `orca/hersteller.txt`), gebaut wird nur über `.github/workflows/orca.yml`. Der Bambu-Bau ist davon unberührt; der
+  Vorschau-Renderer `schlank/vorschau.cpp` wird unverändert mitbenutzt.
+- Gleiche Aufrufform und Exitcodes wie `schlank`. Unterschiede für printpi: `--profile-dir` ist der Ordner des
+  Herstellers, Profilnamen von OrcaSlicer, `--koepfe` statt `--duesen`, Vorschaubild auch im G-Code.
+- Paket `printpi-slicer-v2.5.4-pp1-orca-arm64.tar.xz` nur als Artefakt des Laufs, kein Release.
+- Bericht mit Belegen, Vergleich gegen das amtliche OrcaSlicer und Messwerten: `docs/ORCA_BERICHT.md`.
+  **An keinem Drucker getestet.**
+
+### Lizenz und Quelltext der Variante `orca` (AGPL-3.0)
+
+- OrcaSlicer steht unter der **GNU Affero General Public License v3**. `printpi-slicer` (Variante orca) ist ein
+  abgeleitetes Werk und steht ebenfalls unter AGPL-3.0.
+- Vollständiger Quelltext: OrcaSlicer am Tag `v2.5.4` (Commit `74449c731fb5ebcbb13dd950aa2016feef83a76c`,
+  <https://github.com/OrcaSlicer/OrcaSlicer>) plus dieses Repository (Ordner `orca/`, `schlank/vorschau.cpp`,
+  `.github/workflows/orca.yml`). Patches an OrcaSlicer kämen nach `orca/patches/`; zurzeit keine.
+- Jedes Paket enthält `LICENSE.txt` (AGPL-3.0), `LIZENZHINWEISE.md` und `quelle.txt` (Tag, Commit, Patches, Profile,
+  Commit dieses Repos). Damit lässt sich das Programm neu bauen.
+- OrcaSlicer, Snapmaker, Elegoo, Prusa, Qidi, Sovol, Creality und Bambu Lab sind Marken ihrer jeweiligen Inhaber.
+  Dieses Projekt gehört zu keinem dieser Unternehmen.
+
 ## Mehrfarbig ohne Düsenplan (X1C, P1S, A1, H2D)
 
 - Bis pp4 brach `printpi-slicer` mit 2+ Filamenten ohne `--duesen` ab (Exit 7 „grouping result does not cover

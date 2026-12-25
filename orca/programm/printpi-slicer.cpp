@@ -85,7 +85,7 @@ const char *const FAEHIGKEITEN[] = {"printpi-orca-v1", "printpi-projektwerte-v1"
 // Projektwerte (PresetBundle s_project_options), die printpi setzen darf. Sie stehen nicht im Prozessprofil; Orca
 // speichert sie im Projekt (project_settings.config). Spülmengen-Faktor je Extruder (Print.cpp: Spülmenge ×
 // flush_multiplier[Extruder], bei prime_volume_mode Fast flush_multiplier_fast), Turm-Ecke vorn links je Platte.
-const char *const PROJEKT_SCHLUESSEL[] = {"flush_multiplier",
+const char *const PROJEKT_SCHLUESSEL[] = {"flush_multiplier", "flush_multiplier_fast", "prime_volume_mode",
                                           "wipe_tower_x", "wipe_tower_y", "wipe_tower_rotation_angle"};
 
 bool ist_projekt_schluessel(const std::string &k)
@@ -129,8 +129,8 @@ void hilfe()
         "                      Köpfen (Werkzeugwechsler). Ohne Angabe: Filament n auf Kopf n\n"
         "  --ohne-vorschau     keine Vorschaubilder (weder im G-Code noch in der .gcode.3mf)\n"
         "  --projekt-aus-3mf   Projektwerte aus Metadata/project_settings.config der 3MF übernehmen (Spülmengen-Faktor\n"
-        "                      flush_multiplier, Turm-Position wipe_tower_x/y, Drehung); Werte aus der --process-Datei\n"
-        "                      gehen vor\n"
+        "                      flush_multiplier[_fast], prime_volume_mode, Turm-Position wipe_tower_x/y, Drehung); Werte\n"
+        "                      aus der --process-Datei gehen vor\n"
         "  --log N             Protokollstufe 0..5 (Standard 1 = nur Fehler)\n"
         "  --version           Version und Fähigkeiten (Merktexte)\n"
         "  --help              diese Hilfe\n"
@@ -345,7 +345,7 @@ void wende_projektwerte_an(DynamicPrintConfig &cfg, const DynamicPrintConfig &we
     std::string  text;
     for (const std::string &k : werte.keys()) {
         cfg.set_key_value(k, werte.option(k)->clone());
-        if (k == "flush_multiplier") {
+        if (k == "flush_multiplier" || k == "flush_multiplier_fast") {
             auto &v = cfg.option<ConfigOptionFloats>(k)->values;
             if (v.empty()) throw Fehler(E_PARAM, "Projektwert " + k + " ohne Zahl (" + quelle + ")");
             for (double f : v)
@@ -537,6 +537,7 @@ void ergaenze_projekt_je_filament(DynamicPrintConfig &cfg, size_t n)
     const auto  *nd     = cfg.option<ConfigOptionFloats>("nozzle_diameter");
     const size_t duesen = nd && !nd->values.empty() ? nd->values.size() : 1;
     cfg.option<ConfigOptionFloats>("flush_multiplier", true)->values.resize(duesen, 1.);
+    cfg.option<ConfigOptionFloats>("flush_multiplier_fast", true)->values.resize(duesen, 1.2);
     auto &vektor = cfg.option<ConfigOptionFloats>("flush_volumes_vector", true)->values;
     vektor.resize(2 * n, 140.);
     auto &matrix = cfg.option<ConfigOptionFloats>("flush_volumes_matrix", true)->values;
