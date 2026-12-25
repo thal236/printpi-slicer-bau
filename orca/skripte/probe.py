@@ -501,6 +501,16 @@ for dr in FAELLE['drucker']:
     for name, n, extra, mdatei, mit_ref in versuche:
         modell = os.path.join(A.modelle, mdatei)
         fl = [f'{o}/filament.json'] * n
+        if mit_ref:
+            # Das amtliche CLI schaltet den Turm ab, wenn alle geladenen Filamentprofile denselben Namen tragen
+            # (OrcaSlicer.cpp 2556: "map all the filaments to the same one"). Darum je Filament eine Kopie mit eigenem Namen.
+            fl = [f'{o}/filament.json']
+            basis_f = json.load(open(f'{o}/filament.json', encoding='utf-8'))
+            for k in range(2, n + 1):
+                kopie = dict(basis_f)
+                kopie['name'] = f'{basis_f.get("name")} ({k})'
+                json.dump(kopie, open(f'{o}/filament_{k}.json', 'w', encoding='utf-8'), indent=1, ensure_ascii=False)
+                fl.append(f'{o}/filament_{k}.json')
         pz = f'{o}/prozess_turm.json' if mit_ref else f'{o}/prozess.json'
         rc, mb, sek = unser(pdir, f'{o}/maschine.json', pz, fl, f'{o}/{name}.gcode.3mf', modell, f'{o}/{name}.log', extra)
         t = gcode_aus(f'{o}/{name}.gcode.3mf')
