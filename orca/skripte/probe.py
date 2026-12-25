@@ -492,6 +492,9 @@ for dr in FAELLE['drucker']:
         if r_text:
             open(f'{o}/ref_wuerfel.gcode', 'w', encoding='utf-8').write(r_text)
     ERG['vergleich'].append(vergleichszeile(f'{kurz} Würfel', uf, r_text, rc_f, rc_r, f'{o}/ref_wuerfel.log'))
+    if r_text is not None and ERG['vergleich'][-1].get('urteil') != 'identisch':
+        # Seit Lauf 51842360538 ist der einfarbige Würfel bei jedem Drucker Befehl für Befehl gleich der Referenz.
+        PFLICHT_FEHLER.append(f'{kurz}: einfarbiger Würfel nicht mehr identisch mit der Referenz ({ERG["vergleich"][-1].get("urteil")})')
     if ref_da and r_text is None:
         # Das amtliche CLI prüft Wertebereiche und lehnt manche mitgelieferten Profile ab ("… not in range [a, b]").
         # Dann beide Programme noch einmal mit dem nächsten erlaubten Wert, damit es überhaupt einen Vergleich gibt.

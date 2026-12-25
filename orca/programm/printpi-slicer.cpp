@@ -12,6 +12,8 @@
 //     wie Snapmaker U1). Ohne --koepfe: Filament n druckt auf Kopf n. OrcaSlicer kennt bei Nicht-Bambu-Druckern keine
 //     freie Zuordnung: der Werkzeugbefehl T<n> ist immer der Filamentplatz n. --koepfe belegt darum die Filamentplätze
 //     um (Platz = Kopf) und stellt die Teile des Modells auf den neuen Platz um.
+//   - Spülmengen (flush_volumes_matrix) rechnet das Programm wie OrcaSlicer aus den Filamentfarben; die Farben kommen
+//     als Projektwert filament_colour aus der --process-Datei (sonst Vorgabefarben), eine fertige Matrix geht auch.
 //   - mehrere Filamente ohne gesetzte Turm-Position: liegt Orcas Vorgabe-Position neben dem Bett, wird der Turm
 //     ins Bett geschoben (das amtliche Programm platziert ihn über die Oberfläche).
 //   - Filamentprofile dürfen von der Orca-Filamentbibliothek erben (Ordner OrcaFilamentLibrary neben --profile-dir).
