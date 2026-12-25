@@ -552,7 +552,7 @@ for dr in FAELLE['drucker']:
         if u:
             e.update({'schichten': u['schichten'], 'werkzeuge': werkzeug_text(u['werkzeuge']), 'zeit': u['zeit'],
                       'objekte': objekt_text(u), 'geheizt': ', '.join(f'T{x}' for x in sorted(u['geheizt'])) or '–',
-                      'hinweise': re.findall(r'^Hinweis: (.+)$', logtext, re.M),
+                      'hinweise': re.findall(r'^Hinweis: (.+)$', logtext, re.M) + re.findall(r'^(Spülmengen aus den Farben.+)$', logtext, re.M),
                       'filament_mm': u['filament_mm'], 'erstes_werkzeug': u['werkzeuge'][0] if u['werkzeuge'] else None,
                       'turm': bool(re.search(r'^Turm: ', logtext, re.M))})
         else:
@@ -569,23 +569,19 @@ for dr in FAELLE['drucker']:
                 open(f'{o}/ref_{name}.gcode', 'w', encoding='utf-8').write(rt)
             ERG['vergleich'].append(vergleichszeile(f'{kurz} {name}', u, rt, rc, rc_r, f'{o}/ref_{name}.log'))
             re_einst = REF_EINST.get(f'{kurz} {name}', {})
-            if ERG['vergleich'][-1].get('urteil') not in ('identisch', None) and u and rt and re_einst.get('flush_volumes_matrix'):
-                # Gegenprobe: das amtliche CLI rechnet die Spülmengen aus den Filamentfarben. Unser Programm bekommt
-                # dessen Matrix, Faktor und Farben als Projektwerte in der Prozessdatei – bleibt dann noch ein Unterschied?
-                zus = {'wipe_tower_x': ['170'], 'wipe_tower_y': ['150'],
-                       'flush_volumes_matrix': re_einst['flush_volumes_matrix'].split(','),
-                       'filament_colour': re_einst.get('filament_colour', '').split(';')}
-                if re_einst.get('flush_multiplier'):
-                    zus['flush_multiplier'] = re_einst['flush_multiplier'].split(',')
-                schreibe_flach(her, 'process', prozess, f'{o}/prozess_spuel.json', zus)
-                rc_s, _, _ = unser(pdir, f'{o}/maschine.json', f'{o}/prozess_spuel.json', fl, f'{o}/{name}_spuel.gcode', modell,
-                                   f'{o}/{name}_spuel.log', extra)
-                ts = gcode_aus(f'{o}/{name}_spuel.gcode')
-                ERG['vergleich'].append(vergleichszeile(
-                    f'{kurz} {name}, Spülmengen der Referenz ({re_einst["flush_volumes_matrix"]} mm³, Faktor {re_einst.get("flush_multiplier", "?")})',
-                    auswerten(ts) if ts else None, rt, rc_s, rc_r, f'{o}/ref_{name}.log'))
+            if ERG['vergleich'][-1].get('urteil') not in ('identisch', None) and u and rt and re_einst.get('filament_colour'):
+                # Gegenprobe: das amtliche CLI rechnet die Spülmengen aus den Filamentfarben und nimmt ohne Angabe eigene
+                # Vorgabefarben. Unser Programm bekommt dieselben Farben (Projektwert filament_colour in der Prozessdatei)
+                # und rechnet selbst – bleibt dann noch ein Unterschied?
+                zus = {'wipe_tower_x': ['170'], 'wipe_tower_y': ['150'], 'filament_colour': re_einst['filament_colour'].split(';')}
+                schreibe_flach(her, 'process', prozess, f'{o}/prozess_farben.json', zus)
+                rc_s, _, _ = unser(pdir, f'{o}/maschine.json', f'{o}/prozess_farben.json', fl, f'{o}/{name}_farben.gcode', modell,
+                                   f'{o}/{name}_farben.log', extra)
+                ts = gcode_aus(f'{o}/{name}_farben.gcode')
+                ERG['vergleich'].append(vergleichszeile(f'{kurz} {name}, mit den Farben der Referenz ({re_einst["filament_colour"]})',
+                                                        auswerten(ts) if ts else None, rt, rc_s, rc_r, f'{o}/ref_{name}.log'))
                 if not ts:
-                    e.setdefault('hinweise', []).append('Gegenprobe mit Spülmengen der Referenz: ' + log_ende(f'{o}/{name}_spuel.log', 2))
+                    e.setdefault('hinweise', []).append('Gegenprobe mit den Farben der Referenz: ' + log_ende(f'{o}/{name}_farben.log', 2))
         ERG['mehrfarbig'].append(e)
 
     # 4) Fehlerfälle (nur am ersten Drucker mit mehreren Köpfen und am ersten mit einem Kopf)

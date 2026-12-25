@@ -39,6 +39,7 @@
 #include "libslic3r/GCode/ThumbnailData.hpp"
 #include "libslic3r/GCode/WipeTower.hpp"
 #include "libslic3r/GCode/WipeTowerEstimate.hpp"
+#include "libslic3r/FlushVolCalc.hpp"
 #include "libslic3r/Geometry.hpp"
 #include "libslic3r/Arrange.hpp"
 #include "libslic3r_version.h"
@@ -72,6 +73,35 @@
 using namespace Slic3r;
 namespace fs = boost::filesystem;
 
+// libslic3r/FlushVolCalc.cpp (Spülmenge aus zwei Farben) ruft RGB2HSV auf, das OrcaSlicer nur in der GUI-Bibliothek
+// hat (slic3r/Utils/ColorSpaceConvert.cpp, zieht wxWidgets nach). Darum hier dieselbe Funktion, unverändert übernommen
+// (AGPL-3.0, OrcaSlicer). Zieht eine spätere Orca-Version sie nach libslic3r um, meldet der Linker ein doppeltes
+// Symbol; dann diesen Block löschen.
+void RGB2HSV(float r, float g, float b, float *h, float *s, float *v)
+{
+    float Cmax  = std::max(std::max(r, g), b);
+    float Cmin  = std::min(std::min(r, g), b);
+    float delta = Cmax - Cmin;
+
+    if (std::abs(delta) < 0.001) {
+        *h = 0.f;
+    } else if (Cmax == r) {
+        *h = 60.f * fmod((g - b) / delta, 6.f);
+    } else if (Cmax == g) {
+        *h = 60.f * ((b - r) / delta + 2);
+    } else {
+        *h = 60.f * ((r - g) / delta + 4);
+    }
+
+    if (std::abs(Cmax) < 0.001) {
+        *s = 0.f;
+    } else {
+        *s = delta / Cmax;
+    }
+
+    *v = Cmax;
+}
+
 namespace {
 
 // Exitcodes
@@ -92,9 +122,9 @@ const char *const FAEHIGKEITEN[] = {"printpi-orca-v1", "printpi-projektwerte-v1"
 // Projektwerte (PresetBundle s_project_options), die printpi setzen darf. Sie stehen nicht im Prozessprofil; Orca
 // speichert sie im Projekt (project_settings.config). Spülmengen-Faktor je Extruder (Print.cpp: Spülmenge ×
 // flush_multiplier[Extruder], bei prime_volume_mode Fast flush_multiplier_fast), Turm-Ecke vorn links je Platte.
-// Nur in der Orca-Fassung: flush_volumes_matrix (Spülmenge je Wechsel von Filament i nach j, mm³, zeilenweise, je
-// Extruder ein Block) und filament_colour. OrcaSlicer rechnet die Matrix in der Oberfläche aus den Filamentfarben;
-// dieses Programm rechnet nicht selbst (Vorgabe 280 mm³ je Wechsel), nimmt aber eine fertige Matrix an.
+// Nur in der Orca-Fassung: flush_volumes_matrix (Spülmenge je Wechsel von Filament i nach j, mm³ vor dem Faktor
+// flush_multiplier, zeilenweise, je Extruder ein Block) und filament_colour. Ohne Matrix rechnet das Programm sie wie
+// OrcaSlicer aus den Farben (berechne_spuelmengen).
 const char *const PROJEKT_SCHLUESSEL[] = {"flush_multiplier", "flush_multiplier_fast", "prime_volume_mode",
                                           "wipe_tower_x", "wipe_tower_y", "wipe_tower_rotation_angle",
                                           "flush_volumes_matrix", "filament_colour"};
@@ -624,6 +654,95 @@ void stelle_modell_auf_koepfe_um(Model &model, const std::vector<int> &koepfe)
     }
 }
 
+// Spülmengen aus den Filamentfarben, wie OrcaSlicer sie rechnet. OrcaSlicer tut das in der Oberfläche und im CLI
+// (OrcaSlicer.cpp, Abschnitt „computing“ um Zeile 3940–4040; Mindestmenge aus Plater.cpp get_min_flush_volumes), nicht
+// in libslic3r; libslic3r liefert nur FlushVolCalculator. Hier dieselbe Rechnung:
+//   Mindestmenge je Filament = nozzle_volume − Querschnitt · Rückzug beim Schneiden (nur wenn Drucker und Filament
+//   den langen Rückzug eingeschaltet haben); Menge(i→j) = FlushVolCalculator(Mindestmenge i).calc_flush_vol(Farbe i, Farbe j);
+//   Wechsel auf Stützfilament 230 mm³, von Stützfilament mindestens 700 mm³ (Orcas Festwerte).
+// Vereinfachung: nozzle_flush_dataset wird je Extruder gelesen (Index = Extruder), nicht über die Variantenliste.
+// Ohne diese Rechnung stünde die Bambu-Vorgabe 280 mm³ je Wechsel in der Matrix, bei Orcas Faktor 0,3 also 84 mm³.
+void rgba_aus_text(const std::string &t, unsigned char *rgba) // wie BitmapCache::parse_color4
+{
+    rgba[0] = rgba[1] = rgba[2] = 0;
+    rgba[3] = 255;
+    if ((t.size() != 7 && t.size() != 9) || t.front() != '#') return;
+    auto ziffer = [](char c) -> int {
+        if (c >= '0' && c <= '9') return c - '0';
+        if (c >= 'A' && c <= 'F') return 10 + c - 'A';
+        if (c >= 'a' && c <= 'f') return 10 + c - 'a';
+        return -1;
+    };
+    for (size_t i = 0; i < t.size() / 2; ++i) {
+        const int a = ziffer(t[1 + 2 * i]), b = ziffer(t[2 + 2 * i]);
+        if (a < 0 || b < 0) return;
+        rgba[i] = static_cast<unsigned char>(a * 16 + b);
+    }
+}
+
+void berechne_spuelmengen(DynamicPrintConfig &cfg, size_t plaetze)
+{
+    if (plaetze < 2) return;
+    const auto  *nd       = cfg.option<ConfigOptionFloats>("nozzle_diameter");
+    const size_t extruder = nd && !nd->values.empty() ? nd->values.size() : 1;
+    // Werte je Index aus Zahlen- und Schalterlisten, gleich ob „Nullable“ oder nicht; fehlt etwas, gilt der Vorgabewert.
+    auto zahl = [&cfg](const char *key, size_t i, double vorgabe) -> double {
+        const ConfigOption *o = cfg.option(key);
+        if (const auto *f = dynamic_cast<const ConfigOptionFloats *>(o); f && !f->values.empty()) return f->get_at(i);
+        if (const auto *f = dynamic_cast<const ConfigOptionFloatsNullable *>(o); f && !f->values.empty())
+            return f->is_nil(std::min(i, f->values.size() - 1)) ? vorgabe : f->get_at(i);
+        if (const auto *n = dynamic_cast<const ConfigOptionInts *>(o); n && !n->values.empty()) return n->get_at(i);
+        if (const auto *n = dynamic_cast<const ConfigOptionIntsNullable *>(o); n && !n->values.empty())
+            return n->is_nil(std::min(i, n->values.size() - 1)) ? vorgabe : n->get_at(i);
+        return vorgabe;
+    };
+    auto schalter = [&cfg](const char *key, size_t i) -> bool {
+        const ConfigOption *o = cfg.option(key);
+        if (const auto *b = dynamic_cast<const ConfigOptionBools *>(o); b && !b->values.empty()) return b->get_at(i) != 0;
+        if (const auto *b = dynamic_cast<const ConfigOptionBoolsNullable *>(o); b && !b->values.empty())
+            return !b->is_nil(std::min(i, b->values.size() - 1)) && b->get_at(i) != 0;
+        return false;
+    };
+    const int stufe = cfg.has("enable_long_retraction_when_cut") ? cfg.opt_int("enable_long_retraction_when_cut") : 0;
+    const auto &farben = cfg.option<ConfigOptionStrings>("filament_colour", true)->values;
+    auto &matrix = cfg.option<ConfigOptionFloats>("flush_volumes_matrix", true)->values;
+    matrix.assign(plaetze * plaetze * extruder, 0.);
+    for (size_t e = 0; e < extruder; ++e) {
+        const int  duesenvolumen   = int(zahl("nozzle_volume", e, 0.));
+        const bool drucker_aktiv   = schalter("long_retractions_when_cut", e);
+        const int  datensatz       = int(zahl("nozzle_flush_dataset", e, 0.));
+        std::vector<int> mindest(plaetze, duesenvolumen);
+        for (size_t i = 0; i < plaetze; ++i) {
+            int rueckzug = stufe && drucker_aktiv ? int(zahl("retraction_distances_when_cut", e, 18.)) : 0;
+            if (!schalter("filament_long_retractions_when_cut", i))
+                rueckzug = 0;
+            else if (stufe == int(LongRectrationLevel::EnableFilament))
+                rueckzug = int(zahl("filament_retraction_distances_when_cut", i, zahl("retraction_distances_when_cut", e, 18.)));
+            mindest[i] = int(duesenvolumen - PI * 1.75 * 1.75 / 4 * rueckzug);
+        }
+        for (size_t von = 0; von < plaetze; ++von) {
+            unsigned char a[4];
+            rgba_aus_text(von < farben.size() ? farben[von] : std::string(), a);
+            for (size_t nach = 0; nach < plaetze; ++nach) {
+                if (von == nach) continue;
+                int menge = 0;
+                if (schalter("filament_is_support", nach)) {
+                    menge = g_flush_volume_to_support;
+                } else {
+                    unsigned char b[4];
+                    rgba_aus_text(nach < farben.size() ? farben[nach] : std::string(), b);
+                    FlushVolCalculator rechner(mindest[von], g_max_flush_volume, datensatz);
+                    menge = rechner.calc_flush_vol(a[3], a[0], a[1], a[2], b[3], b[0], b[1], b[2]);
+                    if (schalter("filament_is_support", von)) menge = std::max(g_min_flush_volume_from_support, menge);
+                }
+                matrix[e * plaetze * plaetze + von * plaetze + nach] = menge;
+            }
+        }
+    }
+    boost::nowide::cerr << "Spülmengen aus den Farben (" << cfg.opt_serialize("filament_colour") << "), mm³ vor dem Faktor "
+                        << cfg.opt_serialize("flush_multiplier") << ": " << cfg.opt_serialize("flush_volumes_matrix") << std::endl;
+}
+
 // Mehrere Filamente, Turm an, Turm-Position nicht vom Benutzer gesetzt: Orcas Vorgabe (x 15, y 220) liegt auf kleineren
 // Betten neben der Druckfläche, die Prüfung lehnt den Druck dann ab („Prime tower is partially outside …“). Wie
 // Orcas Profil-Prüfprogramm (OrcaSlicer_profile_validator.cpp, place_wipe_tower): Grundfläche schätzen und mit Rand
@@ -960,9 +1079,8 @@ int lauf(int argc, char **argv)
     } catch (const std::exception &e) {
         throw Fehler(E_PROFIL, std::string("Einstellungen nicht kombinierbar: ") + e.what());
     }
-    // construct_full_config füllt filament_ids nur bei einem Filament; die Oberfläche (PresetBundle::full_fff_config) und
-    // das amtliche CLI schreiben je Filament die filament_id. Wie dort auffüllen (steht im G-Code-Kopf, Start-G-Code
-    // mancher Profile liest es).
+    // construct_full_config füllt filament_ids nur bei einem Filament (PresetBundle.cpp 489). Das amtliche CLI schreibt
+    // je Filament die filament_id (im G-Code-Kopf der Referenz zu sehen, Lauf 51846652309). Wie dort auffüllen.
     if (filament_p.size() > 1) {
         auto &ids = cfg.option<ConfigOptionStrings>("filament_ids", true)->values;
         ids.clear();
@@ -990,6 +1108,14 @@ int lauf(int argc, char **argv)
         for (const std::string &k : lader.projektwerte().keys()) werte.erase(k);
         wende_projektwerte_an(cfg, werte, "3MF", filament_p.size());
         wende_projektwerte_an(cfg, lader.projektwerte(), "Prozessdatei", filament_p.size());
+        // Spülmengen: eine mitgegebene Matrix gilt, sonst aus den Farben rechnen (filament_colour vom Aufrufer oder Vorgabe).
+        if (!werte.has("flush_volumes_matrix") && !lader.projektwerte().has("flush_volumes_matrix")) {
+            try {
+                berechne_spuelmengen(cfg, filament_p.size());
+            } catch (const std::exception &e) {
+                throw Fehler(E_PROFIL, std::string("Spülmengen nicht berechenbar: ") + e.what());
+            }
+        }
     }
     if (!(projekt_3mf.has("wipe_tower_x") || projekt_3mf.has("wipe_tower_y") || lader.projektwerte().has("wipe_tower_x") ||
           lader.projektwerte().has("wipe_tower_y")))
