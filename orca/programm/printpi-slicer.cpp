@@ -92,8 +92,12 @@ const char *const FAEHIGKEITEN[] = {"printpi-orca-v1", "printpi-projektwerte-v1"
 // Projektwerte (PresetBundle s_project_options), die printpi setzen darf. Sie stehen nicht im Prozessprofil; Orca
 // speichert sie im Projekt (project_settings.config). Spülmengen-Faktor je Extruder (Print.cpp: Spülmenge ×
 // flush_multiplier[Extruder], bei prime_volume_mode Fast flush_multiplier_fast), Turm-Ecke vorn links je Platte.
+// Nur in der Orca-Fassung: flush_volumes_matrix (Spülmenge je Wechsel von Filament i nach j, mm³, zeilenweise, je
+// Extruder ein Block) und filament_colour. OrcaSlicer rechnet die Matrix in der Oberfläche aus den Filamentfarben;
+// dieses Programm rechnet nicht selbst (Vorgabe 280 mm³ je Wechsel), nimmt aber eine fertige Matrix an.
 const char *const PROJEKT_SCHLUESSEL[] = {"flush_multiplier", "flush_multiplier_fast", "prime_volume_mode",
-                                          "wipe_tower_x", "wipe_tower_y", "wipe_tower_rotation_angle"};
+                                          "wipe_tower_x", "wipe_tower_y", "wipe_tower_rotation_angle",
+                                          "flush_volumes_matrix", "filament_colour"};
 
 bool ist_projekt_schluessel(const std::string &k)
 {
@@ -137,8 +141,8 @@ void hilfe()
         "                      Ohne Angabe: Filament n auf Kopf n. Nicht mit gemalten Mehrfarb-Flächen\n"
         "  --ohne-vorschau     keine Vorschaubilder (weder im G-Code noch in der .gcode.3mf)\n"
         "  --projekt-aus-3mf   Projektwerte aus Metadata/project_settings.config der 3MF übernehmen (Spülmengen-Faktor\n"
-        "                      flush_multiplier[_fast], prime_volume_mode, Turm-Position wipe_tower_x/y, Drehung); Werte\n"
-        "                      aus der --process-Datei gehen vor\n"
+        "                      flush_multiplier[_fast], prime_volume_mode, Turm-Position wipe_tower_x/y, Drehung,\n"
+        "                      Spülmengen flush_volumes_matrix, filament_colour); Werte aus der --process-Datei gehen vor\n"
         "  --log N             Protokollstufe 0..5 (Standard 1 = nur Fehler)\n"
         "  --version           Version und Fähigkeiten (Merktexte)\n"
         "  --help              diese Hilfe\n"
@@ -345,7 +349,7 @@ private:
 
 // Projektwerte setzen (vor dem Slicen). Spülmengen-Faktor: ein Wert gilt für alle Extruder. Bereich wie im
 // Spül-Dialog 0 … 3. Turm-Ecke (vorn links) muss auf dem Bett liegen.
-void wende_projektwerte_an(DynamicPrintConfig &cfg, const DynamicPrintConfig &werte, const std::string &quelle)
+void wende_projektwerte_an(DynamicPrintConfig &cfg, const DynamicPrintConfig &werte, const std::string &quelle, size_t plaetze)
 {
     if (werte.empty()) return;
     const auto  *nd        = cfg.option<ConfigOptionFloats>("nozzle_diameter");
@@ -360,6 +364,16 @@ void wende_projektwerte_an(DynamicPrintConfig &cfg, const DynamicPrintConfig &we
                 if (!(f > 0. && f <= 3.)) throw Fehler(E_PARAM, "Projektwert " + k + " außerhalb 0 … 3: " + werte.opt_serialize(k) + " (" + quelle + ")");
             v.resize(extruder, v.back());
         }
+        if (k == "flush_volumes_matrix") {
+            const auto &v = cfg.option<ConfigOptionFloats>(k)->values;
+            if (v.size() != plaetze * plaetze * extruder)
+                throw Fehler(E_PARAM, "Projektwert flush_volumes_matrix hat " + std::to_string(v.size()) + " Werte, nötig sind " +
+                                          std::to_string(plaetze * plaetze * extruder) + " (Filamente² × Extruder) (" + quelle + ")");
+            for (double f : v)
+                if (!(f >= 0. && f <= 2000.)) throw Fehler(E_PARAM, "Projektwert flush_volumes_matrix außerhalb 0 … 2000 mm³ (" + quelle + ")");
+        }
+        if (k == "filament_colour" && cfg.option<ConfigOptionStrings>(k)->values.size() != plaetze)
+            throw Fehler(E_PARAM, "Projektwert filament_colour braucht " + std::to_string(plaetze) + " Farben (" + quelle + ")");
         text += (text.empty() ? "" : ", ") + k + "=" + cfg.opt_serialize(k);
     }
     if (cfg.opt_bool("enable_prime_tower")) {
@@ -946,6 +960,14 @@ int lauf(int argc, char **argv)
     } catch (const std::exception &e) {
         throw Fehler(E_PROFIL, std::string("Einstellungen nicht kombinierbar: ") + e.what());
     }
+    // construct_full_config füllt filament_ids nur bei einem Filament; die Oberfläche (PresetBundle::full_fff_config) und
+    // das amtliche CLI schreiben je Filament die filament_id. Wie dort auffüllen (steht im G-Code-Kopf, Start-G-Code
+    // mancher Profile liest es).
+    if (filament_p.size() > 1) {
+        auto &ids = cfg.option<ConfigOptionStrings>("filament_ids", true)->values;
+        ids.clear();
+        for (const Preset &f : filament_p) ids.push_back(f.filament_id);
+    }
     boost::nowide::cerr << "Profile: " << drucker.name << " | " << prozess_p.name;
     for (auto &f : filament_p) boost::nowide::cerr << " | " << f.name;
     boost::nowide::cerr << std::endl;
@@ -966,8 +988,8 @@ int lauf(int argc, char **argv)
     {
         DynamicPrintConfig werte = projekt_3mf;
         for (const std::string &k : lader.projektwerte().keys()) werte.erase(k);
-        wende_projektwerte_an(cfg, werte, "3MF");
-        wende_projektwerte_an(cfg, lader.projektwerte(), "Prozessdatei");
+        wende_projektwerte_an(cfg, werte, "3MF", filament_p.size());
+        wende_projektwerte_an(cfg, lader.projektwerte(), "Prozessdatei", filament_p.size());
     }
     if (!(projekt_3mf.has("wipe_tower_x") || projekt_3mf.has("wipe_tower_y") || lader.projektwerte().has("wipe_tower_x") ||
           lader.projektwerte().has("wipe_tower_y")))

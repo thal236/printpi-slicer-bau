@@ -402,6 +402,9 @@ PFLICHT_FEHLER = []
 ref_da = bool(A.referenz) and os.path.isfile(A.referenz)
 
 
+REF_EINST = {}
+
+
 def vergleichszeile(titel, u, r_text, rc_u, rc_r, log_r):
     zeile = {'fall': titel, 'exit_unser': rc_u, 'exit_ref': rc_r}
     if u is None:
@@ -417,6 +420,7 @@ def vergleichszeile(titel, u, r_text, rc_u, rc_r, log_r):
     r = auswerten(r_text)
     z, urteil = vergleiche(u, r)
     zeile.update(z)
+    REF_EINST[titel] = r['einstellungen']
     zeile['urteil'] = urteil
     if urteil != 'identisch':
         # Einstellungen, die die Programme in den G-Code schreiben (Kommentarzeilen „; schlüssel = wert“) und die sich unterscheiden
@@ -564,6 +568,24 @@ for dr in FAELLE['drucker']:
             if rt:
                 open(f'{o}/ref_{name}.gcode', 'w', encoding='utf-8').write(rt)
             ERG['vergleich'].append(vergleichszeile(f'{kurz} {name}', u, rt, rc, rc_r, f'{o}/ref_{name}.log'))
+            re_einst = REF_EINST.get(f'{kurz} {name}', {})
+            if ERG['vergleich'][-1].get('urteil') not in ('identisch', None) and u and rt and re_einst.get('flush_volumes_matrix'):
+                # Gegenprobe: das amtliche CLI rechnet die Spülmengen aus den Filamentfarben. Unser Programm bekommt
+                # dessen Matrix, Faktor und Farben als Projektwerte in der Prozessdatei – bleibt dann noch ein Unterschied?
+                zus = {'wipe_tower_x': ['170'], 'wipe_tower_y': ['150'],
+                       'flush_volumes_matrix': re_einst['flush_volumes_matrix'].split(','),
+                       'filament_colour': re_einst.get('filament_colour', '').split(';')}
+                if re_einst.get('flush_multiplier'):
+                    zus['flush_multiplier'] = re_einst['flush_multiplier'].split(',')
+                schreibe_flach(her, 'process', prozess, f'{o}/prozess_spuel.json', zus)
+                rc_s, _, _ = unser(pdir, f'{o}/maschine.json', f'{o}/prozess_spuel.json', fl, f'{o}/{name}_spuel.gcode', modell,
+                                   f'{o}/{name}_spuel.log', extra)
+                ts = gcode_aus(f'{o}/{name}_spuel.gcode')
+                ERG['vergleich'].append(vergleichszeile(
+                    f'{kurz} {name}, Spülmengen der Referenz ({re_einst["flush_volumes_matrix"]} mm³, Faktor {re_einst.get("flush_multiplier", "?")})',
+                    auswerten(ts) if ts else None, rt, rc_s, rc_r, f'{o}/ref_{name}.log'))
+                if not ts:
+                    e.setdefault('hinweise', []).append('Gegenprobe mit Spülmengen der Referenz: ' + log_ende(f'{o}/{name}_spuel.log', 2))
         ERG['mehrfarbig'].append(e)
 
     # 4) Fehlerfälle (nur am ersten Drucker mit mehreren Köpfen und am ersten mit einem Kopf)
