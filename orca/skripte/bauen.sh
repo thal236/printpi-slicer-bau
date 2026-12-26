@@ -1,17 +1,27 @@
 #!/usr/bin/env bash
 # printpi-slicer (Orca-Variante) bauen: orca/programm/ + der gemeinsame Vorschau-Renderer aus schlank/ kommen nach
 # os/src/printpi-slicer, dazu eine Zeile add_subdirectory in os/src/CMakeLists.txt. Orcas Quelltext bleibt sonst
-# unverändert (außer orca/patches/*.patch, zurzeit keine). Gebaut wird ohne GUI, nur das Ziel printpi-slicer.
+# unverändert (außer orca/patches/*.patch). Gebaut wird ohne GUI, nur das Ziel printpi-slicer.
 # Compiler und Linker wie Orcas amtlicher Linux-Bau (clang, lld).
 # Aufruf: bauen.sh <stufe>   stufe = bibliothek (nur libslic3r, für den Cache) oder programm
 set -euo pipefail
 STUFE="${1:-programm}"
 mkdir -p ergebnis
 cd os
-for p in ../orca/patches/*.patch; do
-  [ -e "$p" ] || continue
-  if patch -p1 --dry-run --forward < "$p" > /dev/null 2>&1; then echo "Patch: $p"; patch -p1 --forward < "$p"; else echo "Patch schon angewandt: $p"; fi
-done
+# Patches der Reihe nach, genau einmal: der Stand steht in .printpi-patches (Prüfsummen). Der Quelltext im Cache hängt
+# am selben Schlüssel wie die Patches; passt der Vermerk nicht, ist der Baum unbrauchbar -> Abbruch statt Mischstand.
+SOLL=$(cat ../orca/patches/*.patch 2>/dev/null | sha256sum | cut -d' ' -f1)
+if [ -f .printpi-patches ]; then
+  [ "$(cat .printpi-patches)" = "$SOLL" ] || { echo "FEHLER: os/ trägt andere Patches als orca/patches (Cache-Schlüssel prüfen)"; exit 1; }
+  echo "Patches schon angewandt"
+else
+  for p in ../orca/patches/*.patch; do
+    [ -e "$p" ] || continue
+    echo "Patch: $p"
+    patch -p1 --forward < "$p" || { echo "FEHLER: Patch passt nicht auf diesen Quelltext: $p"; exit 1; }
+  done
+  echo "$SOLL" > .printpi-patches
+fi
 mkdir -p src/printpi-slicer
 # Nur geänderte Dateien ersetzen, damit ninja nicht unnötig neu baut.
 for f in ../orca/programm/* ../schlank/vorschau.cpp ../schlank/vorschau.hpp; do

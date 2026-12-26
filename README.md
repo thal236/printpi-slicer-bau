@@ -57,7 +57,13 @@ Herunterladen, nur als Ergebnis der Bau-Läufe unter *Actions* (90 Tage).
 Dieses Repo enthält nur Bau- und Messskripte. Bambu Studio ist eine Marke von Bambu Lab; dieses Projekt gehört nicht
 zu Bambu Lab.
 
-## Variante `orca`: printpi-slicer auf Basis von OrcaSlicer (Entwurf, v2.5.4-pp1)
+## Variante `orca`: printpi-slicer auf Basis von OrcaSlicer (Entwurf, v2.5.4-pp2)
+
+- **pp2/pp3 (PR #17, Bericht `docs/ORCA_PP2.md`)**: `--duesen plan.json` für Drucker mit mehreren Köpfen, auch mit
+  verschieden großen Düsen (0,2/0,4/0,6/0,8 frei je Kopf am Snapmaker U1): Maschinenprofil je Kopf aus den
+  Einzelprofilen, Filamentprofil je Kopf, Breiten in Prozent, Schichthöhe im gemeinsamen Fenster, Rollen fein/grob,
+  Prüfung nach dem Slicen. Zwei kleine Patches an OrcaSlicer (`orca/patches/`, Schalter, Vorgabe aus). Ohne Plan
+  bleibt der G-Code identisch zum amtlichen Programm. Nichts davon ist an einem Drucker getestet.
 
 - Eigenes kleines Kommandozeilenprogramm wie `schlank`, aber mit `libslic3r` aus **OrcaSlicer**
   (<https://github.com/OrcaSlicer/OrcaSlicer>), festes Tag `v2.5.4`. Für Drucker, die OrcaSlicer kennt, Bambu Studio aber

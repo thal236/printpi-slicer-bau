@@ -18,7 +18,7 @@ permissions:
 env:
   ORCA_TAG: v2.5.4
   ORCA_COMMIT: 74449c731fb5ebcbb13dd950aa2016feef83a76c
-  PRINTPI_VERSION: v2.5.4-pp1
+  PRINTPI_VERSION: v2.5.4-pp2
 
 jobs:
   # Abhängigkeiten (amtliches deps/-Projekt von OrcaSlicer, unverändert). Dauert lange, darum eigener Job mit Cache.
@@ -146,6 +146,7 @@ jobs:
       # Fehlerfälle, Messung; Vergleich des G-Codes mit der Referenz. Pflichtfall verfehlt -> Exit 1.
       - name: Probe-Slices und Vergleich
         run: |
+          set +e
           set -uo pipefail
           rm -rf /tmp/orca-test && mkdir -p /tmp/orca-test
           tar -C /tmp/orca-test -xJf "/tmp/printpi-slicer-$PRINTPI_VERSION-orca-arm64.tar.xz"
@@ -161,6 +162,25 @@ jobs:
           cat ergebnis/probe/bericht.md >> "$GITHUB_STEP_SUMMARY" || true
           # Große Dateien nicht ins Artefakt
           find ergebnis/probe -name '*.gcode' -size +20M -delete || true
+          exit $RC
+
+      # pp2: Düsenplan (--duesen) am Snapmaker U1 – gemischte Düsen, Lücken, Turm an/aus, Stützen, gemalte Flächen,
+      # Fehlerfälle, Vergleich 0,4+0,6 mit dem amtlichen Programm und dessen fertigem Profil. Pflichtfall verfehlt -> Exit 1.
+      - name: Düsenplan-Probe (pp2)
+        if: always()
+        run: |
+          set +e
+          set -uo pipefail
+          [ -x /tmp/orca-test/printpi-slicer/printpi-slicer ] || { echo "kein Programm"; exit 1; }
+          [ -f /tmp/orca-modelle/wuerfel.stl ] || python3 -I orca/skripte/modelle.py /tmp/orca-modelle
+          REF=()
+          [ -f /tmp/orca-referenz/pfad.txt ] && REF=(--referenz "$(cat /tmp/orca-referenz/pfad.txt)")
+          python3 -I orca/skripte/probe_duesen.py --programm /tmp/orca-test/printpi-slicer/printpi-slicer \
+            --resources /tmp/orca-test/printpi-slicer/resources --modelle /tmp/orca-modelle --aus ergebnis/duesen \
+            "${REF[@]}" > /tmp/duesen.log 2>&1
+          RC=$?
+          cat /tmp/duesen.log
+          cat ergebnis/duesen/duesen.md >> "$GITHUB_STEP_SUMMARY" || true
           exit $RC
 
       - name: Ergebnis hochladen

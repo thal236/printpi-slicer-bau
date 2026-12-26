@@ -20,6 +20,7 @@ Der Bambu-Bau (`schlank/`, `bau.yml`) bleibt unverändert. Gebaut wird hier nur 
 | `faelle.json` | Drucker der Probe |
 | `referenz.txt` | Prüfsumme des amtlichen AppImage |
 | `LIZENZHINWEISE.md` | kommt ins Paket |
-| `patches/` | Patches an OrcaSlicer (zurzeit keine) |
+| `skripte/probe_duesen.py` | Probe Düsenplan (pp2/pp3): gemischte Düsen am U1, Fehlerfälle, Vergleich, Speicher |
+| `patches/` | Patches an OrcaSlicer: 0001 Füllung und Turm je Kopf, 0002 Füllreste an die feine Düse (Schalter, Vorgabe aus) |
 
-Bericht: `docs/ORCA_BERICHT.md`.
+Berichte: `docs/ORCA_BERICHT.md` (pp1), `docs/ORCA_PP2.md` (pp2/pp3: Düsenplan `--duesen`, gemischte Düsen, Schichthöhe je Düse, Speicher).

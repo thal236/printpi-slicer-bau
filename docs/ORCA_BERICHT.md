@@ -7,6 +7,10 @@ nichts anderes steht, aus dem Lauf **51849762801** (Commit `8493c76`); der ganze
 des Schritts „Probe-Slices und Vergleich“ und in der Laufzusammenfassung. Zuletzt bestätigt (alle Pflichtfälle in
 Ordnung) durch Lauf 51850886899 (Commit `99b6e67`, nur Beschreibungstexte geändert).
 
+> Nachtrag pp2/pp3 (PR #17): `--duesen` gibt es inzwischen auch hier (Düsenplan für gemischte Düsen), `--koepfe`
+> stellt auch gemalte Flächen um, es gibt zwei Patches an OrcaSlicer. Siehe `docs/ORCA_PP2.md`; dieser Bericht
+> beschreibt den Stand pp1.
+
 ## Kurzfassung
 
 | Frage | Antwort | Beleg |

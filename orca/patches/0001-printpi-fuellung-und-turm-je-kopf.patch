@@ -1,0 +1,100 @@
+printpi-slicer (Variante orca): Füllung und Reinigungsturm je Druckkopf bei verschieden großen Düsen
+
+Herkunft:  eigene Änderung für https://github.com/thal236/printpi-slicer-bau (Ordner orca/), kein fremder Code.
+Grundlage: OrcaSlicer v2.5.4, Commit 74449c731fb5ebcbb13dd950aa2016feef83a76c (https://github.com/OrcaSlicer/OrcaSlicer)
+Lizenz:    AGPL-3.0, wie OrcaSlicer.
+
+Was sich ändert (beides nur, wenn printpi-slicer die Schalter setzt; Vorgabe aus = Verhalten wie OrcaSlicer,
+der G-Code ohne Düsenplan bleibt identisch zum amtlichen Programm):
+
+1. PrintObject::combine_infill (Einstellung infill_combination): OrcaSlicer fasst Füllschichten bis zum
+   Düsendurchmesser zusammen (FIXME im Quelltext: „limit the layer height to max_layer_height“). Mit
+   printpi_fuellung_je_kopf höchstens bis max_layer_height des Kopfs, der diese Füllung druckt (0 = drei Viertel der
+   Düse), nie mehr als der Düsendurchmesser. Beispiel 0,6-Düse am Snapmaker U1: 0,42 statt 0,6 mm.
+2. WipeTower2::set_extruder: die Linienbreite des Turms ist 1,25 x Düse des letzten Filamentplatzes („all extruders
+   are now assumed to have the same diameter“). Mit printpi_turm_linienbreite > 0 gilt dieser Wert für alle Köpfe;
+   printpi-slicer wählt eine Breite, die jede benutzte Düse drucken kann.
+
+Neue Datei src/libslic3r/printpi.hpp (zwei Schalter), definiert in PrintObject.cpp.
+---
+--- a/src/libslic3r/GCode/WipeTower2.cpp	2026-12-14 03:58:44.000000000 +0000
++++ b/src/libslic3r/GCode/WipeTower2.cpp	2026-12-25 22:15:31.929265704 +0000
+@@ -43,6 +43,8 @@
+ #include "libslic3r/Config.hpp"
+ 
+ 
++#include "../printpi.hpp"
++
+ namespace Slic3r
+ {
+ 
+@@ -1191,6 +1193,9 @@
+         m_filpar[idx].max_e_speed = (max_vol_speed / filament_area());
+ 
+     m_perimeter_width = nozzle_diameter * Width_To_Nozzle_Ratio; // all extruders are now assumed to have the same diameter
++    // printpi: bei verschieden großen Düsen eine Breite, die jede benutzte Düse drucken kann (siehe printpi.hpp)
++    if (printpi_turm_linienbreite > 0.f)
++        m_perimeter_width = printpi_turm_linienbreite;
+ 
+     if (m_semm) {
+         std::istringstream stream{config.filament_ramming_parameters.get_at(idx)};
+--- a/src/libslic3r/PrintObject.cpp	2026-12-14 03:58:44.000000000 +0000
++++ b/src/libslic3r/PrintObject.cpp	2026-12-25 22:15:31.933362340 +0000
+@@ -93,6 +93,13 @@
+ 
+ namespace Slic3r { enum class EnforcerBlockerType : int8_t; }
+ 
++#include "printpi.hpp"
++namespace Slic3r {
++// printpi: Schalter, siehe printpi.hpp. Vorgabe aus = Verhalten wie OrcaSlicer.
++bool  printpi_fuellung_je_kopf  = false;
++float printpi_turm_linienbreite = 0.f;
++} // namespace Slic3r
++
+ using namespace std::literals;
+ 
+ //! macro used to mark string used at localization,
+@@ -4995,9 +5002,23 @@
+             nozzle_diameter_for_filament(this->print()->config(), region.config().sparse_infill_filament_id.value, this->print()->is_BBL_printer()),
+             nozzle_diameter_for_filament(this->print()->config(), region.config().internal_solid_filament_id.value, this->print()->is_BBL_printer()));
+         
++        // printpi: Grenze = max_layer_height des Kopfs, der diese Füllung druckt (0 = drei Viertel der Düse, wie
++        // Slicing.cpp), nie mehr als sein Düsendurchmesser. Nicht-Bambu-Drucker: Filamentplatz = Kopf.
++        double printpi_grenze = nozzle_diameter;
++        if (printpi_fuellung_je_kopf) {
++            const PrintConfig &pc   = this->print()->config();
++            const int filament_id   = use_solid_infill ? region.config().internal_solid_filament_id.value : region.config().sparse_infill_filament_id.value;
++            const size_t      kopf  = size_t(std::max(filament_id, 1) - 1);
++            const double      d     = pc.nozzle_diameter.get_at(kopf);
++            const double      mh    = pc.max_layer_height.get_at(kopf);
++            printpi_grenze          = mh > 0. ? std::min(mh, d) : 0.75 * d;
++            nozzle_diameter         = d;
++        }
++
+         //Orca: Limit combination of infill to up to infill_combination_max_layer_height
+         const double infill_combination_max_layer_height = region.config().infill_combination_max_layer_height.get_abs_value(nozzle_diameter);
+         nozzle_diameter = infill_combination_max_layer_height > 0 ? std::min(infill_combination_max_layer_height, nozzle_diameter) : nozzle_diameter;
++        nozzle_diameter = std::min(nozzle_diameter, printpi_grenze);
+         
+         // define the combinations
+         std::vector<size_t> combine(m_layers.size(), 0);
+--- a/src/libslic3r/printpi.hpp	1970-01-01 00:00:00.000000000 +0000
++++ b/src/libslic3r/printpi.hpp	2026-12-25 22:15:31.936529250 +0000
+@@ -0,0 +1,17 @@
++// printpi-slicer: Schalter für zwei kleine Änderungen an libslic3r (orca/patches im Repo printpi-slicer-bau).
++// Vorgabe: beide aus, dann arbeitet libslic3r unverändert wie OrcaSlicer. Gesetzt werden sie nur von
++// printpi-slicer, wenn ein Düsenplan (--duesen) mit verschieden großen Düsen vorliegt.
++#ifndef slic3r_printpi_hpp_
++#define slic3r_printpi_hpp_
++
++namespace Slic3r {
++
++// true: PrintObject::combine_infill fasst Füllung höchstens bis max_layer_height des ausführenden Kopfs zusammen
++// (statt bis zum Düsendurchmesser).
++extern bool  printpi_fuellung_je_kopf;
++// > 0: Linienbreite des Reinigungsturms (WipeTower2) in mm, statt 1,25 x Düse des letzten Filamentplatzes.
++extern float printpi_turm_linienbreite;
++
++} // namespace Slic3r
++
++#endif
