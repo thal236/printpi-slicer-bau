@@ -8,6 +8,10 @@ Speicher und Rechenzeit stammen vom GitHub-Läufer (arm64, 4 Kerne), nicht von e
 Zahlen ohne andere Angabe: Lauf **51864943720**; der ganze Probe-Bericht steht dort im Protokoll des Schritts
 „Düsenplan-Probe (pp2)“ und in der Laufzusammenfassung.
 
+> Nachtrag pp4 (PR #19): Das Speicherziel ist inzwischen erreicht (großes Modell 506–529 MB, Patch 0003); es gibt
+> `--ereignisse`, und die Umstellung bemalter Modelle auf Köpfe hat drei Lücken weniger. Siehe `docs/ORCA_PP4.md`;
+> dieser Bericht beschreibt den Stand pp2/pp3.
+
 ## Kurzfassung
 
 | Frage | Antwort | Beleg |
