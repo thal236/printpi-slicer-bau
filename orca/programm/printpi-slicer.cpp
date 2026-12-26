@@ -44,6 +44,7 @@
 #include "libslic3r/ModelArrange.hpp"
 #include "libslic3r/Print.hpp"
 #include "libslic3r/BuildVolume.hpp"
+#include "libslic3r/Layer.hpp"
 #include "libslic3r/CustomGCode.hpp"
 #include "libslic3r/GCode/GCodeProcessor.hpp"
 #include "libslic3r/GCode/ThumbnailData.hpp"
@@ -147,6 +148,44 @@ void gib_speicher_zurueck()
 #endif
 }
 
+// Obere Schätzung, wie viele Bewegungen der G-Code-Prozessor beim Schreiben festhält (ein Eintrag je G1-Zeile:
+// Druck, Leerfahrt, Rückzug, Wischen): aus den Punkten und der Zahl der fertigen Druckbahnen, je Kopie des Objekts.
+// Dient nur dazu, die Bewegungsliste vorab zu belegen (Patch 0003, printpi_bewegungen_vorab). Zu groß geschätzt
+// kostet nur Adressraum, zu klein geschätzt lässt die Liste wachsen wie ohne Schätzung.
+void zaehle_bahnen(const ExtrusionEntity *e, size_t &punkte, size_t &bahnen)
+{
+    if (e == nullptr) return;
+    if (const auto *sammlung = dynamic_cast<const ExtrusionEntityCollection *>(e)) {
+        for (const ExtrusionEntity *kind : sammlung->entities) zaehle_bahnen(kind, punkte, bahnen);
+        return;
+    }
+    punkte += e->as_polyline().points.size();
+    ++bahnen;
+}
+
+size_t schaetze_bewegungen(const Print &print)
+{
+    size_t punkte = 0, bahnen = 0;
+    for (const PrintObject *o : print.objects()) {
+        size_t p = 0, b = 0;
+        for (const Layer *l : o->layers())
+            for (const LayerRegion *r : l->regions()) {
+                zaehle_bahnen(&r->perimeters, p, b);
+                zaehle_bahnen(&r->fills, p, b);
+            }
+        for (const SupportLayer *l : o->support_layers()) zaehle_bahnen(&l->support_fills, p, b);
+        const size_t kopien = std::max<size_t>(1, o->instances().size());
+        punkte += p * kopien;
+        bahnen += b * kopien;
+    }
+    zaehle_bahnen(&print.skirt(), punkte, bahnen);
+    // Reinigungsturm: Text der Wechsel ist fertig; grob eine Bewegung je 20 Zeichen.
+    size_t turm = 0;
+    for (const auto &schicht : print.wipe_tower_data().tool_changes)
+        for (const auto &w : schicht) turm += w.gcode.size() / 20;
+    return 2 * punkte + 16 * bahnen + turm + 200000;
+}
+
 // Exitcodes
 enum Exit { OK = 0, E_PARAM = 2, E_PROFIL = 3, E_MODELL = 4, E_BETT = 5, E_PRUEFUNG = 6, E_SLICEN = 7, E_EXPORT = 8, E_DUESENPLAN_FEHLT = 9 };
 
@@ -234,8 +273,9 @@ void hilfe()
         "  --speicher          Arbeitsspeicher je Arbeitsschritt auf stderr melden (Messung)\n"
         "  --arenen N          Speicherbereiche der C-Bibliothek begrenzen (Vorgabe: wie das System), nur zur Messung\n"
         "  --ohne-freigabe     nach dem Slicen keinen freien Speicher ans System zurückgeben, nur zur Messung\n"
-        "  --bewegungen-voll   Zwischenpunkte für die Geschwindigkeitsanzeige anlegen wie OrcaSlicer (braucht beim\n"
-        "                      G-Code-Schreiben deutlich mehr Speicher; G-Code und Zeiten sind gleich), nur zur Messung\n"
+        "  --bewegungen-voll   Bewegungsliste des G-Code-Prozessors führen wie OrcaSlicer (mit Zwischenpunkten für die\n"
+        "                      Geschwindigkeitsanzeige, ohne Vorab-Belegung): braucht beim G-Code-Schreiben deutlich mehr\n"
+        "                      Speicher; G-Code und Zeiten sind gleich. Nur zur Messung\n"
         "  --log N             Protokollstufe 0..5 (Standard 1 = nur Fehler)\n"
         "  --version           Version und Fähigkeiten (Merktexte)\n"
         "  --help              diese Hilfe\n"
@@ -1929,6 +1969,8 @@ void pruefe_ereignisse_vorher(const Print &print, const Model &model, const Dyna
         const auto *o = cfg.option<ConfigOptionString>(key);
         return o ? o->value : std::string();
     };
+    const auto *nd = cfg.option<ConfigOptionFloats>("nozzle_diameter");
+    auto duese = [nd](int platz) { return nd && platz >= 1 && size_t(platz) <= nd->values.size() ? nd->values[size_t(platz) - 1] : 0.; };
     for (const CustomGCode::Item &it : er.info.gcodes) {
         if (nach_objekt)
             merke(it, "nach_objekt", "bei „nacheinander drucken“ (print_sequence by object) gibt OrcaSlicer keine Ereignisse je Schicht aus");
@@ -1941,6 +1983,12 @@ void pruefe_ereignisse_vorher(const Print &print, const Model &model, const Dyna
                                                  "Farben und keine eigene Rolle je Filament)");
             else if (er.info.mode != CustomGCode::MultiAsSingle)
                 merke(it, "modus_passt_nicht", "Filamentwechsel je Schicht braucht \"mode\": \"MultiAsSingle\"");
+            else if (duese(platz) > 0. && duese(platz_davor) > 0. && !etwa(duese(platz), duese(platz_davor)))
+                // ToolOrdering tauscht nur das Werkzeug; Linienbreiten und Abstände bleiben die der Düse des Objekts
+                // (PrintRegion/Flow rechnen mit dem Filament der Region). Belegt: die 0,6-Düse druckte 0,42 mm breit.
+                merke(it, "gemischte_duesen", "Filamentwechsel je Schicht zwischen verschieden großen Düsen (Kopf T" + std::to_string(platz_davor - 1) + " " +
+                                              mm(duese(platz_davor)) + " mm, Kopf T" + std::to_string(platz - 1) + " " + mm(duese(platz)) +
+                                              " mm): OrcaSlicer rechnet die Linienbreiten weiter mit der Düse des Objekts");
             else if (platz == platz_davor)
                 merke(it, "gleiches_filament", "Filament " + std::to_string(it.extruder) + " druckt an dieser Stelle schon");
             else
@@ -1986,11 +2034,13 @@ std::string belege_ereignisse(const std::string &gcode_pfad, const Print &print,
         if (erster.empty()) erster = text;
     };
     const auto *nd = cfg.option<ConfigOptionFloats>("nozzle_diameter");
-    // Kopf je Schicht aus den Bewegungen: Schicht (ab 1) -> druckende Köpfe (ab 0)
+    // Kopf je Schicht aus den Bewegungen: Schicht (ab 1) -> druckende Köpfe (ab 0). MoveVertex::layer_id zählt ab 0
+    // (GCodeProcessor::store_move_vertex: max(1, Schichtzähler) - 1); was vor der ersten Schichtmarke druckt
+    // (Anfahrlinie im Startcode, Rolle Custom), trägt ebenfalls 0 und zählt hier nicht.
     std::vector<std::set<int>> koepfe_je_schicht(zs.size() + 1);
     for (const auto &m : result.moves)
-        if (m.type == EMoveType::Extrude && m.delta_extruder > 0.f && m.layer_id >= 1 && m.layer_id <= zs.size())
-            koepfe_je_schicht[m.layer_id].insert(int(m.extruder_id));
+        if (m.type == EMoveType::Extrude && m.delta_extruder > 0.f && m.extrusion_role != erCustom && size_t(m.layer_id) < zs.size())
+            koepfe_je_schicht[size_t(m.layer_id) + 1].insert(int(m.extruder_id));
 
     std::vector<size_t> wechsel;
     for (size_t i = 0; i < n; ++i)
@@ -2220,8 +2270,9 @@ int lauf(int argc, char **argv)
 #else
     if (threads > 0) boost::nowide::cerr << "Hinweis: --threads wirkt nur unter Linux" << std::endl;
 #endif
-    // Schalter aus orca/patches/0003: keine Zwischenpunkte für die Geschwindigkeitsanzeige der Oberfläche. Immer, mit
-    // und ohne Plan; G-Code und Zeitangaben bleiben Byte für Byte gleich (docs/ORCA_PP4.md, Abschnitt Speicher).
+    // Schalter aus orca/patches/0003: keine Zwischenpunkte für die Geschwindigkeitsanzeige der Oberfläche, und die
+    // Bewegungsliste wird vorab belegt (in durchgang). Immer, mit und ohne Plan; G-Code und Zeitangaben bleiben Byte
+    // für Byte gleich (docs/ORCA_PP4.md, Abschnitt Speicher).
     printpi_ohne_zwischenpunkte = !bewegungen_voll;
     set_logging_level(unsigned(std::max(0, log_stufe)));
     detect_platform();
@@ -2529,7 +2580,9 @@ int lauf(int argc, char **argv)
         speicher_mb(jetzt, spitze);
         boost::nowide::cerr << "Speicher " << wo << ": " << int(jetzt) << " MB, Spitze " << int(spitze) << " MB" << std::endl;
     };
-    std::string gcode_pfad = als_3mf ? (fs::temp_directory_path() / fs::unique_path("printpi-%%%%%%%%.gcode")).string() : ziel;
+    // Absoluter Pfad: libslic3r legt den Ordner der Zieldatei an und scheitert an einem leeren Ordnernamen
+    // (--out datei.gcode ohne Ordner endete bisher mit Exit 7).
+    std::string gcode_pfad = als_3mf ? (fs::temp_directory_path() / fs::unique_path("printpi-%%%%%%%%.gcode")).string() : fs::absolute(ziel).string();
     std::unique_ptr<Print>                print_p;
     std::unique_ptr<GCodeProcessorResult> result_p;
     auto durchgang = [&](DynamicPrintConfig &c, bool baender) {
@@ -2572,6 +2625,12 @@ int lauf(int argc, char **argv)
             if (mit_freigabe) gib_speicher_zurueck();
             melde_speicher("nach Freigabe");
             pruefe_turm(print, model, c, turm_gesetzt);
+            // Bewegungsliste des G-Code-Prozessors vorab belegen (Patch 0003): kein Umkopieren beim Wachsen.
+            printpi_bewegungen_vorab = 0;
+            if (!bewegungen_voll) {
+                printpi_bewegungen_vorab = schaetze_bewegungen(print);
+                if (zeige_speicher) boost::nowide::cerr << "Bewegungen geschätzt (vorab belegt): " << printpi_bewegungen_vorab << std::endl;
+            }
             // Zuordnung Filament -> Extruder, wie libslic3r sie beim Slicen festgelegt hat, in cfg übernehmen (wie das
             // Original-CLI in die Platte), damit filament_maps in slice_info.config dazu passt.
             if (!print.get_filament_maps().empty()) c.option<ConfigOptionInts>("filament_map", true)->values = print.get_filament_maps();
@@ -2720,7 +2779,7 @@ int lauf(int argc, char **argv)
         // Gemalte Farben: Kopf je Farbe und ob er im Ergebnis druckt (aus den Bewegungen des G-Code-Prozessors).
         std::set<int> druckt;
         for (const auto &m : result.moves)
-            if (m.type == EMoveType::Extrude && m.delta_extruder > 0.f && m.layer_id >= 1) druckt.insert(int(m.extruder_id));
+            if (m.type == EMoveType::Extrude && m.delta_extruder > 0.f && m.extrusion_role != erCustom) druckt.insert(int(m.extruder_id));
         std::map<int, int> filament_von_platz;
         for (size_t f = 0; f < platz1.size(); ++f) filament_von_platz.emplace(platz1[f], int(f) + 1);
         const auto    *nd = cfg.option<ConfigOptionFloats>("nozzle_diameter");

@@ -21,7 +21,7 @@ Der Bambu-Bau (`schlank/`, `bau.yml`) bleibt unverändert. Gebaut wird hier nur 
 | `referenz.txt` | Prüfsumme des amtlichen AppImage |
 | `LIZENZHINWEISE.md` | kommt ins Paket |
 | `skripte/probe_duesen.py` | Probe Düsenplan (pp2/pp3): gemischte Düsen am U1, Fehlerfälle, Vergleich, Speicher |
-| `patches/` | Patches an OrcaSlicer: 0001 Füllung und Turm je Kopf, 0002 Füllreste an die feine Düse, 0003 keine Zwischenpunkte für die Geschwindigkeitsanzeige (Speicher); alle mit Schalter, Vorgabe aus |
+| `patches/` | Patches an OrcaSlicer: 0001 Füllung und Turm je Kopf, 0002 Füllreste an die feine Düse, 0003 Bewegungsliste des G-Code-Prozessors klein halten (Speicher); alle mit Schalter, Vorgabe aus |
 | `skripte/probe_pp4.py` | Probe pp4: Ereignisse je Schicht (`--ereignisse`, aus der 3MF), bemalte Modelle mit Kopfzuordnung, Speicher |
 | `skripte/kurzbericht.sh` | Kurzbericht eines Laufs (Ergebnis je Schritt, Pflichtfälle); liest die Wochenprüfung |
 

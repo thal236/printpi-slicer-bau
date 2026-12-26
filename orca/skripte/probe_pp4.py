@@ -398,20 +398,22 @@ if ZS:
                     fehler.append(f'Kopf T{k}: Außenwand {b} mm passt nicht zur {d}-mm-Düse')
         return p
 
-    ereignis_fall('wechsel_plan', 'Filamentwechsel auf 2 ab 10,0 mm, Plan 0,4 + 0,6 (Filament 1 → Platz 0, Filament 2 → Platz 2)', [W2], 2,
-                  [(0, 0), (10.0, 2)], plan={'duesen': P46, 'filamente': [0, 2]}, prozess_zusatz=TURM, pruefe=breite_je_kopf({0: 0.4, 2: 0.6}))
-    ereignis_fall('wechsel_plan_um', 'dasselbe, Plan vertauscht (Filament 1 → Platz 3 mit 0,6, Filament 2 → Platz 1 mit 0,4)', [W2], 2,
-                  [(0, 3), (10.0, 1)], plan={'duesen': P46, 'filamente': [3, 1]}, prozess_zusatz=TURM, pruefe=breite_je_kopf({3: 0.6, 1: 0.4}))
-    ereignis_fall('wechsel_ohne_turm', 'Filamentwechsel mit Plan 0,4 + 0,6, Turm aus', [W2], 2, [(0, 0), (10.0, 2)],
-                  plan={'duesen': P46, 'filamente': [0, 2]}, prozess_zusatz={'enable_prime_tower': '0'})
+    # Mit Plan: der Wechsel geht nur zwischen gleich großen Düsen (sonst Exit 6 gemischte_duesen, Fehlerfälle unten).
+    ereignis_fall('wechsel_plan', 'Filamentwechsel auf 2 ab 10,0 mm, Plan 0,4 + 0,6: Filament 1 → Platz 0, Filament 2 → Platz 1 (beide 0,4)', [W2], 2,
+                  [(0, 0), (10.0, 1)], plan={'duesen': P46, 'filamente': [0, 1]}, prozess_zusatz=TURM, pruefe=breite_je_kopf({0: 0.4, 1: 0.4}))
+    ereignis_fall('wechsel_plan_06', 'dasselbe an den 0,6-Düsen: Filament 1 → Platz 3, Filament 2 → Platz 2', [W2], 2,
+                  [(0, 3), (10.0, 2)], plan={'duesen': P46, 'filamente': [3, 2]}, prozess_zusatz=TURM, pruefe=breite_je_kopf({3: 0.6, 2: 0.6}))
+    ereignis_fall('wechsel_ohne_turm', 'Filamentwechsel mit Plan (Platz 0 → Platz 1), Turm aus', [W2], 2, [(0, 0), (10.0, 1)],
+                  plan={'duesen': P46, 'filamente': [0, 1]}, prozess_zusatz={'enable_prime_tower': '0'})
     MEHR = [{'type': 'PausePrint', 'print_z': 4.0}, {'type': 'ToolChange', 'print_z': 8.0, 'extruder': 2},
             {'type': 'Custom', 'print_z': 12.0, 'extra': 'M117 Schicht zwoelf'}, {'type': 'ToolChange', 'print_z': 14.0, 'extruder': 1},
             {'type': 'ToolChange', 'print_z': 16.0, 'extruder': 3}]
     ereignis_fall('mehrere', 'Pause 4,0 · Wechsel → 2 ab 8,0 · eigener Text 12,0 · Wechsel → 1 ab 14,0 · Wechsel → 3 ab 16,0, ohne Angabe', MEHR, 3,
                   [(0, 0), (8.0, 1), (14.0, 0), (16.0, 2)], prozess_zusatz=TURM)
-    ereignis_fall('mehrere_plan', 'dasselbe mit Plan: Filament 1 → Platz 1 (0,4), 2 → Platz 3 (0,6), 3 → Platz 2 (0,6)', MEHR, 3,
-                  [(0, 1), (8.0, 3), (14.0, 1), (16.0, 2)], plan={'duesen': P46, 'filamente': [1, 3, 2]}, prozess_zusatz=TURM,
-                  pruefe=breite_je_kopf({1: 0.4, 3: 0.6, 2: 0.6}))
+    P6444 = duesen((0, 0.6), (1, 0.4), (2, 0.4), (3, 0.4))
+    ereignis_fall('mehrere_plan', 'dasselbe mit Plan 0,6 + 3 × 0,4: Filament 1 → Platz 1, 2 → Platz 3, 3 → Platz 2 (alle 0,4; Platz 0 mit 0,6 unbenutzt)', MEHR, 3,
+                  [(0, 1), (8.0, 3), (14.0, 1), (16.0, 2)], plan={'duesen': P6444, 'filamente': [1, 3, 2]}, prozess_zusatz=TURM,
+                  pruefe=breite_je_kopf({1: 0.4, 3: 0.4, 2: 0.4}))
 
     def pause_vor_wechsel(e, r, fehler):
         w = e['w']
@@ -424,8 +426,8 @@ if ZS:
         else:
             fehler.append('Pause oder Werkzeugbefehl nicht gefunden')
 
-    ereignis_fall('pause_und_wechsel', 'Pause und Wechsel → 2 beide bei 10,0 mm (Plan 0,4 + 0,6)', [dict(PAUSE, print_z=10.0), W2], 2,
-                  [(0, 0), (10.0, 2)], plan={'duesen': P46, 'filamente': [0, 2]}, prozess_zusatz=TURM, pruefe=pause_vor_wechsel)
+    ereignis_fall('pause_und_wechsel', 'Pause und Wechsel → 2 beide bei 10,0 mm (Plan, Platz 0 → Platz 1)', [dict(PAUSE, print_z=10.0), W2], 2,
+                  [(0, 0), (10.0, 1)], plan={'duesen': P46, 'filamente': [0, 1]}, prozess_zusatz=TURM, pruefe=pause_vor_wechsel)
     # zwischen zwei Schichten: Wechsel gilt ab der ersten Schicht mit Höhe >= z, Pause auf der nächstliegenden
     zw = round(0.5 * (ZS[39] + ZS[40]) + 0.03, 4)
     ereignis_fall('zwischen', f'Pause und Wechsel bei {zw} mm (zwischen Schicht 40 und 41, näher an 41)',
@@ -442,9 +444,9 @@ if ZS:
                   modell='ereignis.3mf', aus_datei=False, prozess_zusatz=TURM)
     ereignis_fall('aus_3mf_koepfe', 'Ereignisse aus der 3MF, --koepfe 2,4', D3, 2, [(0, 1), (10.0, 3)], modell='ereignis.3mf', aus_datei=False,
                   koepfe='2,4', prozess_zusatz=TURM)
-    ereignis_fall('aus_3mf_plan', 'Ereignisse aus der 3MF, Plan 0,4 + 0,6 (Filament 1 → Platz 2, Filament 2 → Platz 0)', D3, 2, [(0, 2), (10.0, 0)],
-                  modell='ereignis.3mf', aus_datei=False, plan={'duesen': P46, 'filamente': [2, 0]}, prozess_zusatz=TURM,
-                  pruefe=breite_je_kopf({2: 0.6, 0: 0.4}))
+    ereignis_fall('aus_3mf_plan', 'Ereignisse aus der 3MF, Plan 0,4 + 0,6 (Filament 1 → Platz 3, Filament 2 → Platz 2, beide 0,6)', D3, 2, [(0, 3), (10.0, 2)],
+                  modell='ereignis.3mf', aus_datei=False, plan={'duesen': P46, 'filamente': [3, 2]}, prozess_zusatz=TURM,
+                  pruefe=breite_je_kopf({3: 0.6, 2: 0.6}))
     ereignis_fall('ersetzt_3mf', '--ereignisse ersetzt die Ereignisse der 3MF (nur eigener Text 6,0 mm)', [dict(TEXT, print_z=6.0)], 2, [(0, 0)],
                   modell='ereignis.3mf', prozess_zusatz=TURM)
 
@@ -504,6 +506,10 @@ if ZS:
     fehlerfall('f_rollen', 'Filamentwechsel mit Rollen im Plan (Füllung grob)', 6, 'mehrfarbiges_objekt', [W2], n_fil=2,
                plan={'duesen': P46, 'filamente': [0, 2], 'rollen': {'fuellung': 'grob'}}, prozess_zusatz=TURM)
     fehlerfall('f_modus_passt_nicht', 'Filamentwechsel mit "mode": "MultiExtruder"', 6, 'modus_passt_nicht', [W2], n_fil=2, modus='MultiExtruder')
+    fehlerfall('f_gemischt', 'Filamentwechsel zwischen verschieden großen Düsen (Plan: Platz 0 mit 0,4 → Platz 2 mit 0,6)', 6, 'gemischte_duesen', [W2],
+               n_fil=2, plan={'duesen': P46, 'filamente': [0, 2]}, prozess_zusatz=TURM)
+    fehlerfall('f_gemischt_3mf', 'dasselbe mit den Ereignissen aus der 3MF', 6, 'gemischte_duesen', n_fil=2, modell='ereignis.3mf',
+               plan={'duesen': P46, 'filamente': [2, 0]}, prozess_zusatz=TURM)
     fehlerfall('f_gleiches', 'Wechsel auf Filament 1, das schon druckt', 6, 'gleiches_filament', [dict(W2, extruder=1)], n_fil=2)
     za, zb = round(ZS[49] - 0.02, 4), round(ZS[49] - 0.01, 4)
     fehlerfall('f_zwei_wechsel', f'zwei Wechsel in derselben Schicht ({za} und {zb} mm)', 6, 'gleiche_schicht',
@@ -626,10 +632,12 @@ def pruefe_stuetzen(objekt_kopf, stuetz_kopf, links=True, rechts=False):
         if st['e'] <= 0:
             fehler.append('keine Stützen im G-Code')
             return
-        if links and not rechts and not (st['x'][1] <= OX + 15 + 3.0):
-            fehler.append(f'Stützen reichen bis x {st["x"][1]:.1f}, gemalt ist nur der linke Arm (bis {OX + 15:g})')
-        if rechts and not links and not (st['x'][0] >= OX + 25 - 3.0):
-            fehler.append(f'Stützen beginnen bei x {st["x"][0]:.1f}, frei ist nur der rechte Arm (ab {OX + 25:g})')
+        # Die Stützen sind unten breiter als der Arm (Rand der ersten Schicht) und laufen seitlich an der Säule vorbei;
+        # entscheidend ist die Seite: nichts jenseits der Säulenmitte (x = OX + 20).
+        if links and not rechts and not (st['x'][1] < OX + 20 and st['x'][0] < OX + 5):
+            fehler.append(f'Stützen bei x {st["x"][0]:.1f}–{st["x"][1]:.1f}, gemalt ist nur der linke Arm ({OX:g}–{OX + 15:g})')
+        if rechts and not links and not (st['x'][0] > OX + 20 and st['x'][1] > OX + 35):
+            fehler.append(f'Stützen bei x {st["x"][0]:.1f}–{st["x"][1]:.1f}, frei ist nur der rechte Arm ({OX + 25:g}–{OX + 40:g})')
         bm = e['bemalung']
         if not bm or bm['stuetzen']['erzwingen'] + bm['stuetzen']['sperren'] < 1:
             fehler.append(f'Ausgabe „Bemalung“ nennt die gemalten Stützen nicht: {bm}')
@@ -754,9 +762,9 @@ if not A.ohne_speicher and os.path.isfile(os.path.join(A.modelle, 'gross.stl')):
     # mit Düsenplan, zwei Köpfen und Ereignissen: die Prüfungen nach dem Slicen lesen die Bewegungsliste
     pe = datei('sp_ereignisse.json', {'mode': 'MultiAsSingle', 'gcodes': [{'type': 'PausePrint', 'print_z': 5.0},
                                                                        {'type': 'ToolChange', 'print_z': 10.0, 'extruder': 2}]})
-    pp = datei('sp_plan.json', {'duesen': P46, 'filamente': [0, 2]})
+    pp = datei('sp_plan.json', {'duesen': P46, 'filamente': [3, 2]})
     pz2 = schreibe_flach('process', P04, f'{o}/sp_prozess2.json', TURM)
-    speicher_paar('plan', 'Würfel mit Plan 0,4 + 0,6, Pause und Filamentwechsel', WUERFEL, [F04, F04], ['--duesen', pp, '--ereignisse', pe], M04, pz2, VAR)
+    speicher_paar('plan', 'Würfel mit Plan 0,4 + 0,6 (Platz 3 → Platz 2), Pause und Filamentwechsel', WUERFEL, [F04, F04], ['--duesen', pp, '--ereignisse', pe], M04, pz2, VAR)
 
 # ---------------------------------------------------------------------------------------------------------------
 # Bericht
