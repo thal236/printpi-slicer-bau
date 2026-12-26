@@ -695,7 +695,7 @@ def gesamturteil(e):
     if u.startswith(('beide scheitern', 'printpi scheitert')) and e.get('grund_unser'):
         u += f' [printpi: {e["grund_unser"]}]'
     if 'mit_farben_der_referenz' in e:
-        u += f' (mit den Farben der Referenz: {e["mit_farben_der_referenz"].get("urteil")})'
+        u += f' (mit den Farben der Referenz: {gesamturteil(e["mit_farben_der_referenz"])})'
     if 'mit_grenzwert' in e:
         g = e['mit_grenzwert']
         u += f' (Gegenprobe {", ".join(g.get("angepasst", []))}: {gesamturteil(g)})'
