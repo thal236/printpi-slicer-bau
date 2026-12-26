@@ -18,7 +18,7 @@ permissions:
 env:
   ORCA_TAG: v2.5.4
   ORCA_COMMIT: 74449c731fb5ebcbb13dd950aa2016feef83a76c
-  PRINTPI_VERSION: v2.5.4-pp2
+  PRINTPI_VERSION: v2.5.4-pp4
 
 jobs:
   # Abhängigkeiten (amtliches deps/-Projekt von OrcaSlicer, unverändert). Dauert lange, darum eigener Job mit Cache.
