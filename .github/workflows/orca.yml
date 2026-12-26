@@ -248,6 +248,22 @@ jobs:
           rm -rf ergebnis/pp5/_datadir
           exit $RC
 
+      # pp5: Bericht (--bericht, JSON: angewandt/umgerechnet/verworfen) und --projekt-aus-3mf an eigenen 3MF-Dateien
+      # (Projekt- und Platten-Einstellungen, Einstellungen am Objekt, Höhenbereich, Schichthöhen-Profil).
+      - name: Probe pp5 (Bericht, --projekt-aus-3mf)
+        id: bericht
+        if: always()
+        run: |
+          set +e
+          set -uo pipefail
+          [ -x /tmp/orca-test/printpi-slicer/printpi-slicer ] || { echo "kein Programm"; exit 1; }
+          python3 -I orca/skripte/probe_bericht.py --programm /tmp/orca-test/printpi-slicer/printpi-slicer \
+            --resources /tmp/orca-test/printpi-slicer/resources --aus ergebnis/bericht > /tmp/bericht.log 2>&1
+          RC=$?
+          cat /tmp/bericht.log
+          cat ergebnis/bericht/bericht_probe.md >> "$GITHUB_STEP_SUMMARY" || true
+          exit $RC
+
       # Kurzbericht: Ergebnis je Schritt und die Pflichtfall-Listen der Proben. Liest die Wochenprüfung für ihr Issue.
       - name: Kurzbericht
         if: always()
@@ -260,6 +276,7 @@ jobs:
           S_DUESEN: ${{ steps.duesen.outcome }}
           S_PP4: ${{ steps.pp4.outcome }}
           S_PP5: ${{ steps.pp5.outcome }}
+          S_BERICHT: ${{ steps.bericht.outcome }}
         run: bash orca/skripte/kurzbericht.sh
 
       - name: Ergebnis hochladen

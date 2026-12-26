@@ -194,10 +194,64 @@ struct Fehler : std::runtime_error {
     Fehler(int c, const std::string &m) : std::runtime_error(m), code(c) {}
 };
 
+// ---------------------------------------------------------------------------------------------
+// Bericht (--bericht DATEI, pp5): was aus Profilen, Projektwerten und Modell übernommen („angewandt“), umgerechnet
+// oder verworfen wurde. Aufbau wie in der Bambu-Fassung (docs/PP7.md, docs/PP8.md auf claude/pp7, claude/pp8),
+// soweit er passt; Abweichungen in docs/ORCA_PP5.md. Geschrieben über eine Zwischendatei, auch bei Abbruch.
+// ---------------------------------------------------------------------------------------------
+const char *const ANGEWANDT       = "angewandt";
+const char *const UMGERECHNET     = "umgerechnet";
+const char *const VERWORFEN       = "verworfen";
+const char *const NICHT_VORHANDEN = "nicht_vorhanden";
+std::string       g_bericht_datei;
+nlohmann::json    g_bericht = nlohmann::json::object();
+
+void bericht_warnung(const std::string &t) { g_bericht["warnungen"].push_back(t); }
+
+// Fester Grund am Ende einer Meldung („… (grund)“, nur Kleinbuchstaben und _), sonst leer.
+std::string grund_aus(const std::string &m)
+{
+    if (m.size() < 3 || m.back() != ')') return {};
+    const size_t a = m.rfind('(');
+    if (a == std::string::npos) return {};
+    const std::string g = m.substr(a + 1, m.size() - a - 2);
+    if (g.empty() || !std::all_of(g.begin(), g.end(), [](char c) { return (c >= 'a' && c <= 'z') || c == '_'; })) return {};
+    return g;
+}
+
+bool schreibe_bericht(int exit_code, const std::string &fehler) noexcept
+{
+    if (g_bericht_datei.empty()) return true;
+    try {
+        nlohmann::json j = g_bericht;
+        j["exit"]        = exit_code;
+        if (exit_code != 0) {
+            j["fehler"] = fehler;
+            if (const std::string g = grund_aus(fehler); !g.empty()) j["fehler_grund"] = g;
+        }
+        const std::string teil = g_bericht_datei + ".teil";
+        {
+            boost::nowide::ofstream o(teil);
+            o << j.dump(1) << '\n';
+            o.close();
+            if (!o) return false;
+        }
+        boost::system::error_code ec;
+        fs::rename(teil, g_bericht_datei, ec);
+        return !ec;
+    } catch (...) {
+        return false;
+    }
+}
+
 // Merktexte der Fähigkeiten, fest im Programm (printpi sucht sie im Programmtext oder in --version/--help).
+// pp5: printpi-orca-bericht-v1 = --bericht (JSON: angewandt/umgerechnet/verworfen) und --projekt-aus-3mf rechnet Farben
+// und Spülmengen der 3MF auf Filamente und Köpfe um; printpi-orca-hersteller-v1 = --version nennt in der Zeile
+// „Hersteller:“ die Herstellerordner, deren Profile neben dem Programm liegen (resources/profiles).
 const char *const FAEHIGKEITEN[] = {"printpi-orca-v1", "printpi-projektwerte-v1", "printpi-koepfe-v1", "printpi-gcode-vorschau-v1",
                                     "printpi-orca-duesen-v1", "printpi-orca-je-duese-v1",
-                                    "printpi-orca-ereignisse-v1", "printpi-orca-bemalung-v1"};
+                                    "printpi-orca-ereignisse-v1", "printpi-orca-bemalung-v1",
+                                    "printpi-orca-bericht-v1", "printpi-orca-hersteller-v1"};
 
 #ifndef PRINTPI_VERSION
 #define PRINTPI_VERSION "unbekannt"
@@ -227,10 +281,29 @@ std::string faehigkeiten_text()
     return t;
 }
 
+// Herstellerordner mit Druckerprofilen in resources/profiles neben dem Programm (Aufbau des Pakets); leer, wenn keine.
+std::string hersteller_text()
+{
+    std::vector<std::string> namen;
+    try {
+        boost::system::error_code ec;
+        const fs::path            exe = fs::read_symlink("/proc/self/exe", ec);
+        const fs::path            dir = (ec ? fs::path() : exe.parent_path()) / "resources" / "profiles";
+        if (fs::is_directory(dir))
+            for (fs::directory_iterator it(dir), end; it != end; ++it)
+                if (fs::is_directory(it->path() / "machine")) namen.push_back(it->path().filename().string());
+    } catch (...) {}
+    std::sort(namen.begin(), namen.end());
+    std::string t;
+    for (const std::string &n : namen) t += (t.empty() ? "" : " ") + n;
+    return t;
+}
+
 void version()
 {
     std::cout << "printpi-slicer " << PRINTPI_VERSION << " (Variante orca, libslic3r aus OrcaSlicer " << SoftFever_VERSION << ")\n"
-              << "Faehigkeiten: " << faehigkeiten_text() << "\n";
+              << "Faehigkeiten: " << faehigkeiten_text() << "\n"
+              << "Hersteller: " << hersteller_text() << "\n";
 }
 
 void hilfe()
@@ -265,10 +338,15 @@ void hilfe()
         "                      Filamentwechsel auf dem Kopf des Filaments. Nach dem Slicen wird jedes Ereignis belegt\n"
         "                      (richtige Schicht, genau einmal, richtiger Kopf), sonst Exit 6 mit festem Grund und keine\n"
         "                      Zieldatei. Ausgabe zusätzlich \"Ereignisse: {…}\"\n"
+        "  --bericht DATEI     JSON-Bericht schreiben, auch bei Abbruch: was aus Profilen, Projektwerten und Modell\n"
+        "                      übernommen (angewandt), umgerechnet oder verworfen wurde, mit Grund; Aufbau wie in der\n"
+        "                      Bambu-Fassung (docs/ORCA_PP5.md). Ein alter Bericht wird zu Beginn gelöscht\n"
         "  --ohne-vorschau     keine Vorschaubilder (weder im G-Code noch in der .gcode.3mf)\n"
         "  --projekt-aus-3mf   Projektwerte aus Metadata/project_settings.config der 3MF übernehmen (Spülmengen-Faktor\n"
         "                      flush_multiplier[_fast], prime_volume_mode, Turm-Position wipe_tower_x/y, Drehung,\n"
-        "                      Spülmengen flush_volumes_matrix, filament_colour); Werte aus der --process-Datei gehen vor\n"
+        "                      Spülmengen flush_volumes_matrix, filament_colour); Werte aus der --process-Datei gehen vor.\n"
+        "                      Farben und Spülmengen der 3MF gelten in der Reihenfolge ihrer Filamente: genommen werden\n"
+        "                      die ersten n und auf die Köpfe umgestellt; Turm-Position der Platte 1\n"
         "  --threads N         Zahl der Rechenfäden (Vorgabe 0 = alle Kerne); weniger Fäden = weniger Speicher, mehr Zeit\n"
         "  --speicher          Arbeitsspeicher je Arbeitsschritt auf stderr melden (Messung)\n"
         "  --arenen N          Speicherbereiche der C-Bibliothek begrenzen (Vorgabe: wie das System), nur zur Messung\n"
@@ -357,8 +435,13 @@ public:
                 }
         Preset::normalize(cfg);
         std::string falsch = Preset::remove_invalid_keys(cfg, standard(t));
-        if (!falsch.empty())
+        if (!falsch.empty()) {
             boost::nowide::cerr << "Hinweis: ungültige Schlüssel entfernt (" << p.name << "): " << falsch << std::endl;
+            std::vector<std::string> teile;
+            boost::algorithm::split(teile, falsch, boost::algorithm::is_any_of(", "), boost::algorithm::token_compress_on);
+            for (const std::string &k : teile)
+                if (!k.empty()) m_entfernt[t].insert(k);
+        }
         Preset preset(t, p.name);
         preset.config      = std::move(cfg);
         preset.filament_id = p.filament_id;
@@ -371,6 +454,9 @@ public:
 
     // Projektwerte aus der Prozessdatei (leer, wenn keine darin stehen).
     const DynamicPrintConfig &projektwerte() const { return m_projekt; }
+
+    // Beim Laden entfernte unbekannte Schlüssel je Profilart (für den Bericht).
+    const std::map<Preset::Type, std::set<std::string>> &entfernt() const { return m_entfernt; }
 
     // Alle Profile eines Typs: Name -> Datei (Filamente samt Bibliothek). Für den Düsenplan (Einzelprofil je
     // Düsengröße, Filamentprofil je Kopf).
@@ -499,6 +585,7 @@ private:
     std::map<std::string, Profil>                          m_cache;
     std::map<Preset::Type, std::map<std::string, fs::path>> m_index;
     DynamicPrintConfig                                     m_projekt;
+    std::map<Preset::Type, std::set<std::string>>          m_entfernt;
 };
 
 // Projektwerte setzen (vor dem Slicen). Spülmengen-Faktor: ein Wert gilt für alle Extruder. Bereich wie im
@@ -544,10 +631,98 @@ void wende_projektwerte_an(DynamicPrintConfig &cfg, const DynamicPrintConfig &we
     boost::nowide::cerr << "Projektwerte (" << quelle << "): " << text << std::endl;
 }
 
+// Projektwert aus der 3MF auf diesen Lauf umrechnen (pp5). n = Zahl der --filament, platz1 = Filamentplatz (Kopf, ab 1)
+// je --filament, plaetze = Zahl der Filamentplätze (mit --koepfe bis zum höchsten Kopf), extruder = Zahl der Köpfe.
+// Die 3MF zählt Farben und Spülmengen in der Reihenfolge ihrer Filamente; hier gelten die ersten n, umgestellt auf die
+// Plätze (unbelegte Plätze wie das erste Filament, das dort als Platzhalter liegt). Der Wert für den Lauf kommt nach
+// ziel; der Eintrag für den Bericht ist der Rückgabewert. Bisher (pp4) endete eine abweichende Anzahl mit Exit 2.
+nlohmann::json rechne_projektwert_um(const std::string &k, const DynamicPrintConfig &datei, DynamicPrintConfig &ziel, size_t n,
+                                     const std::vector<int> &platz1, size_t plaetze, size_t extruder)
+{
+    nlohmann::json e = {{"schluessel", k}, {"quelle", "3mf"}, {"wert", datei.opt_serialize(k)}, {"stand", ANGEWANDT}};
+    bool umgestellt = plaetze != n;
+    for (size_t f = 0; f < platz1.size(); ++f) umgestellt = umgestellt || platz1[f] != int(f) + 1;
+    auto filament_von_platz = [&platz1](size_t s) -> size_t {
+        for (size_t f = 0; f < platz1.size(); ++f)
+            if (size_t(platz1[f]) == s + 1) return f;
+        return 0; // Platzhalter: erstes Filament
+    };
+    auto verwerfen = [&e](const char *grund) {
+        e["stand"] = VERWORFEN;
+        e["grund"] = grund;
+        return e;
+    };
+    const auto *zahlen = dynamic_cast<const ConfigOptionFloats *>(datei.option(k));
+    if (k == "filament_colour") {
+        const auto *t = dynamic_cast<const ConfigOptionStrings *>(datei.option(k));
+        if (!t) return verwerfen("passt_nicht");
+        const auto &v = t->values;
+        if (v.size() < n) return verwerfen("zu_wenige_werte");
+        std::vector<std::string> neu(plaetze);
+        for (size_t s = 0; s < plaetze; ++s) neu[s] = v[filament_von_platz(s)];
+        ziel.set_key_value(k, new ConfigOptionStrings(neu));
+        if (v.size() != n || umgestellt) {
+            e["stand"] = UMGERECHNET;
+            e["grund"] = umgestellt ? "filament_auf_kopf" : "auf_filamente_gekuerzt";
+        }
+    } else if (k == "flush_volumes_matrix") {
+        if (!zahlen) return verwerfen("passt_nicht");
+        const auto  &v  = zahlen->values;
+        const auto  *nd = datei.option<ConfigOptionFloats>("nozzle_diameter");
+        const size_t e3 = nd && !nd->values.empty() ? nd->values.size() : 1;
+        if (e3 != extruder) return verwerfen("andere_duesenzahl");
+        if (v.empty() || v.size() % e3 != 0) return verwerfen("passt_nicht");
+        const size_t mm = v.size() / e3, m = size_t(std::lround(std::sqrt(double(mm))));
+        if (m * m != mm) return verwerfen("passt_nicht");
+        if (m < n) return verwerfen("zu_wenige_werte");
+        std::vector<double> neu(plaetze * plaetze * extruder, 0.);
+        for (size_t d = 0; d < extruder; ++d)
+            for (size_t i = 0; i < plaetze; ++i)
+                for (size_t j = 0; j < plaetze; ++j)
+                    if (i != j) neu[d * plaetze * plaetze + i * plaetze + j] = v[d * m * m + filament_von_platz(i) * m + filament_von_platz(j)];
+        ziel.set_key_value(k, new ConfigOptionFloats(neu));
+        if (m != plaetze || umgestellt) {
+            e["stand"] = UMGERECHNET;
+            e["grund"] = umgestellt ? "filament_auf_kopf" : "auf_filamente_gekuerzt";
+        }
+    } else if (k == "flush_multiplier" || k == "flush_multiplier_fast") {
+        if (!zahlen || zahlen->values.empty()) return verwerfen("passt_nicht");
+        std::vector<double> v = zahlen->values;
+        if (v.size() != extruder) {
+            v.resize(extruder, v.back());
+            e["stand"] = UMGERECHNET;
+            e["grund"] = "auf_duesenzahl";
+        }
+        ziel.set_key_value(k, new ConfigOptionFloats(v));
+    } else if (k == "wipe_tower_x" || k == "wipe_tower_y") {
+        if (!zahlen || zahlen->values.empty()) return verwerfen("passt_nicht");
+        const auto &v = zahlen->values;
+        ziel.set_key_value(k, new ConfigOptionFloats({v.front()}));
+        if (v.size() > 1) {
+            e["stand"] = UMGERECHNET;
+            e["grund"] = "nur_platte_1";
+        }
+    } else {
+        ziel.set_key_value(k, datei.option(k)->clone());
+    }
+    return e;
+}
+
 // ---------------------------------------------------------------------------------------------
 // Modell laden und aufs Bett stellen
 // ---------------------------------------------------------------------------------------------
-Model lade_modell(const std::string &pfad, bool &hat_platten, DynamicPrintConfig *projekt_3mf = nullptr)
+// Was eine 3MF außer dem Modell mitbringt (für den Bericht): alle Projekt-Einstellungen, Einstellungen von Platte 1,
+// Zahl der Platten und der eingebetteten Profile, beim Lesen ersetzte oder unbekannte Werte.
+struct DateiInfo {
+    bool                     ist_3mf = false;
+    size_t                   platten = 0, eingebettete_profile = 0;
+    DynamicPrintConfig       projekt;
+    DynamicPrintConfig       platte1;
+    nlohmann::json           ersetzt   = nlohmann::json::array();
+    std::vector<std::string> unbekannt;
+};
+
+Model lade_modell(const std::string &pfad, bool &hat_platten, DynamicPrintConfig *projekt_3mf = nullptr, DateiInfo *info = nullptr)
 {
     std::string klein = boost::algorithm::to_lower_copy(pfad);
     Model       model;
@@ -567,6 +742,21 @@ Model lade_modell(const std::string &pfad, bool &hat_platten, DynamicPrintConfig
             // Original-CLI (need_arrange = false). Achtung: der Leser füllt PlateData::objects_and_instances nicht
             // (nur obj_inst_map mit Datei-IDs); welche Teile auf Platte 1 liegen, entscheidet nur_platte_1() nach Lage.
             hat_platten = !platten.empty();
+            if (info) {
+                info->ist_3mf              = true;
+                info->platten              = platten.size();
+                info->eingebettete_profile = projekt_presets.size();
+                info->projekt              = datei_cfg;
+                if (!platten.empty() && platten.front()) info->platte1 = platten.front()->config;
+                for (const ConfigSubstitution &e : ctx.substitutions)
+                    if (e.opt_def)
+                        info->ersetzt.push_back({{"schluessel", e.opt_def->opt_key},
+                                                 {"wert", e.old_value},
+                                                 {"wert_ziel", e.new_value ? nlohmann::json(e.new_value->serialize()) : nlohmann::json()},
+                                                 {"stand", UMGERECHNET},
+                                                 {"grund", "beim_lesen_ersetzt"}});
+                info->unbekannt = ctx.unrecogized_keys;
+            }
             if (projekt_3mf)
                 for (const char *k : PROJEKT_SCHLUESSEL)
                     if (datei_cfg.has(k)) projekt_3mf->set_key_value(k, datei_cfg.option(k)->clone());
@@ -871,6 +1061,182 @@ Bemalung lese_bemalung(const Model &model, size_t plaetze, bool mehrere_koepfe)
     return b;
 }
 
+// ---------------------------------------------------------------------------------------------
+// Bericht: Modelldaten (Einstellungen an Objekt, Teil, Höhenbereich; Schichthöhen-Profil; Bemalung)
+// ---------------------------------------------------------------------------------------------
+nlohmann::json einstellungen_json(const ModelConfig &c)
+{
+    nlohmann::json j = nlohmann::json::object();
+    for (const std::string &k : c.keys()) j[k] = c.opt_serialize(k);
+    return j;
+}
+
+// Einstellungen am Modell, wie sie gerade sind. Vor dem Umstellen auf Köpfe aufgerufen = Stand der Datei.
+// "_id" (Kennung des Objekts) ist nur intern und kommt nicht in den Bericht.
+nlohmann::json modell_stand(const Model &model)
+{
+    nlohmann::json liste = nlohmann::json::array();
+    for (size_t n = 0; n < model.objects.size(); ++n) {
+        const ModelObject *o     = model.objects[n];
+        nlohmann::json     teile = nlohmann::json::array();
+        for (const ModelVolume *v : o->volumes)
+            teile.push_back({{"name", v->name},
+                             {"art", v->is_model_part() ? "teil" : v->is_modifier() ? "modifier" : "anderes"},
+                             {"einstellungen", einstellungen_json(v->config)}});
+        nlohmann::json bereiche = nlohmann::json::array();
+        for (const auto &b : o->layer_config_ranges)
+            bereiche.push_back({{"z_von", b.first.first}, {"z_bis", b.first.second}, {"werte", einstellungen_json(b.second)}});
+        liste.push_back({{"_id", size_t(o->id().id)}, {"name", o->name}, {"nr", n + 1}, {"einstellungen", einstellungen_json(o->config)},
+                         {"teile", teile}, {"bereiche", bereiche}});
+    }
+    return liste;
+}
+
+// Einstellungen vorher (Datei) / nachher (womit geslict wurde): angewandt, wenn gleich; umgerechnet, wenn das
+// Programm sie geändert hat (nur mit --koepfe/--duesen: Filamentnummer -> Kopf).
+nlohmann::json vergleiche_einstellungen(const nlohmann::json &vorher, const nlohmann::json &nachher)
+{
+    nlohmann::json        aus = nlohmann::json::array();
+    std::set<std::string> alle;
+    for (auto it = vorher.begin(); it != vorher.end(); ++it) alle.insert(it.key());
+    for (auto it = nachher.begin(); it != nachher.end(); ++it) alle.insert(it.key());
+    for (const std::string &k : alle) {
+        const bool     v = vorher.contains(k), n = nachher.contains(k);
+        nlohmann::json e = {{"schluessel", k}, {"wert", v ? vorher[k] : nlohmann::json()}};
+        if (v && n && vorher[k] == nachher[k])
+            e["stand"] = ANGEWANDT;
+        else if (n) {
+            e["wert_ziel"] = nachher[k];
+            e["stand"]     = UMGERECHNET;
+            e["grund"]     = "filament_auf_kopf";
+        } else {
+            e["stand"] = VERWORFEN;
+            e["grund"] = "entfernt";
+        }
+        aus.push_back(e);
+    }
+    return aus;
+}
+
+// Häufigste Schichthöhe der Objektschichten mit z_von < z (ohne Raft) <= z_bis; 0, wenn keine.
+double haeufigste_hoehe(const PrintObject &po, double z_von, double z_bis)
+{
+    std::map<long, int> zahl;
+    const double        basis = po.slicing_parameters().object_print_z_min;
+    for (const Layer *l : po.layers()) {
+        const double z = l->print_z - basis;
+        if (z > z_von + 1e-6 && z <= z_bis + 1e-6) ++zahl[std::lround(l->height * 1e4)];
+    }
+    long best = 0;
+    int  n    = 0;
+    for (const auto &[h, k] : zahl)
+        if (k > n) best = h, n = k;
+    return n ? double(best) / 1e4 : 0.;
+}
+
+// Objekte für den Bericht: Stand der Datei (vorher) gegen das geslicte Modell und die Schichten von libslic3r.
+// OrcaSlicer übernimmt Profil und Bereiche ohne Rückfrage oder ersetzt ein unpassendes Profil still durch gleichmäßige
+// Schichten (PrintObject::update_layer_height_profile). Hier wird nur berichtet, nichts abgebrochen.
+nlohmann::json objekte_bericht(const nlohmann::json &vorher, const Model &model, const Print &print)
+{
+    const nlohmann::json nachher = modell_stand(model);
+    nlohmann::json       aus     = nlohmann::json::array();
+    for (const nlohmann::json &ov : vorher) {
+        nlohmann::json     o  = {{"name", ov["name"]}, {"nr", ov["nr"]}};
+        const ModelObject *mo = nullptr;
+        nlohmann::json     on;
+        for (size_t i = 0; i < model.objects.size(); ++i)
+            if (size_t(model.objects[i]->id().id) == ov["_id"].get<size_t>()) {
+                mo = model.objects[i];
+                on = nachher[i];
+            }
+        const PrintObject *po = nullptr;
+        if (mo)
+            for (const PrintObject *p : print.objects())
+                if (p->model_object()->id() == mo->id()) po = p;
+        o["geslict"] = po != nullptr;
+        if (!mo || !po) {
+            o["grund"] = "nicht_auf_platte_1";
+            aus.push_back(o);
+            continue;
+        }
+        o["hoehe_mm"]        = std::round(mo->instance_bounding_box(0).size().z() * 1e4) / 1e4;
+        o["einstellungen"]   = vergleiche_einstellungen(ov["einstellungen"], on["einstellungen"]);
+        nlohmann::json teile = nlohmann::json::array();
+        for (size_t t = 0; t < ov["teile"].size() && t < on["teile"].size(); ++t)
+            teile.push_back({{"name", ov["teile"][t]["name"]},
+                             {"art", ov["teile"][t]["art"]},
+                             {"einstellungen", vergleiche_einstellungen(ov["teile"][t]["einstellungen"], on["teile"][t]["einstellungen"])}});
+        o["teile"] = teile;
+        // Schichthöhen-Profil: dieselben Bedingungen wie PrintObject::update_layer_height_profile.
+        const SlicingParameters    &sp    = po->slicing_parameters();
+        const std::vector<coordf_t> prof  = mo->layer_height_profile.get();
+        nlohmann::json              sprof = {{"in_datei", !prof.empty()},
+                                             {"schichten", po->layers().size()},
+                                             {"grenzen_mm", {sp.min_layer_height, sp.max_layer_height}}};
+        if (prof.empty()) {
+            sprof["stand"] = NICHT_VORHANDEN;
+        } else {
+            std::string grund;
+            if (prof.size() % 2 != 0)
+                grund = "ungerade_laenge";
+            else if (std::abs(prof[prof.size() - 2] - sp.object_print_z_uncompensated_max + sp.object_print_z_min) > 1e-3)
+                grund = "hoehe_passt_nicht";
+            else if (prof[1] != sp.first_object_layer_height)
+                grund = "erste_schicht";
+            double lo = 1e9, hi = 0.;
+            for (size_t i = 1; i < prof.size(); i += 2) {
+                lo = std::min(lo, double(prof[i]));
+                hi = std::max(hi, double(prof[i]));
+            }
+            sprof["min_max_mm"] = {lo, hi};
+            sprof["stand"]      = grund.empty() ? ANGEWANDT : VERWORFEN;
+            if (!grund.empty()) {
+                sprof["grund"] = grund;
+                bericht_warnung("Objekt \"" + mo->name + "\": Schichthöhen-Profil verworfen, gleichmäßige Schichten (" + grund + ")");
+            } else if (lo < sp.min_layer_height - 1e-6 || hi > sp.max_layer_height + 1e-6)
+                bericht_warnung("Objekt \"" + mo->name + "\": Schichthöhen-Profil " + float_to_string_decimal_point(lo, 3) + "–" +
+                                float_to_string_decimal_point(hi, 3) + " mm liegt außerhalb der Düsengrenzen " +
+                                float_to_string_decimal_point(sp.min_layer_height, 3) + "–" +
+                                float_to_string_decimal_point(sp.max_layer_height, 3) + " mm; OrcaSlicer übernimmt es trotzdem (ausserhalb_duese)");
+        }
+        o["schichtprofil"] = sprof;
+        // Höhenbereiche: angewandt, wenn die Objektschichten im Bereich die verlangte Höhe haben.
+        nlohmann::json bereiche = nlohmann::json::array();
+        for (size_t b = 0; b < ov["bereiche"].size(); ++b) {
+            const nlohmann::json &bv = ov["bereiche"][b];
+            nlohmann::json        e  = {{"z_von", bv["z_von"]}, {"z_bis", bv["z_bis"]}, {"werte", bv["werte"]}};
+            if (b < on["bereiche"].size() && on["bereiche"][b]["werte"] != bv["werte"]) e["werte_ziel"] = on["bereiche"][b]["werte"];
+            e["stand"] = e.contains("werte_ziel") ? UMGERECHNET : ANGEWANDT;
+            if (bv["werte"].contains("layer_height")) {
+                const double soll     = std::atof(bv["werte"]["layer_height"].get<std::string>().c_str());
+                const double ist      = haeufigste_hoehe(*po, bv["z_von"].get<double>(), bv["z_bis"].get<double>());
+                e["schichthoehe_ist"] = ist;
+                if (ist == 0.) {
+                    e["stand"] = VERWORFEN;
+                    e["grund"] = "ueber_objekt";
+                } else if (std::abs(ist - soll) > 1e-3) {
+                    e["stand"] = VERWORFEN;
+                    e["grund"] = "vom_kern_verworfen";
+                }
+            }
+            bereiche.push_back(e);
+        }
+        o["bereiche"] = bereiche;
+        bool farbe = false, stuetzen = false, naht = false, fuzzy = false;
+        for (const ModelVolume *v : mo->volumes) {
+            farbe    = farbe || !v->mmu_segmentation_facets.empty();
+            stuetzen = stuetzen || !v->supported_facets.empty();
+            naht     = naht || !v->seam_facets.empty();
+            fuzzy    = fuzzy || !v->fuzzy_skin_facets.empty();
+        }
+        o["bemalung"]   = {{"farbe", farbe}, {"stuetzen", stuetzen}, {"naht", naht}, {"fuzzy", fuzzy}};
+        o["haftpunkte"] = mo->brim_points.size();
+        aus.push_back(o);
+    }
+    return aus;
+}
+
 // Spülmengen aus den Filamentfarben, wie OrcaSlicer sie rechnet. OrcaSlicer tut das in der Oberfläche und im CLI
 // (OrcaSlicer.cpp, Abschnitt „computing“ um Zeile 3940–4040; Mindestmenge aus Plater.cpp get_min_flush_volumes), nicht
 // in libslic3r; libslic3r liefert nur FlushVolCalculator. Hier dieselbe Rechnung:
@@ -964,20 +1330,20 @@ void berechne_spuelmengen(DynamicPrintConfig &cfg, size_t plaetze)
 // Betten neben der Druckfläche, die Prüfung lehnt den Druck dann ab („Prime tower is partially outside …“). Wie
 // Orcas Profil-Prüfprogramm (OrcaSlicer_profile_validator.cpp, place_wipe_tower): Grundfläche schätzen und mit Rand
 // ins Bett schieben. Liegt der Turm schon im Bett, bleibt er, wo er ist.
-void schiebe_turm_ins_bett(DynamicPrintConfig &cfg, const Model &model, size_t plaetze)
+bool schiebe_turm_ins_bett(DynamicPrintConfig &cfg, const Model &model, size_t plaetze)
 {
-    if (plaetze < 2 || !cfg.opt_bool("enable_prime_tower")) return;
+    if (plaetze < 2 || !cfg.opt_bool("enable_prime_tower")) return false;
     const auto *flaeche = cfg.option<ConfigOptionPoints>("printable_area");
     auto       *x = cfg.option<ConfigOptionFloats>("wipe_tower_x", true);
     auto       *y = cfg.option<ConfigOptionFloats>("wipe_tower_y", true);
-    if (!flaeche || flaeche->values.size() < 3 || x->values.empty() || y->values.empty()) return;
+    if (!flaeche || flaeche->values.size() < 3 || x->values.empty() || y->values.empty()) return false;
     double hoehe = 0.;
     for (const ModelObject *o : model.objects)
         for (size_t i = 0; i < o->instances.size(); ++i) hoehe = std::max(hoehe, o->instance_bounding_box(i).max.z());
     std::vector<unsigned int> ids;
     for (size_t i = 0; i < plaetze; ++i) ids.push_back(unsigned(i));
     const WipeTowerFootprint f = estimate_wipe_tower_footprint(cfg, resolve_wipe_tower_type(cfg), ids, cfg.opt_float("layer_height"), hoehe);
-    if (f.depth < EPSILON || f.width < EPSILON) return;
+    if (f.depth < EPSILON || f.width < EPSILON) return false;
     const double   rand = WIPE_TOWER_MARGIN + f.brim_width;
     Slic3r::Polygon kasten({Point::new_scale(0., 0.), Point::new_scale(f.width, 0.), Point::new_scale(f.width, f.depth), Point::new_scale(0., f.depth)});
     kasten.rotate(Geometry::deg2rad(cfg.opt_float("wipe_tower_rotation_angle")));
@@ -985,12 +1351,13 @@ void schiebe_turm_ins_bett(DynamicPrintConfig &cfg, const Model &model, size_t p
     const Polygons bett{Slic3r::Polygon::new_scale(flaeche->values)};
     const Vec2f    weg = WipeTower::move_box_inside_polygon(get_extents(kasten), bett, scaled<coord_t>(rand));
     const double   dx = weg.x(), dy = weg.y(); // schon in mm
-    if (std::abs(dx) < 0.01 && std::abs(dy) < 0.01) return;
+    if (std::abs(dx) < 0.01 && std::abs(dy) < 0.01) return false;
     x->values.assign(1, x->get_at(0) + dx);
     y->values.assign(1, y->get_at(0) + dy);
     boost::nowide::cerr << "Hinweis: Turm-Vorgabe lag neben dem Bett, verschoben nach x " << float_to_string_decimal_point(x->get_at(0), 1)
                         << ", y " << float_to_string_decimal_point(y->get_at(0), 1) << " (Grundfläche geschätzt "
                         << float_to_string_decimal_point(f.width, 1) << " x " << float_to_string_decimal_point(f.depth, 1) << " mm)" << std::endl;
+    return true;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -2175,6 +2542,7 @@ int lauf(int argc, char **argv)
     bool                     zeige_speicher = false, mit_freigabe = true, bewegungen_voll = false;
     bool                     mit_vorschau = true;
     bool                     projekt_aus_3mf = false;
+    g_bericht = {{"version", 1}, {"slicer", PRINTPI_VERSION}, {"variante", "orca"}, {"warnungen", nlohmann::json::array()}};
 
     for (int i = 1; i < argc; ++i) {
         std::string a = argv[i];
@@ -2201,6 +2569,13 @@ int lauf(int argc, char **argv)
         else if (a == "--koepfe") koepfe_text = wert("--koepfe");
         else if (a == "--duesen") duesen_pfad = wert("--duesen");
         else if (a == "--ereignisse") { ereignisse_pfad = wert("--ereignisse"); ereignisse_gegeben = true; }
+        else if (a == "--bericht") {
+            // Ein alter Bericht wird gleich gelöscht: bricht der Lauf ab, steht danach nur der neue da.
+            g_bericht_datei = wert("--bericht");
+            boost::system::error_code ec;
+            fs::remove(g_bericht_datei, ec);
+            fs::remove(g_bericht_datei + ".teil", ec);
+        }
         else if (!a.empty() && a[0] == '-') throw Fehler(E_PARAM, "Unbekannte Option: " + a);
         else if (eingabe.empty()) eingabe = a;
         else throw Fehler(E_PARAM, "Version 1 nimmt nur eine Modelldatei: " + a);
@@ -2300,6 +2675,8 @@ int lauf(int argc, char **argv)
     std::vector<Preset> filament_p;
     for (const auto &f : filamente) filament_p.push_back(lade(Preset::TYPE_FILAMENT, f));
     const size_t n_filamente = filament_p.size(); // wie angegeben; filament_p wird unten auf Plätze (Köpfe) umgelegt
+    std::vector<std::string> filament_namen;
+    for (const Preset &f : filament_p) filament_namen.push_back(f.name);
     // Druckköpfe: Filamentplatz n = Kopf n. Mit --koepfe die Filamentprofile auf die Plätze ihrer Köpfe legen;
     // nicht belegte Plätze davor bekommen das erste Filament als Platzhalter (wird nicht gedruckt, nicht geheizt).
     size_t extruder = 1;
@@ -2453,12 +2830,40 @@ int lauf(int argc, char **argv)
     boost::nowide::cerr << "Profile: " << drucker.name << " | " << prozess_p.name;
     for (auto &f : filament_p) boost::nowide::cerr << " | " << f.name;
     boost::nowide::cerr << std::endl;
+    {
+        g_bericht["drucker"] = drucker.name;
+        g_bericht["prozess"] = prozess_p.name;
+        nlohmann::json fn    = nlohmann::json::array();
+        for (const std::string &f : filament_namen) fn.push_back(f);
+        g_bericht["filamente"] = fn;
+        if (const auto *nd = cfg.option<ConfigOptionFloats>("nozzle_diameter")) g_bericht["duese_mm"] = nd->values;
+        const auto *lo = cfg.option<ConfigOptionFloats>("min_layer_height");
+        const auto *hi = cfg.option<ConfigOptionFloats>("max_layer_height");
+        if (lo && hi && !lo->values.empty() && !hi->values.empty())
+            g_bericht["schicht_min_max_mm"] = {*std::min_element(lo->values.begin(), lo->values.end()),
+                                               *std::max_element(hi->values.begin(), hi->values.end())};
+        nlohmann::json entfernt = {{"drucker", nlohmann::json::array()}, {"prozess", nlohmann::json::array()}, {"filament", nlohmann::json::array()}};
+        for (const auto &[typ, keys] : lader.entfernt())
+            for (const std::string &k : keys)
+                entfernt[typ == Preset::TYPE_PRINTER ? "drucker" : typ == Preset::TYPE_PRINT ? "prozess" : "filament"].push_back(k);
+        g_bericht["profil_schluessel_entfernt"] = entfernt;
+    }
 
     // Modell
     bool               hat_platten = false;
     Model              model;
     DynamicPrintConfig projekt_3mf;
-    model = lade_modell(eingabe, hat_platten, projekt_aus_3mf ? &projekt_3mf : nullptr);
+    DateiInfo          datei_info;
+    model = lade_modell(eingabe, hat_platten, projekt_aus_3mf ? &projekt_3mf : nullptr, &datei_info);
+    const nlohmann::json modell_vorher = modell_stand(model); // Stand der Datei, für den Bericht
+    {
+        // Platten: die Orca-Fassung slict Platte 1 nach Lage und übernimmt keine Einstellungen der Platte.
+        nlohmann::json pe = nlohmann::json::array();
+        for (const std::string &k : datei_info.platte1.keys())
+            pe.push_back({{"schluessel", k}, {"wert", datei_info.platte1.opt_serialize(k)}, {"stand", VERWORFEN}, {"grund", "nicht_unterstuetzt"}});
+        g_bericht["platte"] = {{"geslict", 1}, {"in_datei", datei_info.platten}, {"einstellungen", pe}};
+        g_bericht["beim_lesen"] = {{"ersetzt", datei_info.ersetzt}, {"unbekannt", datei_info.unbekannt}};
+    }
     if (!koepfe.empty()) stelle_modell_auf_koepfe_um(model, koepfe);
     const Bemalung bemalung = lese_bemalung(model, filament_p.size(), extruder > 1);
     // Filamentplatz (ab 1) je --filament: mit --koepfe/--duesen der Kopf, sonst die Nummer selbst.
@@ -2532,14 +2937,36 @@ int lauf(int argc, char **argv)
         printpi_turm_linienbreite = float(erg.turm_breite);
         for (const std::string &h : erg.hinweise) boost::nowide::cerr << "Hinweis (Düsenplan): " << h << std::endl;
     }
-    // Projektwerte: erst aus der 3MF (nur mit --projekt-aus-3mf), dann aus der Prozessdatei (geht vor).
-    if (projekt_aus_3mf && projekt_3mf.empty())
+    // Projektwerte: erst aus der 3MF (nur mit --projekt-aus-3mf, umgerechnet auf Filamente und Köpfe dieses Laufs),
+    // dann aus der Prozessdatei (geht vor). Jeder Wert steht mit seinem Stand im Bericht ("projektwerte").
+    if (projekt_aus_3mf && projekt_3mf.empty()) {
         boost::nowide::cerr << "Hinweis: --projekt-aus-3mf, aber keine Projektwerte in der Datei" << std::endl;
+        bericht_warnung("--projekt-aus-3mf, aber keine Projektwerte in der Datei");
+    }
+    DynamicPrintConfig werte; // aus der 3MF, umgerechnet
     {
-        DynamicPrintConfig werte = projekt_3mf;
-        for (const std::string &k : lader.projektwerte().keys()) werte.erase(k);
+        nlohmann::json pw = nlohmann::json::array();
+        for (const char *kp : PROJEKT_SCHLUESSEL) {
+            const std::string k = kp;
+            if (!datei_info.projekt.has(k)) continue;
+            if (!projekt_aus_3mf)
+                pw.push_back({{"schluessel", k}, {"quelle", "3mf"}, {"wert", datei_info.projekt.opt_serialize(k)}, {"stand", VERWORFEN}, {"grund", "ohne_schalter"}});
+            else if (lader.projektwerte().has(k))
+                pw.push_back({{"schluessel", k}, {"quelle", "3mf"}, {"wert", datei_info.projekt.opt_serialize(k)}, {"stand", VERWORFEN},
+                              {"grund", "prozessdatei_geht_vor"}});
+            else
+                pw.push_back(rechne_projektwert_um(k, projekt_3mf, werte, n_filamente, platz1, filament_p.size(), extruder));
+        }
         wende_projektwerte_an(cfg, werte, "3MF", filament_p.size());
         wende_projektwerte_an(cfg, lader.projektwerte(), "Prozessdatei", filament_p.size());
+        for (const std::string &k : lader.projektwerte().keys()) {
+            nlohmann::json e = {{"schluessel", k}, {"quelle", "prozessdatei"}, {"wert", lader.projektwerte().opt_serialize(k)}, {"stand", ANGEWANDT}};
+            if (lader.projektwerte().opt_serialize(k) != cfg.opt_serialize(k)) {
+                e["stand"] = UMGERECHNET;
+                e["grund"] = "auf_duesenzahl";
+            }
+            pw.push_back(e);
+        }
         // Spülmengen: eine mitgegebene Matrix gilt, sonst aus den Farben rechnen (filament_colour vom Aufrufer oder Vorgabe).
         if (!werte.has("flush_volumes_matrix") && !lader.projektwerte().has("flush_volumes_matrix")) {
             try {
@@ -2547,13 +2974,22 @@ int lauf(int argc, char **argv)
             } catch (const std::exception &e) {
                 throw Fehler(E_PROFIL, std::string("Spülmengen nicht berechenbar: ") + e.what());
             }
+            if (filament_p.size() > 1)
+                pw.push_back({{"schluessel", "flush_volumes_matrix"}, {"quelle", "berechnet"}, {"stand", UMGERECHNET}, {"grund", "aus_farben"}});
         }
+        g_bericht["projektwerte"] = pw;
     }
-    if (!(projekt_3mf.has("wipe_tower_x") || projekt_3mf.has("wipe_tower_y") || lader.projektwerte().has("wipe_tower_x") ||
+    if (!(werte.has("wipe_tower_x") || werte.has("wipe_tower_y") || lader.projektwerte().has("wipe_tower_x") ||
           lader.projektwerte().has("wipe_tower_y")))
-        schiebe_turm_ins_bett(cfg, model, filament_p.size());
-    const bool turm_gesetzt = projekt_3mf.has("wipe_tower_x") || projekt_3mf.has("wipe_tower_y") ||
+        if (schiebe_turm_ins_bett(cfg, model, filament_p.size())) {
+            g_bericht["projektwerte"].push_back({{"schluessel", "wipe_tower_x"}, {"quelle", "vorgabe"}, {"stand", UMGERECHNET}, {"grund", "ins_bett_geschoben"}});
+            g_bericht["projektwerte"].push_back({{"schluessel", "wipe_tower_y"}, {"quelle", "vorgabe"}, {"stand", UMGERECHNET}, {"grund", "ins_bett_geschoben"}});
+            bericht_warnung("Turm-Vorgabe lag neben dem Bett, ins Bett geschoben");
+        }
+    const bool turm_gesetzt = werte.has("wipe_tower_x") || werte.has("wipe_tower_y") ||
                               lader.projektwerte().has("wipe_tower_x") || lader.projektwerte().has("wipe_tower_y");
+    for (nlohmann::json &e : g_bericht["projektwerte"])
+        if (cfg.has(e["schluessel"].get<std::string>())) e["wert_ziel"] = cfg.opt_serialize(e["schluessel"].get<std::string>());
 
     {
         Pointfs bett = cfg.option<ConfigOptionPoints>("printable_area")->values;
@@ -2601,7 +3037,10 @@ int lauf(int argc, char **argv)
         std::vector<StringObjectException> warnungen;
         StringObjectException              fehler = print.validate(&warnungen);
         for (const auto &w : warnungen)
-            if (!w.string.empty()) boost::nowide::cerr << "Warnung: " << w.string << std::endl;
+            if (!w.string.empty()) {
+                boost::nowide::cerr << "Warnung: " << w.string << std::endl;
+                bericht_warnung("Prüfung: " + w.string);
+            }
         if (!fehler.string.empty()) throw Fehler(E_PRUEFUNG, "Prüfung fehlgeschlagen: " + fehler.string);
         if (print.empty()) throw Fehler(E_BETT, "Nichts zu slicen (kein Objekt im Druckraum)");
         pruefe_ereignisse_vorher(print, model, c, ereignisse, platz1);
@@ -2764,6 +3203,46 @@ int lauf(int argc, char **argv)
         boost::system::error_code ec;
         fs::remove(gcode_pfad, ec);
     }
+    if (!g_bericht_datei.empty()) {
+        g_bericht["objekte"] = objekte_bericht(modell_vorher, model, print);
+        // Ereignisse wie in der Zeile „Ereignisse:“; Ereignisse der 3MF, die --ereignisse ersetzt, und solche anderer
+        // Platten sind nicht benutzt.
+        g_bericht["ereignisse"] = nlohmann::json::array();
+        if (!ereignisse.json.empty()) {
+            const nlohmann::json ej = nlohmann::json::parse(ereignisse.json);
+            if (ej.contains("liste")) g_bericht["ereignisse"] = ej["liste"];
+            if (ej.contains("filament_folge")) g_bericht["filament_folge"] = ej["filament_folge"];
+            if (ej.contains("quelle")) g_bericht["ereignisse_quelle"] = ej["quelle"];
+        }
+        // Düse je Filament (Drucker mit mehreren Köpfen): Platz = Kopf ab 0 (= T<platz>).
+        if (extruder > 1) {
+            const auto    *nd = cfg.option<ConfigOptionFloats>("nozzle_diameter");
+            nlohmann::json dj = nlohmann::json::array();
+            for (size_t f = 0; f < n_filamente; ++f) {
+                const size_t p = size_t(platz1[f] - 1);
+                dj.push_back({{"filament", f + 1}, {"platz", p}, {"durchmesser_mm", nd && p < nd->values.size() ? nd->values[p] : 0.}});
+            }
+            g_bericht["duesen_je_filament"] = dj;
+        }
+        if (plan) g_bericht["duesenplan"] = nlohmann::json::parse(plan_als_json(erg, cfg));
+        // Projekt-Einstellungen der 3MF außer den Projektwerten: nicht benutzt. Genannt werden die, deren Wert sich
+        // von dem unterscheidet, womit geslict wurde (die Profile gehen vor).
+        size_t                   projekt_rest = 0;
+        nlohmann::json           abweichend   = nlohmann::json::array();
+        for (const std::string &k : datei_info.projekt.keys()) {
+            if (ist_projekt_schluessel(k)) continue;
+            ++projekt_rest;
+            if (cfg.has(k) && cfg.opt_serialize(k) != datei_info.projekt.opt_serialize(k)) abweichend.push_back(k);
+        }
+        g_bericht["nicht_benutzt"] = {{"project_settings", projekt_rest > 0},
+                                      {"project_settings_schluessel", projekt_rest},
+                                      {"project_settings_abweichend", abweichend},
+                                      {"eingebettete_profile", datei_info.eingebettete_profile},
+                                      {"ereignisse_in_datei", ereignisse_gegeben ? ereignisse.in_3mf : 0},
+                                      {"andere_platten_ereignisse", ereignisse.andere_platten}};
+        if (!schreibe_bericht(0, std::string()))
+            throw Fehler(E_EXPORT, "Bericht nicht schreibbar: " + g_bericht_datei);
+    }
 
     double sek  = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
     double zeit = result.print_statistics.modes[static_cast<size_t>(PrintEstimatedStatistics::ETimeMode::Normal)].time;
@@ -2809,12 +3288,15 @@ int main(int argc, char **argv)
         return lauf(argc, argv);
     } catch (const Fehler &f) {
         boost::nowide::cerr << "FEHLER: " << f.what() << std::endl;
+        if (!schreibe_bericht(f.code, f.what())) boost::nowide::cerr << "FEHLER: Bericht nicht schreibbar: " << g_bericht_datei << std::endl;
         return f.code;
     } catch (const std::exception &e) {
         boost::nowide::cerr << "FEHLER: " << e.what() << std::endl;
+        schreibe_bericht(E_SLICEN, e.what());
         return E_SLICEN;
     } catch (...) {
         boost::nowide::cerr << "FEHLER: unbekannter Fehler" << std::endl;
+        schreibe_bericht(E_SLICEN, "unbekannter Fehler");
         return E_SLICEN;
     }
 }
