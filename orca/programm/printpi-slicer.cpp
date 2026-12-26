@@ -1879,7 +1879,7 @@ GcodeSpur lese_gcode_spur(const std::string &pfad)
             double       z = -1.;
             if (zeile.compare(0, 1, ";") == 0 && p != std::string::npos) {
                 try {
-                    z = string_to_double_decimal_point(zeile.substr(zeile.find(':', p) + 1));
+                    z = string_to_double_decimal_point(boost::algorithm::trim_copy(zeile.substr(zeile.find(':', p) + 1)));
                 } catch (...) {}
             }
             spur.schicht_z.back() = z;
@@ -1925,6 +1925,10 @@ void pruefe_ereignisse_vorher(const Print &print, const Model &model, const Dyna
     const std::vector<unsigned int> objekt_plaetze = print.object_extruders();
     int        platz_davor = objekt_plaetze.size() == 1 ? int(objekt_plaetze.front()) + 1 : 0;
     auto leer = [](const std::string &t) { return boost::algorithm::trim_copy(t).empty(); };
+    auto text = [&cfg](const char *key) {
+        const auto *o = cfg.option<ConfigOptionString>(key);
+        return o ? o->value : std::string();
+    };
     for (const CustomGCode::Item &it : er.info.gcodes) {
         if (nach_objekt)
             merke(it, "nach_objekt", "bei „nacheinander drucken“ (print_sequence by object) gibt OrcaSlicer keine Ereignisse je Schicht aus");
@@ -1942,10 +1946,10 @@ void pruefe_ereignisse_vorher(const Print &print, const Model &model, const Dyna
             else
                 platz_davor = platz;
         } else if (it.type == CustomGCode::PausePrint) {
-            if (leer(cfg.opt_string("machine_pause_gcode")))
+            if (leer(text("machine_pause_gcode")))
                 merke(it, "pause_ohne_befehl", "das Druckerprofil hat keinen Pausen-G-Code (machine_pause_gcode); es stünde nur eine Marke im G-Code");
         } else if (it.type == CustomGCode::Template) {
-            if (leer(cfg.opt_string("template_custom_gcode")))
+            if (leer(text("template_custom_gcode")))
                 merke(it, "vorlage_leer", "das Profil hat keine G-Code-Vorlage (template_custom_gcode)");
         } else if (it.type == CustomGCode::Custom) {
             if (leer(it.extra)) merke(it, "text_leer", "\"extra\" (der G-Code-Text) ist leer");
