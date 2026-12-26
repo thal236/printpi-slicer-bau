@@ -10,7 +10,18 @@ Aufruf: modelle.py <ziel-ordner>
   farben3.3mf, farben13p.3mf   drei Würfel (Filament 1–3); zwei Würfel mit Filament 1 und 3, mit Plattenblock (pp2)
   stuetze.3mf   T-Stück (Säule 10 x 10 x 12, Platte 40 x 10 x 3 darauf, ragt beidseits 15 mm über): braucht Stützen
   gemalt.3mf    Würfel 15 mm mit Filament 1, Deckfläche mit Filament 2 gemalt (paint_color)
-Die 3MF schreibt der vorhandene Erzeuger skripte/mehrfarbig_3mf.py (gemeinsam genutzt, unverändert).
+pp4 (eigener Schreiber unten, schreibe_pp4):
+  gemalt3.3mf       Würfel 15 mm (Filament 1), Deckfläche mit Filament 2 und die Seite +X mit Filament 3 gemalt
+  gemalt_stuetze.3mf  T-Stück aus Säule und drei Plattenstücken; nur die Unterseite des linken Arms trägt gemalte
+                    Stützen (paint_supports erzwingen). Dazu stuetze_pp4.3mf (ohne Bemalung), gemalt_sperre.3mf
+                    (linker Arm gesperrt), stuetze_objekt.3mf (gemalt, Stützfilament 2 am Objekt)
+  gemalt_naht.3mf   Quader 20 mm, auf der Seite +X ein 4 mm breiter Streifen mit gemalter Naht (paint_seam erzwingen);
+                    naht_ohne.3mf derselbe Quader ohne Bemalung
+  modifier.3mf      ein Objekt aus Teil A (Filament 1) und Teil B (Filament 2) nebeneinander, dazu ein Modifier ohne
+                    eigenes Filament (Fülldichte 50 %) in Teil B
+  ereignis.3mf      Würfel 20 mm (Filament 1) mit Ereignissen in der Datei: Pause 4,0 mm, Filamentwechsel auf 2 ab 10,0 mm
+  ereignis_p2.3mf   derselbe Würfel, die Ereignisse gehören zu Platte 2
+Die übrigen 3MF schreibt der vorhandene Erzeuger skripte/mehrfarbig_3mf.py (gemeinsam genutzt, unverändert).
 """
 import math
 import os
@@ -148,4 +159,155 @@ def male_deckflaeche(quelle, datei, farbe):
 mehrfarbig_3mf.schreibe(os.path.join(ziel, 'gemalt_roh.3mf'), [[(0, 0, 0, 15, 15, 15, 1)]])
 male_deckflaeche(os.path.join(ziel, 'gemalt_roh.3mf'), os.path.join(ziel, 'gemalt.3mf'), '8')
 os.remove(os.path.join(ziel, 'gemalt_roh.3mf'))
+
+
+# ---------- pp4: Bemalung (Farbe, Stützen, Naht), Modifier, Ereignisse in der Datei ----------
+def quader(x0, y0, z0, x1, y1, z1):
+    """Ecken und Dreiecke eines Quaders; Ecke i = 4·x + 2·y + z (wie mehrfarbig_3mf.DREIECKE)."""
+    return [(x, y, z) for x in (x0, x1) for y in (y0, y1) for z in (z0, z1)], list(mehrfarbig_3mf.DREIECKE)
+
+
+def prisma(umriss, z0, z1):
+    """Prisma über einem konvexen Umriss (gegen den Uhrzeigersinn). Dreiecke: je Kante zwei (Seite k = Dreiecke
+    2k und 2k+1), danach Boden und Deckel als Fächer."""
+    n = len(umriss)
+    ecken = [(x, y, z0) for x, y in umriss] + [(x, y, z1) for x, y in umriss]
+    drei = []
+    for k in range(n):
+        a, b = k, (k + 1) % n
+        drei += [(a, b, n + b), (a, n + b, n + a)]
+    for k in range(1, n - 1):
+        drei.append((0, k + 1, k))
+        drei.append((n, n + k, n + k + 1))
+    return ecken, drei
+
+
+def schreibe_pp4(datei, objekte, ereignisse=None, platte=True):
+    """3MF im Aufbau von Bambu Studio / OrcaSlicer. objekte = Liste von dict(name, filament, pos=(x, y), teile=[...]),
+    Teil = dict(netz=(ecken, dreiecke), filament=None|n, art='normal_part'|'modifier_part', einst={schlüssel: wert},
+    farbe/stuetzen/naht={dreiecksnummer: kode}). Kode wie TriangleSelector::serialize für ein ungeteiltes Dreieck:
+    Zustand 1 = "4", 2 = "8", 3 = "0C", 4 = "1C" (Farbe: Zustand = Filament; Stützen/Naht: 1 = erzwingen, 2 = sperren).
+    ereignisse = (plattennummer, [dict(z, typ, filament, extra)]) -> Metadata/custom_gcode_per_layer.xml, typ wie
+    CustomGCode::Type (0 ColorChange, 1 PausePrint, 2 ToolChange, 3 Template, 4 Custom)."""
+    import zipfile
+    from xml.sax.saxutils import quoteattr
+    res, items, einst, block = [], [], [], []
+    naechste = 1
+    for n, o in enumerate(objekte, start=1):
+        comps, parts = [], []
+        for k, t in enumerate(o['teile'], start=1):
+            ecken, drei = t['netz']
+            v = ''.join(f'<vertex x="{x}" y="{y}" z="{z}"/>' for x, y, z in ecken)
+            tr = []
+            for i, (a, b, c) in enumerate(drei):
+                attr = ''
+                for name, quelle in (('paint_color', 'farbe'), ('paint_supports', 'stuetzen'), ('paint_seam', 'naht')):
+                    if i in t.get(quelle, {}):
+                        attr += f' {name}="{t[quelle][i]}"'
+                tr.append(f'<triangle v1="{a}" v2="{b}" v3="{c}"{attr}/>')
+            res.append(f'<object id="{naechste}" type="model"><mesh><vertices>{v}</vertices><triangles>{"".join(tr)}</triangles>'
+                       '</mesh></object>')
+            comps.append(f'<component objectid="{naechste}" transform="1 0 0 0 1 0 0 0 1 0 0 0"/>')
+            zeilen = [f'    <part id="{naechste}" subtype="{t.get("art", "normal_part")}">',
+                      f'      <metadata key="name" value="teil_{k}"/>']
+            if t.get('filament'):
+                zeilen.append(f'      <metadata key="extruder" value="{t["filament"]}"/>')
+            for key, wert in t.get('einst', {}).items():
+                zeilen.append(f'      <metadata key="{key}" value="{wert}"/>')
+            parts.append('\n'.join(zeilen) + '\n    </part>\n')
+            naechste += 1
+        oid = naechste
+        naechste += 1
+        res.append(f'<object id="{oid}" type="model"><components>{"".join(comps)}</components></object>')
+        x, y = o.get('pos', (100 + (n - 1) * 30, 100))
+        items.append(f'<item objectid="{oid}" transform="1 0 0 0 1 0 0 0 1 {x} {y} 0" printable="1"/>')
+        zeilen = [f'  <object id="{oid}">', f'    <metadata key="name" value="{o.get("name", f"objekt_{n}")}"/>',
+                  f'    <metadata key="extruder" value="{o.get("filament", 1)}"/>']
+        for key, wert in o.get('einst', {}).items():
+            zeilen.append(f'    <metadata key="{key}" value="{wert}"/>')
+        einst.append('\n'.join(zeilen) + '\n' + ''.join(parts) + '  </object>\n')
+        block += ['    <model_instance>', f'      <metadata key="object_id" value="{oid}"/>',
+                  '      <metadata key="instance_id" value="0"/>', f'      <metadata key="identify_id" value="{100 + n}"/>',
+                  '    </model_instance>']
+    platten = ''
+    if platte:
+        platten = '\n'.join(['  <plate>', '    <metadata key="plater_id" value="1"/>', '    <metadata key="plater_name" value=""/>',
+                             '    <metadata key="locked" value="false"/>'] + block + ['  </plate>']) + '\n'
+    modell = ('<?xml version="1.0" encoding="UTF-8"?>\n<model unit="millimeter" xml:lang="en-US" '
+              'xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02" '
+              'xmlns:BambuStudio="http://schemas.bambulab.com/package/2021">\n'
+              ' <metadata name="Application">BambuStudio-02.09.02.65</metadata>\n'
+              ' <metadata name="BambuStudio:3mfVersion">1</metadata>\n'
+              f' <resources>{"".join(res)}</resources>\n <build>{"".join(items)}</build>\n</model>\n')
+    with zipfile.ZipFile(datei, 'w', zipfile.ZIP_DEFLATED) as z:
+        z.writestr('[Content_Types].xml', '<?xml version="1.0" encoding="UTF-8"?>\n<Types xmlns="http://schemas.'
+                   'openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/'
+                   'vnd.openxmlformats-package.relationships+xml"/><Default Extension="model" ContentType="application/'
+                   'vnd.ms-package.3dmanufacturing-3dmodel+xml"/></Types>')
+        z.writestr('_rels/.rels', '<?xml version="1.0" encoding="UTF-8"?>\n<Relationships xmlns="http://schemas.'
+                   'openxmlformats.org/package/2006/relationships"><Relationship Target="/3D/3dmodel.model" Id="rel-1" '
+                   'Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/></Relationships>')
+        z.writestr('3D/3dmodel.model', modell)
+        z.writestr('Metadata/model_settings.config', '<?xml version="1.0" encoding="UTF-8"?>\n<config>\n' + ''.join(einst) + platten + '</config>\n')
+        if ereignisse:
+            nr, liste = ereignisse
+            zeilen = ['<?xml version="1.0" encoding="utf-8"?>', '<custom_gcodes_per_layer>', '<plate>', f'<plate_info id="{nr}"/>']
+            for e in liste:
+                zeilen.append(f'<layer top_z="{e["z"]}" type="{e["typ"]}" extruder="{e.get("filament", 1)}" color="" '
+                              f'extra={quoteattr(e.get("extra", ""))} gcode="{"tool_change" if e["typ"] == 2 else ""}"/>')
+            zeilen += ['<mode value="MultiAsSingle"/>', '</plate>', '</custom_gcodes_per_layer>']
+            z.writestr('Metadata/custom_gcode_per_layer.xml', '\n'.join(zeilen) + '\n')
+
+
+def dreiecke_mit(netz, bedingung):
+    """Nummern der Dreiecke, deren drei Ecken alle die Bedingung erfüllen."""
+    ecken, drei = netz
+    return [i for i, t in enumerate(drei) if all(bedingung(ecken[e]) for e in t)]
+
+
+# Würfel 15 mm: Deckfläche Filament 2 ("8"), Seite +X Filament 3 ("0C")
+n = quader(0, 0, 0, 15, 15, 15)
+farbe = {i: '8' for i in dreiecke_mit(n, lambda e: e[2] == 15)}
+farbe.update({i: '0C' for i in dreiecke_mit(n, lambda e: e[0] == 15)})
+assert len(farbe) == 4, farbe
+schreibe_pp4(os.path.join(ziel, 'gemalt3.3mf'), [dict(name='gemalt3', filament=1, teile=[dict(netz=n, farbe=farbe)])])
+
+# T-Stück: Säule 10 x 10 x 12 in der Mitte, darauf drei Plattenstücke (links, Mitte, rechts) 3 mm dick.
+# Gemalte Stützen nur unter dem linken Arm (Unterseite z = 12, x 0–15).
+links = quader(0, 0, 12, 15, 10, 15)
+stuetzen = {i: '4' for i in dreiecke_mit(links, lambda e: e[2] == 12)}
+assert len(stuetzen) == 2, stuetzen
+
+
+def t_stueck(datei, links_gemalt=None, einst=None):
+    schreibe_pp4(os.path.join(ziel, datei),
+                 [dict(name=datei[:-4], filament=1, einst=einst or {},
+                       teile=[dict(netz=quader(15, 0, 0, 25, 10, 12)), dict(netz=links, stuetzen=links_gemalt or {}),
+                              dict(netz=quader(15, 0, 12, 25, 10, 15)), dict(netz=quader(25, 0, 12, 40, 10, 15))])])
+
+
+t_stueck('gemalt_stuetze.3mf', stuetzen)
+t_stueck('stuetze_pp4.3mf')                                        # Gegenprobe ohne Bemalung
+t_stueck('gemalt_sperre.3mf', {i: '8' for i in stuetzen})          # linker Arm: Stützen gesperrt
+t_stueck('stuetze_objekt.3mf', stuetzen, {'support_filament': 2, 'support_interface_filament': 2})  # Stützfilament am Objekt
+
+# Quader 20 mm mit Streifen y 8–12 auf der Seite +X: gemalte Naht (erzwingen). Umriss gegen den Uhrzeigersinn,
+# Kante 2 ist der Streifen (20,8)–(20,12) -> Dreiecke 4 und 5.
+n = prisma([(0, 0), (20, 0), (20, 8), (20, 12), (20, 20), (0, 20)], 0, 20)
+naht = {i: '4' for i in dreiecke_mit(n, lambda e: e[0] == 20 and 8 <= e[1] <= 12)}
+assert sorted(naht) == [4, 5], naht
+schreibe_pp4(os.path.join(ziel, 'gemalt_naht.3mf'), [dict(name='gemalt_naht', filament=1, teile=[dict(netz=n, naht=naht)])])
+schreibe_pp4(os.path.join(ziel, 'naht_ohne.3mf'), [dict(name='naht_ohne', filament=1, teile=[dict(netz=n)])])
+
+# Ein Objekt (Filament 1) aus Teil A (erbt Filament 1) und Teil B (Filament 2), 5 mm Abstand; Modifier ohne Filament in B.
+schreibe_pp4(os.path.join(ziel, 'modifier.3mf'),
+             [dict(name='modifier', filament=1,
+                   teile=[dict(netz=quader(0, 0, 0, 15, 15, 10)), dict(netz=quader(20, 0, 0, 35, 15, 10), filament=2),
+                          dict(netz=quader(22, 2, 2, 33, 13, 8), art='modifier_part', einst={'sparse_infill_density': '50%'})])])
+
+# Würfel 20 mm mit Ereignissen in der Datei (Platte 1 bzw. Platte 2)
+liste = [dict(z=4.0, typ=1), dict(z=10.0, typ=2, filament=2)]
+for name, nr in (('ereignis.3mf', 1), ('ereignis_p2.3mf', 2)):
+    schreibe_pp4(os.path.join(ziel, name), [dict(name='ereignis', filament=1, teile=[dict(netz=quader(0, 0, 0, 20, 20, 20))])],
+                 ereignisse=(nr, liste))
 print('Modelle in', ziel)
