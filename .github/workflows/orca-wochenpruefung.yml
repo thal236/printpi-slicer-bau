@@ -158,6 +158,7 @@ jobs:
             echo
             echo "<!-- orca-wochenpruefung tag=$TAG stand=$STAND -->"
           } > text.md
+          echo "Text für das Issue „$TITEL“:"; cat text.md
           # Offenes Issue zu dieser Version? (Titel genau gleich)
           NR=$(gh api "repos/$REPO/issues?state=open&per_page=100" --jq "[.[] | select(.pull_request == null) | select(.title == \"$TITEL\")][0].number // empty")
           {

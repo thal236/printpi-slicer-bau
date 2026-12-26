@@ -710,6 +710,51 @@ mal_fall('modifier_koepfe', 'dasselbe mit --koepfe 3,1 (in pp2 druckte der Modif
 mal_fall('modifier_plan', 'dasselbe mit Plan 0,4 + 0,6 (Filament 1 → Platz 0, Filament 2 → Platz 2)', 'modifier.3mf', 2, pruefe_modifier(0, 2), [0, 2],
          plan={'duesen': P46, 'filamente': [0, 2]}, prozess_zusatz=dict(TURM, **OHNE_RAND))
 
+# Drucker mit einem Kopf (Elegoo Centauri Carbon): gemalte Farben ohne Filament entfallen mit Hinweis (einfarbiger
+# Druck eines gemalten Modells bleibt möglich); eine Pause sitzt in der erwarteten Schicht.
+def ein_kopf():
+    her, name = 'Elegoo', 'Elegoo Centauri Carbon 0.4 nozzle'
+    try:
+        m = flach('machine', name, her=her)
+    except KeyError:
+        PFLICHT.append(f'ein_kopf: Druckerprofil „{name}“ fehlt im Paket')
+        return
+    prozess = m.get('default_print_profile')
+    fil = m.get('default_filament_profile')
+    fil = fil[0] if isinstance(fil, list) else fil
+    o = A.aus
+    pd = os.path.join(PROFILE, her)
+    rc, _, log = unser(name, prozess, [fil], f'{o}/ein_kopf_gemalt.gcode', os.path.join(A.modelle, 'gemalt3.3mf'), f'{o}/ein_kopf_gemalt.log', pdir=pd)
+    hinweis = 'die Farbe entfällt' in log
+    r = {'name': 'ein_kopf_gemalt', 'titel': f'{name}: Würfel mit zwei gemalten Farben, ein Filament', 'exit': rc, 'meldung': '', 'bemalung': None,
+         'zeilen': ['Hinweis „die Farbe entfällt“: ' + ('ja' if hinweis else 'nein')], 'fehler': []}
+    if rc != 0 or not hinweis or not os.path.isfile(f'{o}/ein_kopf_gemalt.gcode'):
+        r['fehler'].append(f'Exit {rc}, Hinweis {hinweis}')
+        PFLICHT.append(f'ein_kopf_gemalt: Exit {rc} oder Hinweis fehlt')
+    ERG['bemalung'].append(r)
+    er = datei('ereignisse_ein_kopf.json', {'gcodes': [{'type': 'PausePrint', 'print_z': 5.0}]})
+    rc, _, log = unser(name, prozess, [fil], f'{o}/ein_kopf_pause.gcode', WUERFEL, f'{o}/ein_kopf_pause.log', ['--ereignisse', er], pdir=pd)
+    t = gcode_aus(f'{o}/ein_kopf_pause.gcode') if rc == 0 else None
+    r = {'name': 'ein_kopf_pause', 'titel': f'{name}: Pause bei 5,0 mm', 'exit': rc, 'meldung': '', 'zeilen': [], 'fehler': [], 'ausgabe': None}
+    if t:
+        w = auswerten(t)
+        soll = naechste_schicht(w['z'], 5.0)
+        treffer = [m for m in w['marken'] if m['art'] == 'pause']
+        r['schichten'] = len(w['z'])
+        if len(treffer) == 1 and treffer[0]['schicht'] == soll and treffer[0]['danach']:
+            r['zeilen'].append(f'PausePrint 5.0 mm → Schicht {soll} ({w["z"][soll - 1]:g} mm), Zeile {treffer[0]["zeile"]}, danach `{treffer[0]["danach"]}`')
+        else:
+            r['fehler'].append(f'Pause nicht genau einmal in Schicht {soll}: {[(m["schicht"], m["danach"]) for m in treffer]}')
+    else:
+        r['fehler'].append(f'Exit {rc}')
+    for f in r['fehler']:
+        PFLICHT.append(f'ein_kopf_pause: {f}')
+    ERG['ereignisse'].append(r)
+    print(f'-- ein_kopf: gemalt Hinweis {hinweis}; Pause {r["zeilen"]} {r["fehler"]}', flush=True)
+
+
+ein_kopf()
+
 # ---------------------------------------------------------------------------------------------------------------
 # 5) Speicher beim großen Modell: wie ausgeliefert (ohne die Zwischenpunkte für die Geschwindigkeitsanzeige) gegen
 #    --bewegungen-voll (libslic3r unverändert). Pflicht: G-Code Byte für Byte gleich, gleiche Zeitangaben.
