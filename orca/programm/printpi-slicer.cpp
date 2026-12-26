@@ -546,6 +546,21 @@ private:
         if (ret != 0 || !grund.empty())
             throw Fehler(E_PROFIL, "Profil nicht lesbar: " + datei.string() + (grund.empty() ? "" : " (" + grund + ")"));
 
+        // Schlüssel der angegebenen Datei selbst (nicht der Eltern), die weder als Einstellung noch als Kennung
+        // (name, inherits, from …) gelesen wurden: libslic3r lässt unbekannte oder veraltete Schlüssel still fallen.
+        // Für den Bericht (profil_schluessel_entfernt).
+        if (tiefe == 0) {
+            const nlohmann::json j = roh(datei);
+            for (auto it = j.begin(); it != j.end(); ++it) {
+                if (src.has(it.key()) || kv.count(it.key()) || it.key() == BBL_JSON_KEY_INCLUDES) continue;
+                // Alter Name, den libslic3r auf einen neuen umschreibt (handle_legacy): übernommen, nicht entfernt.
+                t_config_option_key neu = it.key();
+                std::string         w   = it->is_string() ? it->get<std::string>() : it->dump();
+                PrintConfigDef::handle_legacy(neu, w);
+                if (!neu.empty() && neu != it.key() && src.has(neu)) continue;
+                m_entfernt[t].insert(it.key());
+            }
+        }
         Profil p;
         p.name = kv[BBL_JSON_KEY_NAME];
         if (p.name.empty()) p.name = datei.stem().string();
@@ -623,7 +638,11 @@ void wende_projektwerte_an(DynamicPrintConfig &cfg, const DynamicPrintConfig &we
             throw Fehler(E_PARAM, "Projektwert filament_colour braucht " + std::to_string(plaetze) + " Farben (" + quelle + ")");
         text += (text.empty() ? "" : ", ") + k + "=" + cfg.opt_serialize(k);
     }
-    if (cfg.opt_bool("enable_prime_tower")) {
+    // Eine gesetzte Turm-Position wird geprüft, wenn ein Turm entstehen kann (mehrere Filamente). Nur
+    // wipe_tower_x/y selbst: Herstellerprofile nennen oft wipe_tower_rotation_angle (Prusa, Creality, Anycubic …);
+    // bis pp4 löste das schon bei einfarbigen Drucken die Prüfung der Vorgabe-Position 15/220 aus (Exit 2 auf kleinen
+    // Betten, Probe pp5).
+    if (cfg.opt_bool("enable_prime_tower") && plaetze > 1 && (werte.has("wipe_tower_x") || werte.has("wipe_tower_y"))) {
         BoundingBoxf bett(cfg.option<ConfigOptionPoints>("printable_area")->values);
         const auto  *x = cfg.option<ConfigOptionFloats>("wipe_tower_x");
         const auto  *y = cfg.option<ConfigOptionFloats>("wipe_tower_y");
@@ -2961,7 +2980,7 @@ int lauf(int argc, char **argv)
                 pw.push_back({{"schluessel", k}, {"quelle", "3mf"}, {"wert", datei_info.projekt.opt_serialize(k)}, {"stand", VERWORFEN},
                               {"grund", "prozessdatei_geht_vor"}});
             else
-                pw.push_back(rechne_projektwert_um(k, projekt_3mf, werte, n_filamente, platz1, filament_p.size(), extruder));
+                pw.push_back(rechne_projektwert_um(k, datei_info.projekt, werte, n_filamente, platz1, filament_p.size(), extruder));
         }
         wende_projektwerte_an(cfg, werte, "3MF", filament_p.size());
         wende_projektwerte_an(cfg, lader.projektwerte(), "Prozessdatei", filament_p.size());
