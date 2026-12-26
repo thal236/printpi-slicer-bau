@@ -24,9 +24,12 @@ Der Bambu-Bau (`schlank/`, `bau.yml`) bleibt unverändert. Gebaut wird hier nur 
 | `patches/` | Patches an OrcaSlicer: 0001 Füllung und Turm je Kopf, 0002 Füllreste an die feine Düse, 0003 Bewegungsliste des G-Code-Prozessors klein halten (Speicher); alle mit Schalter, Vorgabe aus |
 | `skripte/probe_pp4.py` | Probe pp4: Ereignisse je Schicht (`--ereignisse`, aus der 3MF), bemalte Modelle mit Kopfzuordnung, Speicher |
 | `skripte/kurzbericht.sh` | Kurzbericht eines Laufs (Ergebnis je Schritt, Pflichtfälle); liest die Wochenprüfung |
+| `skripte/probe_pp5.py` | Probe pp5: jedes Druckerprofil der Hersteller im Paket (je Modell und Düse) einfarbig, mit Stützen und – bei Materialwechsler oder mehreren Köpfen – zweifarbig, Befehl für Befehl gegen das amtliche OrcaSlicer |
+| `skripte/probe_bericht.py` | Probe pp5: Bericht `--bericht` (angewandt/umgerechnet/verworfen) und `--projekt-aus-3mf` |
 
 Berichte: `docs/ORCA_BERICHT.md` (pp1), `docs/ORCA_PP2.md` (pp2/pp3: Düsenplan `--duesen`, gemischte Düsen, Schichthöhe je Düse, Speicher).
 `docs/ORCA_PP4.md` (pp4: Ereignisse `--ereignisse`, Bemalung mit Kopfzuordnung, Speicher, Wochenprüfung).
+`docs/ORCA_PP5.md` (pp5: Hersteller Voron, Anycubic, Flashforge dazu, Probe aller Druckerprofile gegen das amtliche Programm, Bericht `--bericht`, Merktexte `printpi-orca-bericht-v1` und `printpi-orca-hersteller-v1`).
 
 Wochenprüfung: `.github/workflows/orca-wochenpruefung.yml` sieht montags nach einer neueren stabilen OrcaSlicer-Version,
 baut probeweise damit (derselbe Ablauf wie `orca.yml`) und meldet das Ergebnis als Issue. Sie ändert nichts; die feste

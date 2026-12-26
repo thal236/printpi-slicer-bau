@@ -206,7 +206,12 @@ const char *const NICHT_VORHANDEN = "nicht_vorhanden";
 std::string       g_bericht_datei;
 nlohmann::json    g_bericht = nlohmann::json::object();
 
-void bericht_warnung(const std::string &t) { g_bericht["warnungen"].push_back(t); }
+void bericht_warnung(const std::string &t)
+{
+    for (const auto &w : g_bericht["warnungen"])
+        if (w.is_string() && w.get<std::string>() == t) return;
+    g_bericht["warnungen"].push_back(t);
+}
 
 // Fester Grund am Ende einer Meldung („… (grund)“, nur Kleinbuchstaben und _), sonst leer.
 std::string grund_aus(const std::string &m)
@@ -232,7 +237,8 @@ bool schreibe_bericht(int exit_code, const std::string &fehler) noexcept
         const std::string teil = g_bericht_datei + ".teil";
         {
             boost::nowide::ofstream o(teil);
-            o << j.dump(1) << '\n';
+            // Ungültiges UTF-8 (z. B. aus Objektnamen) ersetzen statt abbrechen, wie in der Bambu-Fassung.
+            o << j.dump(1, ' ', false, nlohmann::json::error_handler_t::replace) << '\n';
             o.close();
             if (!o) return false;
         }
