@@ -35,7 +35,7 @@ permissions:
 env:
   ORCA_TAG: ${{ inputs.tag || 'v2.5.4' }}
   ORCA_COMMIT: ${{ inputs.commit || '74449c731fb5ebcbb13dd950aa2016feef83a76c' }}
-  PRINTPI_VERSION: ${{ inputs.version || 'v2.5.4-pp4' }}
+  PRINTPI_VERSION: ${{ inputs.version || 'v2.5.4-pp5' }}
   # Probelauf mit fremder Version: die Prüfsumme in orca/referenz.txt gehört zur festen Version und wird dann nur
   # festgehalten, nicht verglichen.
   PRINTPI_PROBELAUF: ${{ inputs.tag && '1' || '' }}

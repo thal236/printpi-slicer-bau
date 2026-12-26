@@ -24,7 +24,10 @@ on:
         description: "kein Issue anlegen, Text nur in der Zusammenfassung"
         type: boolean
         default: false
+  # Trockenlauf an gestapelten Orca-PRs. Nicht an PRs gegen main: dort enthält der Unterschied diese Datei immer
+  # (sie liegt noch nicht auf main), der Probelauf liefe also bei jedem Orca-PR ein zweites Mal neben orca.yml.
   pull_request:
+    branches-ignore: [main]
     paths: [".github/workflows/orca-wochenpruefung.yml"]
 
 permissions:
