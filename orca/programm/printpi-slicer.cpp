@@ -839,7 +839,12 @@ void platziere(Model &model, const DynamicPrintConfig &cfg)
 {
     BoundingBoxf bett = bett_flaeche(cfg);
     for (ModelObject *o : model.objects) o->ensure_on_bed();
-    if (model.objects.size() == 1 && model.objects.front()->instances.size() == 1) {
+    // Wie das Orca-CLI (OrcaSlicer.cpp 6005–6008): an Druckern mit bewegtem Bett (printer_structure i3) dreht das
+    // Anordnen jedes Teil längs zur Y-Achse (update_selected_items_axis_align), auch ein einzelnes. Bis pp4 wurde ein
+    // einzelnes Teil nur mittig gestellt; ein längliches Teil lag dann quer (Probe pp5: Stützen-Fall an Ender, Neptune …).
+    bool laengs_y = false;
+    if (const auto *ps = cfg.option<ConfigOptionEnum<PrinterStructure>>("printer_structure")) laengs_y = ps->value == PrinterStructure::psI3;
+    if (!laengs_y && model.objects.size() == 1 && model.objects.front()->instances.size() == 1) {
         model.center_instances_around_point(bett.center());
     } else {
         arrangement::ArrangePolygons teile;
@@ -852,6 +857,7 @@ void platziere(Model &model, const DynamicPrintConfig &cfg)
         arrangement::ArrangeParams params;
         params.min_obj_distance = 0;
         params.allow_rotations  = false;
+        params.align_to_y_axis  = laengs_y;
         if (const auto *ps = cfg.option<ConfigOptionEnum<PrintSequence>>("print_sequence"))
             params.is_seq_print = ps->value == PrintSequence::ByObject;
         try {
@@ -910,14 +916,16 @@ void pruefe_turm(const Print &print, const Model &model, const DynamicPrintConfi
 // Einstellungen wie im Orca-CLI ergänzen
 // ---------------------------------------------------------------------------------------------
 // Mehrere Filamente: Projektwerte je Filament (Farbe, Spülmatrix) auffüllen, sonst zählt libslic3r nur 1 Filament.
-// Gleiche Vorgabe wie in schlank/duesen.cpp (ergaenze_projekt_je_filament).
+// Aufbau wie in schlank/duesen.cpp (ergaenze_projekt_je_filament); die Vorgabefarbe folgt seit pp5 dem Orca-CLI.
 void ergaenze_projekt_je_filament(DynamicPrintConfig &cfg, size_t n)
 {
     if (n == 0) return;
-    static const char *const farben[] = {"#FFFFFF", "#000000", "#C12E1F", "#0A2989", "#F4EE2A", "#00AE42", "#FF6A13", "#8E9089"};
+    // Fehlende Farben wie das Orca-CLI mit Weiß auffüllen (OrcaSlicer.cpp 3880: „padding it“ mit "#FFFFFF"). Bis pp4
+    // stand hier eine eigene Palette (#000000, #C12E1F, …); die Spülmengen wichen dann vom amtlichen Programm ab
+    // (Probe pp5: zweifarbig erst mit den Farben der Referenz identisch).
     auto &farbe = cfg.option<ConfigOptionStrings>("filament_colour", true)->values;
     auto &art   = cfg.option<ConfigOptionStrings>("filament_colour_type", true)->values;
-    for (size_t i = farbe.size(); i < n; ++i) farbe.push_back(farben[i % 8]);
+    for (size_t i = farbe.size(); i < n; ++i) farbe.push_back("#FFFFFF");
     farbe.resize(n);
     art.resize(n, "1");
     if (print_config_def.has("filament_multi_colour")) {
