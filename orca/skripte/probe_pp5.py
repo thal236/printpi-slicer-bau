@@ -617,7 +617,7 @@ def drucker(her, mname):
     e['zufall'] = zufall
     tn, tf = gcode_aus(f'{o}/namen.gcode'), gcode_aus(f'{o}/einfarbig.gcode')
     e['exit_namen'] = rc_n
-    e['namen_gleich_flach'] = bool(tn and tf) and auswerten(tn)['befehle'] == auswerten(tf)['befehle']
+    e['namen_gleich_flach'] = (auswerten(tn)['befehle'] == auswerten(tf)['befehle']) if (tn and tf) else None  # None: kein G-Code
     if tn and tf and not e['namen_gleich_flach'] and zufall:
         an, af = auswerten(tn), auswerten(tf)
         m = len(an['start'])
@@ -768,7 +768,7 @@ for r in ERG:
             t += f', {e["abweichende_zeilen"]} Zeilen'
         return t
     d = ', '.join(str(x) for x in r.get('duesen') or [])
-    nf = '–' if 'einfarbig' not in f else ('ja' if f['einfarbig'].get('namen_gleich_flach') else
+    nf = '–' if 'einfarbig' not in f or f['einfarbig'].get('namen_gleich_flach') is None else ('ja' if f['einfarbig'].get('namen_gleich_flach') else
                                           ('nein, erklärt: ' + '; '.join(f['einfarbig'].get('namen_anders', [])) if f['einfarbig'].get('namen_erklaert') else 'NEIN'))
     B.append(f'| {r["hersteller"]} | {r.get("modell", "")} | {r["maschine"]} | {d} | {r.get("wechsler") or "–"} | '
              f'{r.get("prozess") or "–"} | {r.get("filament") or "–"} | {zelle("einfarbig") if f else r.get("fehler", "")} | {nf} | '
