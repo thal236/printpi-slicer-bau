@@ -253,8 +253,12 @@ public:
                 boost::nowide::ifstream ifs(datei.string());
                 nlohmann::json          j;
                 ifs >> j;
-                if (j.is_object())
+                if (j.is_object()) {
                     for (auto it = j.begin(); it != j.end(); ++it) m_prozess_schluessel.insert(it.key());
+                    // Bambus eigene Profile tragen "from": "system" (pp8: Erstschicht-Linienbreite im Mehrdurchmesser-Modus).
+                    auto von = j.find("from");
+                    m_prozess_system = von != j.end() && von->is_string() && von->get<std::string>() == "system";
+                }
             } catch (...) {}
             // Platten-Einstellungen, die keine Prozesswerte sind (curr_bed_type …): merken, gelten nur mit --platte-aus-3mf.
             for (const char *k : PLATTEN_SCHLUESSEL)
@@ -280,6 +284,8 @@ public:
     const DynamicPrintConfig &projektwerte() const { return m_projekt; }
     // Schlüssel, die in der --process-Datei selbst stehen (oberste Datei).
     const std::set<std::string> &prozess_schluessel() const { return m_prozess_schluessel; }
+    // Die --process-Datei ist ein Systemprofil von Bambu ("from": "system").
+    bool prozess_ist_system() const { return m_prozess_system; }
     // Platten-Einstellungen aus der Prozessdatei, die keine Prozesswerte sind.
     const DynamicPrintConfig &platte_prozess() const { return m_platte_prozess; }
     // Unbekannte Schlüssel, die aus den Profilen entfernt wurden (für den Bericht).
@@ -384,6 +390,7 @@ private:
     DynamicPrintConfig                                     m_projekt;
     DynamicPrintConfig                                     m_platte_prozess;
     std::set<std::string>                                  m_prozess_schluessel;
+    bool                                                   m_prozess_system = false;
     std::map<std::string, std::vector<std::string>>        m_entfernt;
 };
 
@@ -1432,15 +1439,23 @@ int lauf(int argc, char **argv)
             printpi::wende_duesenplan_an(*plan, cfg, filament_p.size());
             // pp8: Werkzeugwechsler im Mehrdurchmesser-Modus: Bambu Studio (Oberfläche und CLI) setzt in den
             // Prozessprofilen die Linienbreiten der ersten Schicht auf 0,42 mm (PresetBundle::
-            // update_multi_nozzle_process_values, BambuStudio.cpp apply_multi_nozzle_process_values). Steht der
-            // Schlüssel in der --process-Datei selbst, bleibt deren Wert.
+            // update_multi_nozzle_process_values, BambuStudio.cpp apply_multi_nozzle_process_values) – bei Systemprofilen
+            // immer (Bambus H3C-/P3C-Profile nennen initial_layer_infill_line_width selbst mit 0,6 mm), bei eigenen
+            // Profilen nur, wenn der Schlüssel nicht in der --process-Datei selbst steht; sonst bleibt deren Wert und
+            // es gibt eine Warnung (auch im Bericht).
             if (uses_multi_nozzle_initial_layer_line_width(cfg, plan->modus == printpi::Modus::Mehrdurchmesser))
-                for (const char *k : multi_nozzle_initial_layer_line_width_keys)
-                    if (lader.prozess_schluessel().count(k) == 0) {
+                for (const char *k : multi_nozzle_initial_layer_line_width_keys) {
+                    if (lader.prozess_ist_system() || lader.prozess_schluessel().count(k) == 0) {
                         cfg.set_key_value(k, new ConfigOptionFloat(multi_nozzle_initial_layer_line_width));
                         boost::nowide::cerr << "Mehrdurchmesser (Werkzeugwechsler): " << k << " = " << multi_nozzle_initial_layer_line_width
                                             << " mm wie Bambu Studio" << std::endl;
+                    } else {
+                        const std::string t = std::string("Mehrdurchmesser (Werkzeugwechsler): ") + k + " = " + cfg.opt_serialize(k) +
+                                              " mm aus der --process-Datei bleibt; Bambu Studio setzt bei seinen Profilen 0,42 mm";
+                        boost::nowide::cerr << "Warnung: " << t << std::endl;
+                        g_bericht.warnung(t);
                     }
+                }
             std::vector<std::vector<std::string>> kompatibel;
             for (const Preset &f : filament_p) {
                 const auto *o = f.config.option<ConfigOptionStrings>("compatible_printers");

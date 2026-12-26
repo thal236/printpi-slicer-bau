@@ -225,6 +225,8 @@ def lauf(name, m, modell=None, filamente=None, plan_=None, args=(), res=None, pr
         e["spuelen"] = a["spuelen"]
         e["turm"] = sum(n for k, n in a["merkmale"].items() if "tower" in k.lower())
         e["info"] = slice_info(aus)
+        # Einstellungen, mit denen geslict wurde (Kommentarblock am Ende des G-Codes)
+        e["cfg"] = {k: w.strip() for k, w in re.findall(r"^; (initial_layer_line_width|initial_layer_infill_line_width|layer_height) = (.*)$", roh, re.M)}
     print(f"-- {name}: Exit {rc} {e['fehler'][:300]}", flush=True)
     for z in text.splitlines():
         if re.match(r"(Hinweis|Warnung|Ereignis|Düsenplan|  Filament|  Platz|  Werte|Feinbereich|Mehrdurchmesser|  erwartet|  Schichtraster)", z):
@@ -463,8 +465,11 @@ def pruefe_mix(name, m, e, groessen, erwartet, erwartung, p):
             if float(hs) < 0.2 * d - 1e-4 or float(hs) > 0.7 * d + 1e-4:
                 if e.get("erste", {}).get(f - 1, {}).get(hs, 0) < e["hoehen"][f - 1][hs]:
                     fehler.append(f"F{f}: Schichthöhe {hs} außerhalb 0,2–0,7 × {d}")
+    breiten = [e.get("cfg", {}).get(k) for k in ("initial_layer_line_width", "initial_layer_infill_line_width")]
+    if m in ("H3C", "P3C") and breiten != ["0.42", "0.42"]:
+        fehler.append(f"Linienbreiten der ersten Schicht {breiten}, Bambu Studio setzt am Werkzeugwechsler 0,42 / 0,42")
     fall(name, erwartung, not fehler,
-         ("; ".join(fehler) + " – " if fehler else "") +
+         ("; ".join(fehler) + " – " if fehler else "") + f"Erstschicht-Linienbreiten {breiten}, " +
          f"Schichthöhe je Filament {hoehen} bei Düsen {groessen}, alle Höhen {e.get('hoehen')}, {duesen_text(e)}, "
          f"Düsen laut slice_info {[(k, v.get('nozzle_diameter') or v.get('diameter')) for k, v in sorted(info['duesen'].items())]}, "
          f"Turm-Abschnitte {e.get('turm')}, Feinbereich {e.get('fein')}")
@@ -528,6 +533,18 @@ for M in ("H3C", "P3C"):
     e = lauf(f"D_{M}_gleich", M, D / "zwei_farben.3mf", plan_=p)
     ok = e["exit"] == 0 and [e["info"]["filamente"].get(f, {}).get("group_id") for f in (1, 2)] == ["0", "1"]
     fall(f"D_{M}_gleich", f"{M} gleiche Größe mit Plan [0, 1]", ok, f"Exit {e['exit']}, {duesen_text(e) if e['exit'] == 0 else e['fehler'][:200]}")
+
+# Eigenes Prozessprofil ("from": "User"), das initial_layer_line_width selbst nennt: der Wert bleibt, Warnung im Bericht;
+# der nicht genannte Schlüssel wird 0,42.
+eigen = ZIEL / "eigen.prozess.json"
+eigen.write_text(json.dumps({"type": "process", "name": "pp8 eigen", "from": "User", "inherits": MODELLE["H3C"][1],
+                             "initial_layer_line_width": "0.45"}, indent=1), encoding="utf-8")
+e = lauf("D_H3C_eigenes_profil", "H3C", D / "zwei_farben.3mf", filamente=[filament("H3C"), filament("H3C", 0.6)],
+         plan_=plan("H3C", [0, 1], [0, 1], modus="mehrdurchmesser", groessen={1: 0.6}), prozess=str(eigen))
+br = [e.get("cfg", {}).get(k) for k in ("initial_layer_line_width", "initial_layer_infill_line_width")]
+warn = [w for w in e["bericht"].get("warnungen", []) if "initial_layer_line_width" in w]
+fall("D_H3C_eigenes_profil", "eigenes Prozessprofil mit initial_layer_line_width 0,45: bleibt 0,45 mit Warnung, die andere Breite 0,42",
+     e["exit"] == 0 and br == ["0.45", "0.42"] and len(warn) == 1, f"Exit {e['exit']}, Breiten {br}, Warnungen {warn} {e['fehler'][:200]}")
 
 for M in ("H2D", "H2DP"):
     mix_faelle(M)
