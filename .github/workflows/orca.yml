@@ -244,6 +244,9 @@ jobs:
             "${REF[@]}" > /tmp/pp5.log 2>&1
           RC=$?
           cat /tmp/pp5.log
+          # Ganzer Bericht samt Abweichungen ins Protokoll (Artefakte sind nicht von überall abrufbar)
+          echo "===== ergebnis/pp5/pp5.md ====="
+          cat ergebnis/pp5/pp5.md || true
           head -c 900000 ergebnis/pp5/pp5.md >> "$GITHUB_STEP_SUMMARY" || true
           rm -rf ergebnis/pp5/_datadir
           exit $RC

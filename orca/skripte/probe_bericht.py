@@ -143,6 +143,13 @@ def einst(g, k):
     return m.group(1) if m else None
 
 
+def zahl(t):
+    try:
+        return float(t)
+    except (TypeError, ValueError):
+        return None
+
+
 def befehle(g):
     return [z.split(';', 1)[0].strip() for z in (g or '').splitlines() if z.split(';', 1)[0].strip()]
 
@@ -187,11 +194,13 @@ pruefe('P1', 'U1, 2 Filamente, 3MF mit 4 Farben, Matrix 4×4×4, Faktor 0,5, Tur
     ('filament_colour umgerechnet/auf_filamente_gekuerzt', pw(j, 'filament_colour').get('stand') == 'umgerechnet' and pw(j, 'filament_colour').get('grund') == 'auf_filamente_gekuerzt'),
     ('G-Code filament_colour = #FF0000;#00FF00', einst(g, 'filament_colour') == '#FF0000;#00FF00'),
     ('flush_volumes_matrix umgerechnet', pw(j, 'flush_volumes_matrix').get('stand') == 'umgerechnet'),
-    ('G-Code Matrix = Teilmatrix 2×2 je Kopf', einst(g, 'flush_volumes_matrix') == ','.join(['0,101,110,0'] * 4)),
+    # Im G-Code steht die Matrix schon mit dem Faktor 0,5 malgenommen (101 -> 51, 110 -> 55).
+    ('Bericht wert_ziel = Teilmatrix 2×2 je Kopf', pw(j, 'flush_volumes_matrix').get('wert_ziel') == ','.join(['0,101,110,0'] * 4)),
+    ('G-Code Matrix = Teilmatrix × 0,5', einst(g, 'flush_volumes_matrix') == ','.join(['0,51,55,0'] * 4)),
     ('flush_multiplier umgerechnet auf_duesenzahl', pw(j, 'flush_multiplier').get('grund') == 'auf_duesenzahl'),
     ('G-Code flush_multiplier = 0.5 ×4', einst(g, 'flush_multiplier') == '0.5,0.5,0.5,0.5'),
     ('wipe_tower_x umgerechnet nur_platte_1', pw(j, 'wipe_tower_x').get('grund') == 'nur_platte_1'),
-    ('G-Code wipe_tower_x = 30', einst(g, 'wipe_tower_x') == '30'),
+    ('G-Code wipe_tower_x = 30', zahl(einst(g, 'wipe_tower_x')) == 30.0),
     ('Platte: print_sequence verworfen nicht_unterstuetzt', any(e['schluessel'] == 'print_sequence' and e['stand'] == 'verworfen' and e['grund'] == 'nicht_unterstuetzt' for e in (j or {}).get('platte', {}).get('einstellungen', []))),
     ('G-Code print_sequence = by layer', einst(g, 'print_sequence') == 'by layer'),
     ('nicht_benutzt: project_settings, layer_height abweichend', (j or {}).get('nicht_benutzt', {}).get('project_settings') is True and 'layer_height' in (j or {}).get('nicht_benutzt', {}).get('project_settings_abweichend', [])),
