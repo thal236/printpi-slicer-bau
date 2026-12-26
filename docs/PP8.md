@@ -1,7 +1,7 @@
 # pp8: Filamentwechsel je Schicht an Druckern mit mehreren Düsen, gemischte Düsengrößen an H3C/P3C
 
 Stand: Entwurf (Pull Request #18 gegen `claude/pp7`, kein Release). Alles hier ist nur durch Slicen geprüft
-(Bau-Workflow, Läufe unten), **nichts am Drucker**. Grundlage: Bambu Studio `v02.09.02.65`, Variante `schlank`.
+(Bau-Workflow, letzter Lauf 51865855066), **nichts am Drucker**. Grundlage: Bambu Studio `v02.09.02.65`, Variante `schlank`.
 
 Merktexte: **`printpi-studio-v2`** (ersetzt `printpi-studio-v1`) und neu **`printpi-duesen-wechsel-v1`**
 (`--version`, `--help`). Version im Bericht: `…-pp8`.
@@ -148,6 +148,7 @@ jedem Bau von `schlank`. Prüfung am G-Code (`M620 S<n>A` je Schicht, Marken, Sc
 |---|---|---|
 | 51861187349 | erster Stand | Bau grün. pp8-Probe 86 Fälle, 6 falsch: (a) Probe verlangte ein unbenutztes Filament in `slice_info` (Fehler der Probe), (b) H2C mit Plan und einem geladenen, aber unbenutzten Filament: Exit 6 aus der Planprüfung (siehe „Befund“ unten). pp6-Probe: 3 Abweichungen, alle gewollt (Mehrdurchmesser an H3C/P3C und Düsenplan am H2D jetzt Exit 0 statt 6). Düsenfälle pp4, pp7-Probe (32 Fälle, A0 gleich pp6), Vergleich mit pp3 „gleich“: grün |
 | **51863820706** | Planprüfung bei Wechsel-Ereignis nur für druckende Filamente, Probe nachgebessert, pp6-Sollwerte angepasst | **alles grün:** pp8-Probe **92 Fälle, 0 falsch, 0 offen**; pp7-Probe 32 Fälle, 0 falsch (A0 gleich pp6); Werkzeugwechsler-Probe gegen pp5 ohne Abweichung; Düsenfälle pp4 ok; Vergleich mit pp3 „gleich“; Vorschaubilder ok |
+| **51865855066** | Probe schreibt die Erwartung je Fall ins Job-Log (Programm unverändert) | **alles grün**, dieselben Zahlen: pp8-Probe 92 Fälle, 0 falsch; pp7-Probe 32 Fälle, 0 falsch; Vergleich mit pp3 „gleich“. Im Log belegt: Pause vor Wechsel (M2, alle vier Modelle), Schicht 15,1 mm und 250 Schichten (M3) |
 
 ### Teil 1 (Lauf 51863820706): Wechsel auf Filament 2 ab 10,0 mm, Würfel 20 mm, zwei Filamente
 
@@ -180,7 +181,7 @@ vor dem Druck wie ohne Ereignis, Bericht `angewandt` mit `z_ist` 10,0 und Düse,
 | Fall | Eingabe | Ergebnis (an allen vier Modellen) |
 |---|---|---|
 | M1 | Pause 4,0 · Wechsel → 2 ab 8,0 · eigener Text 12,0 · Wechsel → 1 ab 14,0 · Wechsel → 3 ab 16,0 | Wechsel genau in den Schichten 8,0 / 14,0 / 16,0 mm auf Filament 2 / 1 / 3, Pause in 4,0, Text in 12,0; `filament_folge` 1 → 2 → 1 → 3; H3C/H2C: Düsen 0, 1, 2 wie Plan |
-| M2 | Pause und Wechsel → 2 beide bei 10,0 | beide in Schicht 10,0 mm; die Pause steht vor dem Wechsel |
+| M2 | Pause und Wechsel → 2 beide bei 10,0 | beide in Schicht 10,0 mm; die Pause steht im G-Code vor dem Wechsel (Lauf 51865855066) |
 | M3 | Quader 40 mm mit Höhenbereich 10–20 mm (0,10 mm), Wechsel bei 15,05 | 250 Schichten, Wechsel in Schicht 15,1 mm (erste Schicht ab 15,05) |
 | M4 | Würfel mit Schichthöhen-Profil 0,2 → 0,08 → 0,28, Wechsel bei 10,0 | Wechsel in Schicht 10,0204 mm (erste Schicht ab 10,0), Bericht `z_ist` 10,020365 |
 
