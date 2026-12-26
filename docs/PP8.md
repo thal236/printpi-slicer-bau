@@ -1,7 +1,7 @@
 # pp8: Filamentwechsel je Schicht an Druckern mit mehreren Düsen, gemischte Düsengrößen an H3C/P3C
 
 Stand: Entwurf (Pull Request #18 gegen `claude/pp7`, kein Release). Alles hier ist nur durch Slicen geprüft
-(Bau-Workflow, letzter Lauf 51865855066), **nichts am Drucker**. Grundlage: Bambu Studio `v02.09.02.65`, Variante `schlank`.
+(Bau-Workflow, letzter Lauf 51868341594), **nichts am Drucker**. Grundlage: Bambu Studio `v02.09.02.65`, Variante `schlank`.
 
 Merktexte: **`printpi-studio-v2`** (ersetzt `printpi-studio-v1`) und neu **`printpi-duesen-wechsel-v1`**
 (`--version`, `--help`). Version im Bericht: `…-pp8`.
@@ -125,8 +125,12 @@ Bisher Exit 6 („kein Düsenlager“). Jetzt: je Seite eine Düse, `"seite": "l
 ```
 
 - Setzt wie Studio: `multi_nozzle_diameter_mode`, „Nozzle Manual“, `filament_diameter_map`/`filament_volume_map` je
-  Filament aus dem Plan, Düsenliste je Platz, `nozzle_diameter` unverändert, Linienbreiten der ersten Schicht 0,42 mm
-  (außer der Schlüssel steht in der `--process`-Datei selbst).
+  Filament aus dem Plan, Düsenliste je Platz, `nozzle_diameter` unverändert, Linienbreiten der ersten Schicht
+  (`initial_layer_line_width`, `initial_layer_infill_line_width`) 0,42 mm. Ist die `--process`-Datei ein Systemprofil
+  von Bambu (`"from": "system"`), immer; bei einem eigenen Profil nur für Schlüssel, die nicht in der Datei selbst
+  stehen – sonst bleibt deren Wert, mit Warnung auf stderr und im Bericht. **Für printpi:** ein flach
+  zusammengeführtes Prozessprofil nennt alle Schlüssel selbst und behält darum seine Breiten (Warnung beachten).
+  An H2D/H2D Pro ändert Studio diese Breiten nicht (dort bleibt z. B. 0,5 mm).
 - **Ein Filament je Werkzeug** (jeder Platz höchstens einmal in `"filamente"`), sonst Exit 6. Grund: Bambu würde sonst
   virtuelle Düsen anlegen, die es am Gerät nicht gibt. Mehrere Filamente am AMS-Werkzeug gehen im
   Mehrdurchmesser-Modus damit **nicht** (bei gleicher Größe mit `je_filament` weiter ja).
@@ -149,6 +153,11 @@ jedem Bau von `schlank`. Prüfung am G-Code (`M620 S<n>A` je Schicht, Marken, Sc
 | 51861187349 | erster Stand | Bau grün. pp8-Probe 86 Fälle, 6 falsch: (a) Probe verlangte ein unbenutztes Filament in `slice_info` (Fehler der Probe), (b) H2C mit Plan und einem geladenen, aber unbenutzten Filament: Exit 6 aus der Planprüfung (siehe „Befund“ unten). pp6-Probe: 3 Abweichungen, alle gewollt (Mehrdurchmesser an H3C/P3C und Düsenplan am H2D jetzt Exit 0 statt 6). Düsenfälle pp4, pp7-Probe (32 Fälle, A0 gleich pp6), Vergleich mit pp3 „gleich“: grün |
 | **51863820706** | Planprüfung bei Wechsel-Ereignis nur für druckende Filamente, Probe nachgebessert, pp6-Sollwerte angepasst | **alles grün:** pp8-Probe **92 Fälle, 0 falsch, 0 offen**; pp7-Probe 32 Fälle, 0 falsch (A0 gleich pp6); Werkzeugwechsler-Probe gegen pp5 ohne Abweichung; Düsenfälle pp4 ok; Vergleich mit pp3 „gleich“; Vorschaubilder ok |
 | **51865855066** | Probe schreibt die Erwartung je Fall ins Job-Log (Programm unverändert) | **alles grün**, dieselben Zahlen: pp8-Probe 92 Fälle, 0 falsch; pp7-Probe 32 Fälle, 0 falsch; Vergleich mit pp3 „gleich“. Im Log belegt: Pause vor Wechsel (M2, alle vier Modelle), Schicht 15,1 mm und 250 Schichten (M3) |
+| **51868341594** | Korrektur: Erstschicht-Linienbreiten an H3C/P3C im Mehrdurchmesser-Modus. Beim Gegenprüfen am Log von 51865855066 stand nur `initial_layer_line_width` auf 0,42 mm; `initial_layer_infill_line_width` blieb 0,6 mm, weil Bambus Systemprofil den Wert selbst nennt. Jetzt wie Studio: Systemprofil immer 0,42, eigenes Profil behält seinen Wert mit Warnung. Probe prüft beide Breiten | **alles grün:** pp8-Probe **93 Fälle, 0 falsch, 0 offen** (alle Mix-Fälle an H3C/P3C: 0,42 / 0,42; eigenes Profil mit 0,45: bleibt 0,45 mit Warnung im Bericht, die andere 0,42); pp7-Probe 32 Fälle, 0 falsch (A0 gleich pp6); Werkzeugwechsler-Probe gegen pp5, Düsenfälle pp4, Vergleich mit pp3 „gleich“, Vorschaubilder: grün |
+
+Die Tabellen unten stammen aus Lauf 51863820706; die Läufe 51865855066 und 51868341594 haben dieselben Fälle mit
+demselben Urteil bestätigt (Filamentlängen der Mix-Fälle an H3C/P3C ändern sich durch die schmalere erste Schicht
+leicht).
 
 ### Teil 1 (Lauf 51863820706): Wechsel auf Filament 2 ab 10,0 mm, Würfel 20 mm, zwei Filamente
 
@@ -258,4 +267,5 @@ Gegen das unveränderte Bambu Studio (`voll`) ist der Fall nicht gegengeprüft.
 5. H2D/H2D Pro mit verschiedenen Größen links/rechts: Annahme der Datei, Erstschicht, Turm mit zwei Linienbreiten.
 6. Düsenplan an H2D/H2D Pro/X2D mit fester Seite je Filament: druckt die geplante Seite?
 7. Gedruckte Schichthöhen im Feinbereich (0,04 mm an der 0,2-Düse) und am Turm, wie schon bei pp4 offen.
-8. Erstschicht-Linienbreite 0,42 mm an H3C/P3C mit 0,2- und 0,8-Düse.
+8. Erstschicht-Linienbreite 0,42 mm an H3C/P3C mit 0,2- und 0,8-Düse; an H2D/H2D Pro die unveränderte Breite des
+   Profils (0,5 mm) an einer 0,2-Düse.
