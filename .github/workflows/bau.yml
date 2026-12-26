@@ -384,6 +384,7 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           path: a
@@ -397,7 +398,11 @@ jobs:
           cat a/vergleich/urteil.txt
           if grep -qv ': identisch$' a/vergleich/urteil.txt; then echo "G-Code nicht identisch – kein Release"; exit 1; fi
           N=$(gh release list -R "$REPO" --limit 200 --json tagName --jq '.[].tagName' | grep -c "^${TAG}-pp" || true)
-          VER="${TAG}-pp$((N + 1))"
+          NR=$((N + 1))
+          # Ohne Release übersprungene Stände (pp7): bei schon veröffentlichter Bambu-Version gilt der Stand des Programms.
+          STAND=$(sed -n 's/.*PP_STAND *= *"pp\([0-9]*\)".*/\1/p' schlank/bericht.cpp)
+          if [ "$N" -gt 0 ] && [ -n "$STAND" ] && [ "$STAND" -gt "$NR" ]; then NR=$STAND; fi
+          VER="${TAG}-pp${NR}"
           mkdir -p r
           V=$(find a/programm-voll -name paket.tar.xz); S=$(find a/programm-schlank -name paket2.tar.xz)
           cp "$V" "r/printpi-slicer-${VER}-voll-arm64.tar.xz"
@@ -410,6 +415,8 @@ jobs:
             echo
             echo "- \`schlank\`: printpi-slicer, nur libslic3r, ohne GUI und ohne Netz (für den Pi), mit patches/0001–0002"
             echo "  (H2C-Mehrdurchmesser-Regelsatz, Durchmesser über filament_map) und Düsen-Mix (printpi-duesen-mix-v1)."
+            echo "  Ab pp8: Studio-Daten am Modell (Schichthöhen-Profil, Pausen, Filamentwechsel je Schicht, Platten), docs/PP7.md und"
+            echo "  docs/PP8.md; Lizenztext, Hinweise und Kalibrierdateien liegen im Paket."
             echo "- \`voll\`: offizieller Bau, unverändert (Referenz)."
             echo
             echo "**Vorabversion** – automatisch gebaut und geprüft (G-Code schlank = voll). Stabil erst nach Freigabe."
