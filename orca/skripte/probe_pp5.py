@@ -422,14 +422,17 @@ DREIECKE = ((0, 2, 6), (0, 6, 4), (1, 5, 7), (1, 7, 3), (0, 4, 5), (0, 5, 1),
             (2, 3, 7), (2, 7, 6), (0, 1, 3), (0, 3, 2), (4, 6, 7), (4, 7, 5))
 
 
-def schreibe_3mf(datei, wuerfel, platte):
-    """wuerfel = [(x, y, kante, filament)]; platte: Plattenblock (Lage aus der Datei) ja/nein."""
+def schreibe_3mf(datei, wuerfel, platte, quader=None):
+    """wuerfel = [(x, y, kante, filament)]; platte: Plattenblock (Lage aus der Datei) ja/nein. quader: statt eines
+    Würfels je Objekt eine Liste von Quadern (x0, y0, z0, x1, y1, z1) relativ zu (x, y), als ein Netz."""
     res, items, einst, block = [], [], [], []
     naechste = 1
     for n, (x, y, k, fil) in enumerate(wuerfel, start=1):
-        punkte = [(a, b, c) for a in (0, k) for b in (0, k) for c in (0, k)]
-        v = ''.join(f'<vertex x="{a}" y="{b}" z="{c}"/>' for a, b, c in punkte)
-        t = ''.join(f'<triangle v1="{a}" v2="{b}" v3="{c}"/>' for a, b, c in DREIECKE)
+        teile = quader or [(0, 0, 0, k, k, k)]
+        v, t = '', ''
+        for i, (a0, b0, c0, a1, b1, c1) in enumerate(teile):
+            v += ''.join(f'<vertex x="{a}" y="{b}" z="{c}"/>' for a in (a0, a1) for b in (b0, b1) for c in (c0, c1))
+            t += ''.join(f'<triangle v1="{a + 8 * i}" v2="{b + 8 * i}" v3="{c + 8 * i}"/>' for a, b, c in DREIECKE)
         res.append(f'<object id="{naechste}" type="model"><mesh><vertices>{v}</vertices><triangles>{t}</triangles></mesh></object>')
         oid = naechste + 1
         res.append(f'<object id="{oid}" type="model"><components><component objectid="{naechste}" '
@@ -501,7 +504,7 @@ def mit_grenzen(o, dateien, grenzen):
     return neu, sorted(set(geaendert))
 
 
-def fall(o, name, pdir, maschine, prozess, filamente, modell_unser, modell_ref, extra=(), gegenprobe_farben=None):
+def fall(o, name, pdir, maschine, prozess, filamente, modell_unser, modell_ref, extra=(), gegenprobe_farben=None, feste_lage=None):
     """printpi-slicer (flach) gegen die Referenz. Gibt dict zurück."""
     e = {'fall': name}
     rc, sek = unser(pdir, maschine, prozess, filamente, f'{o}/{name}.gcode', modell_unser, f'{o}/{name}.log', extra)
@@ -524,7 +527,19 @@ def fall(o, name, pdir, maschine, prozess, filamente, modell_unser, modell_ref, 
         e['grund_ref'] = grund_ref(f'{o}/ref_{name}.log')
         e['urteil'] = 'Referenz lehnt ab' if u else 'beide scheitern'
         grenzen = grenzwerte(f'{o}/ref_{name}.log')
-        if 'return -17,' in log_text(f'{o}/ref_{name}.log') and '_ohne_bedingung' not in name:
+        if u and feste_lage and 'return -64,' in log_text(f'{o}/ref_{name}.log'):
+            # CLI_OBJECT_COLLISION_IN_LAYER_PRINT: das CLI ordnet die STL selbst an und meldet danach eine Kollision mit
+            # einem Sperrbereich des Betts. Gegenprobe: Referenz mit dem Teil an der Stelle, an die printpi-slicer es legt
+            # (3MF ohne Plattenblock: die Referenz übernimmt die Lage unverändert).
+            rc_l, _, rt_l = referenz(maschine, prozess, filamente, f'{o}/ref_{name}_lage', feste_lage, f'{o}/ref_{name}_lage.log')
+            g = {'fall': name + '_lage', 'exit': e['exit'], 'exit_ref': rc_l}
+            if rt_l:
+                g.update(vergleiche(u, auswerten(rt_l)))
+            else:
+                g.update({'urteil': 'Referenz lehnt ab', 'grund_ref': grund_ref(f'{o}/ref_{name}_lage.log')})
+            g['angepasst'] = ['Referenz mit der Lage von printpi-slicer (Bettmitte)']
+            e['mit_grenzwert'] = g
+        elif 'return -17,' in log_text(f'{o}/ref_{name}.log') and '_ohne_bedingung' not in name:
             # CLI_PROCESS_NOT_COMPATIBLE: das Prozessprofil passt laut compatible_printers(_condition) nicht zum
             # Drucker (bei einigen Herstellerprofilen sogar die Vorgabe des Druckers). Gegenprobe ohne die Bedingung.
             pcfg = json.load(open(prozess, encoding='utf-8'))
@@ -592,7 +607,13 @@ def drucker(her, mname):
 
     # 1) einfarbig: mit Profilnamen und flach; flach gegen die Referenz
     rc_n, _ = unser(pdir, mname, prozess, [fil], f'{o}/namen.gcode', wuerfel, f'{o}/namen.log', ['--bericht', f'{o}/namen_bericht.json'])
-    e = fall(o, 'einfarbig', pdir, f'{o}/maschine.json', f'{o}/prozess.json', [f'{o}/filament.json'], wuerfel, wuerfel)
+    x0, y0, x1, y1 = bett(mcfg)
+    cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
+    # Nur für den Würfel: beim T-Stück dreht printpi-slicer an i3-Druckern das Netz selbst; ein vorab gedrehtes Netz
+    # ergäbe andere Nahtpunkte und taugt nicht als Gegenprobe (lokal ausprobiert).
+    schreibe_3mf(f'{o}/lage_wuerfel.3mf', [(cx - 10, cy - 10, 20, 1)], False)
+    e = fall(o, 'einfarbig', pdir, f'{o}/maschine.json', f'{o}/prozess.json', [f'{o}/filament.json'], wuerfel, wuerfel,
+             feste_lage=f'{o}/lage_wuerfel.3mf')
     e['zufall'] = zufall
     tn, tf = gcode_aus(f'{o}/namen.gcode'), gcode_aus(f'{o}/einfarbig.gcode')
     e['exit_namen'] = rc_n
@@ -637,8 +658,6 @@ def drucker(her, mname):
 
     # 3) zweifarbig an Geräten mit Materialwechsler oder mehreren Köpfen
     if info['wechsler']:
-        x0, y0, x1, y1 = bett(mcfg)
-        cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
         teile = [(cx - 17.5, cy - 7.5, 15, 1), (cx + 2.5, cy - 7.5, 15, 2)]
         schreibe_3mf(f'{o}/zwei_p.3mf', teile, True)
         schreibe_3mf(f'{o}/zwei.3mf', teile, False)
