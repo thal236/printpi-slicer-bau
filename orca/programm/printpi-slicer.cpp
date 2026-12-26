@@ -463,6 +463,8 @@ public:
 
     // Beim Laden entfernte unbekannte Schlüssel je Profilart (für den Bericht).
     const std::map<Preset::Type, std::set<std::string>> &entfernt() const { return m_entfernt; }
+    // Bekannte Schlüssel mit ungültigem Wert in einer Datei der Vererbungskette (für den Bericht).
+    const nlohmann::json &ungueltig() const { return m_ungueltig; }
 
     // Alle Profile eines Typs: Name -> Datei (Filamente samt Bibliothek). Für den Düsenplan (Einzelprofil je
     // Düsengröße, Filamentprofil je Kopf).
@@ -549,7 +551,10 @@ private:
         // Schlüssel der angegebenen Datei selbst (nicht der Eltern), die weder als Einstellung noch als Kennung
         // (name, inherits, from …) gelesen wurden: libslic3r lässt unbekannte oder veraltete Schlüssel still fallen.
         // Für den Bericht (profil_schluessel_entfernt).
-        if (tiefe == 0) {
+        // Dazu bei jeder Datei der Kette: bekannte Schlüssel mit ungültigem Wert (z. B. "35%" in einem reinen
+        // Zahlenfeld). libslic3r übernimmt sie nicht; es bleibt der Wert des Elternprofils – wie beim Laden der
+        // Systemprofile in OrcaSlicer selbst (PresetBundle::load_vendor_configs_from_json, parse_subfile).
+        {
             const nlohmann::json j = roh(datei);
             for (auto it = j.begin(); it != j.end(); ++it) {
                 if (src.has(it.key()) || kv.count(it.key()) || it.key() == BBL_JSON_KEY_INCLUDES) continue;
@@ -558,7 +563,15 @@ private:
                 std::string         w   = it->is_string() ? it->get<std::string>() : it->dump();
                 PrintConfigDef::handle_legacy(neu, w);
                 if (!neu.empty() && neu != it.key() && src.has(neu)) continue;
-                m_entfernt[t].insert(it.key());
+                if (print_config_def.has(it.key()))
+                    m_ungueltig.push_back({{"profil", kv.count(BBL_JSON_KEY_NAME) ? kv[BBL_JSON_KEY_NAME] : datei.stem().string()},
+                                           {"art", unterordner(t)},
+                                           {"schluessel", it.key()},
+                                           {"wert", w},
+                                           {"stand", VERWORFEN},
+                                           {"grund", "ungueltiger_wert"}});
+                else if (tiefe == 0)
+                    m_entfernt[t].insert(it.key());
             }
         }
         Profil p;
@@ -607,6 +620,7 @@ private:
     std::map<Preset::Type, std::map<std::string, fs::path>> m_index;
     DynamicPrintConfig                                     m_projekt;
     std::map<Preset::Type, std::set<std::string>>          m_entfernt;
+    nlohmann::json                                         m_ungueltig = nlohmann::json::array();
 };
 
 // Projektwerte setzen (vor dem Slicen). Spülmengen-Faktor: ein Wert gilt für alle Extruder. Bereich wie im
@@ -2880,6 +2894,10 @@ int lauf(int argc, char **argv)
             for (const std::string &k : keys)
                 entfernt[typ == Preset::TYPE_PRINTER ? "drucker" : typ == Preset::TYPE_PRINT ? "prozess" : "filament"].push_back(k);
         g_bericht["profil_schluessel_entfernt"] = entfernt;
+        g_bericht["profil_werte_verworfen"]     = lader.ungueltig();
+        for (const nlohmann::json &e : lader.ungueltig())
+            boost::nowide::cerr << "Hinweis: ungültiger Wert verworfen (" << e["profil"].get<std::string>() << "): " << e["schluessel"].get<std::string>()
+                                << " = " << e["wert"].get<std::string>() << std::endl;
     }
 
     // Modell
