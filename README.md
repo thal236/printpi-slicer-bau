@@ -145,3 +145,21 @@ zu Bambu Lab.
 - Stabil wird eine Version erst nach Freigabe (von Hand: `gh release edit <ver> --prerelease=false`).
   Auf den Pi kommt sie nur über das signierte printpi-Update.
 - Nur der Release-Schritt hat Schreibrecht (Releases dieses Repos); alle Bau-Schritte lesen nur.
+
+## Lizenz
+
+Alles in diesem Repo (Patches, Bauskripte und die damit gebauten Programme) steht unter der
+**GNU Affero General Public License, Version 3 (AGPL-3.0)**, siehe [LICENSE](LICENSE). Jeder darf printpi-slicer nach
+ihren Bedingungen verwenden, verändern und weitergeben. Ohne Gewährleistung.
+
+Das gilt für beide Varianten:
+
+| Variante | Grundlage | Lizenz der Grundlage |
+|---|---|---|
+| Bambu | [Bambu Studio](https://github.com/bambulab/BambuStudio) von Bambu Lab, das auf PrusaSlicer und Slic3r beruht | AGPL-3.0 |
+| Orca (in Vorbereitung) | [OrcaSlicer](https://github.com/OrcaSlicer/OrcaSlicer), das auf Bambu Studio, PrusaSlicer und Slic3r beruht | AGPL-3.0 |
+
+Die Urheberrechte an den Grundlagen liegen bei ihren jeweiligen Autoren. Unsere Änderungen stehen offen in `patches/`.
+printpi-slicer ist kein Produkt von Bambu Lab oder dem OrcaSlicer-Projekt; Namen und Marken gehören ihren Inhabern.
+
+*In English: everything in this repository, for both the Bambu and the Orca variant, is licensed under the AGPL-3.0.*
