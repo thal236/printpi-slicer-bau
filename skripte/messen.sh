@@ -35,6 +35,20 @@ if [ "$V" = schlank ]; then
   [ -d bs/resources/flush ] && cp -r bs/resources/flush /tmp/paket2/printpi-slicer/resources/
   # info/ (klein): multi_nozzle_rules.json (mit Patch 0001: H2C), nozzle_incompatibles.json – für --duesen (Düsenplan)
   [ -d bs/resources/info ] && cp -r bs/resources/info /tmp/paket2/printpi-slicer/resources/
+  # Kalibrierdateien „K neu“ (printpi liest sie von hier) und Lizenz: Text, Hinweise, Herkunft (AGPL-3.0)
+  P2=/tmp/paket2/printpi-slicer
+  mkdir -p "$P2/resources/calib/pressure_advance"
+  cp bs/resources/calib/pressure_advance/auto_pa_line_single.3mf bs/resources/calib/pressure_advance/auto_pa_line_dual.3mf \
+    "$P2/resources/calib/pressure_advance/"
+  cp bs/LICENSE "$P2/LICENSE.txt"
+  cp schlank/LIZENZHINWEISE.md "$P2/LIZENZHINWEISE.md"
+  {
+    echo "printpi-slicer, Variante schlank, arm64"
+    echo "Grundlage: Bambu Studio $TAG, Commit $(cat quelle.txt), https://github.com/bambulab/BambuStudio"
+    echo "Bau-Rezept und eigener Quelltext: https://github.com/${GITHUB_REPOSITORY:-thal236/printpi-slicer-bau}, Commit ${GITHUB_SHA:-unbekannt}"
+    echo "Patches an Bambu Studio: $(find patches -maxdepth 1 -name '*.patch' -printf '%f\n' | sort | tr '\n' ' ')"
+    echo "Gebaut: $(date -u +%F), GitHub-Actions-Lauf ${GITHUB_RUN_ID:-unbekannt}"
+  } > "$P2/quelle.txt"
   tar -C /tmp/paket2 -cJf /tmp/paket2.tar.xz printpi-slicer
   echo "| Paket (strip + profiles/BBL + flush + info, xz) | $(du -h /tmp/paket2.tar.xz | cut -f1) |"
 fi

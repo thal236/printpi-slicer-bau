@@ -111,6 +111,20 @@ jobs:
           bash skripte/messen.sh "$VARIANTE" "$TAG"
           cat ergebnis/messung.md >> "$GITHUB_STEP_SUMMARY" || true
 
+      # messen.sh bricht nie ab: hier prüfen, dass Lizenz, Herkunft und Kalibrierdateien wirklich im Pi-Paket liegen.
+      - name: Paketinhalt prüfen (Lizenz, Kalibrierdateien)
+        if: matrix.variante == 'schlank'
+        run: |
+          set -euo pipefail
+          rm -rf /tmp/pruefpaket && mkdir /tmp/pruefpaket && tar -C /tmp/pruefpaket -xJf /tmp/paket2.tar.xz
+          cd /tmp/pruefpaket/printpi-slicer
+          for f in LICENSE.txt LIZENZHINWEISE.md quelle.txt resources/calib/pressure_advance/auto_pa_line_single.3mf \
+                   resources/calib/pressure_advance/auto_pa_line_dual.3mf; do
+            [ -s "$f" ] || { echo "fehlt im Paket: $f"; exit 1; }
+          done
+          grep -q 'GNU AFFERO GENERAL PUBLIC LICENSE' LICENSE.txt
+          cat quelle.txt
+
       # Düsenfälle (T86 + pp4) mit dem Release-Programm: Paket wie im Release (paket2, mit Patch 0001/0002).
       # Gleiche Größe: G4, G4X, G4R, G4A, G3L, G4T. pp4 Düsen-Mix: P1 (links 0,4 / rechts 0,6), M3 (= P2, Lager 0,2+0,6),
       # M3F, M2, P3/P3L/P3A (Standard + High Flow), P4 (0,4 Std + 0,6 HF), P5 (zwei gleiche im Lager), P6 (Stützen + Turm),

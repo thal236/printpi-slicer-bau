@@ -269,3 +269,10 @@ Gegen das unveränderte Bambu Studio (`voll`) ist der Fall nicht gegengeprüft.
 7. Gedruckte Schichthöhen im Feinbereich (0,04 mm an der 0,2-Düse) und am Turm, wie schon bei pp4 offen.
 8. Erstschicht-Linienbreite 0,42 mm an H3C/P3C mit 0,2- und 0,8-Düse; an H2D/H2D Pro die unveränderte Breite des
    Profils (0,5 mm) an einer 0,2-Düse.
+
+## Lizenz und Kalibrierdateien im Paket
+
+Das Pi-Paket (`schlank`) enthält jetzt `LICENSE.txt` (AGPL-3.0, aus Bambu Studio), `LIZENZHINWEISE.md`
+(Vorlage `schlank/LIZENZHINWEISE.md`), `quelle.txt` (Tag, Commits, Patches, Baulauf) und die unveränderten
+Kalibrierdateien `resources/calib/pressure_advance/auto_pa_line_{single,dual}.3mf`. Der Schritt „Paketinhalt prüfen“
+in `bau.yml` bricht ab, wenn etwas davon fehlt.
