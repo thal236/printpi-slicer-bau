@@ -785,7 +785,7 @@ void stelle_modell_auf_koepfe_um(Model &model, const std::vector<int> &koepfe)
             if (const ConfigOption *e = bereich.second.option("extruder"); e && e->getInt() > 0)
                 bereich.second.set_key_value("extruder", new ConfigOptionInt(neu(e->getInt(), "Höhenbereich in \"" + o->name + "\"")));
             const std::string tb = stelle_schluessel_um(bereich.second, koepfe, "Höhenbereich in \"" + o->name + "\"");
-            if (!tb.empty()) hinweis += (hinweis.empty() ? "" : "; ") + "Höhenbereich in \"" + o->name + "\": " + tb;
+            if (!tb.empty()) hinweis += std::string(hinweis.empty() ? "" : "; ") + "Höhenbereich in \"" + o->name + "\": " + tb;
         }
     }
     if (!hinweis.empty()) boost::nowide::cerr << "Köpfe (Filament->Kopf) je Rolle am Modell: " << hinweis << std::endl;
