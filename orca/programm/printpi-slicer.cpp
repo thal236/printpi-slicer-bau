@@ -206,8 +206,10 @@ const char *const NICHT_VORHANDEN = "nicht_vorhanden";
 std::string       g_bericht_datei;
 nlohmann::json    g_bericht = nlohmann::json::object();
 
-void bericht_warnung(const std::string &t)
+void bericht_warnung(const std::string &roh)
 {
+    std::string t = roh; // Meldungen von libslic3r enden teils mit Zeilenumbruch
+    while (!t.empty() && (t.back() == '\n' || t.back() == ' ')) t.pop_back();
     for (const auto &w : g_bericht["warnungen"])
         if (w.is_string() && w.get<std::string>() == t) return;
     g_bericht["warnungen"].push_back(t);
