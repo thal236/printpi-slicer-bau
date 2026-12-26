@@ -7,6 +7,12 @@ nichts anderes steht, aus dem Lauf **51849762801** (Commit `8493c76`); der ganze
 des Schritts „Probe-Slices und Vergleich“ und in der Laufzusammenfassung. Zuletzt bestätigt (alle Pflichtfälle in
 Ordnung) durch Lauf 51850886899 (Commit `99b6e67`, nur Beschreibungstexte geändert).
 
+> Nachtrag pp5 (PR #20): Fehlende Filamentfarben füllt das Programm jetzt wie das Orca-CLI mit `#FFFFFF` auf (statt
+> `#000000`, `#C12E1F` …, Punkt 7 in Abschnitt 2); damit sind auch die Mehrfarb-Vergleiche ohne Farbangabe identisch.
+> Auf Druckern mit `printer_structure` = `i3` werden Teile längs zur Y-Achse gedreht wie beim CLI. Im Paket sind dazu
+> Voron, Anycubic, Flashforge; alle 565 Druckerprofile der neun Hersteller sind gegen das amtliche Programm geprobt.
+> Siehe `docs/ORCA_PP5.md`.
+>
 > Nachtrag pp2/pp3 (PR #17): `--duesen` gibt es inzwischen auch hier (Düsenplan für gemischte Düsen), `--koepfe`
 > stellt auch gemalte Flächen um, es gibt zwei Patches an OrcaSlicer. Siehe `docs/ORCA_PP2.md`; dieser Bericht
 > beschreibt den Stand pp1.

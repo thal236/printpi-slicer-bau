@@ -8,6 +8,10 @@ Schätzungen des Slicers, Speicher und Rechenzeit stammen vom GitHub-Läufer (ar
 Raspberry Pi. Zahlen ohne andere Angabe: Lauf **51879312427**; der ganze Probe-Bericht steht dort im Protokoll des
 Schritts „Probe pp4 (Ereignisse, Bemalung, Speicher)“ und in der Laufzusammenfassung.
 
+> Nachtrag pp5 (PR #20): drei Hersteller mehr im Paket, Probe aller 565 Druckerprofile gegen das amtliche
+> Programm, Bericht `--bericht` (angewandt/umgerechnet/verworfen), `--projekt-aus-3mf` rechnet auf Filamente und Köpfe
+> um. Siehe `docs/ORCA_PP5.md`; dieser Bericht beschreibt den Stand pp4.
+
 ## Kurzfassung
 
 | Teil | Ergebnis | Beleg |
