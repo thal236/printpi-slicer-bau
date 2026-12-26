@@ -26,7 +26,6 @@ Referenz G-Code liefert.
 """
 import argparse
 import concurrent.futures
-import difflib
 import glob
 import json
 import os
@@ -34,6 +33,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import zipfile
@@ -232,6 +232,18 @@ def log_text(log):
         return ''
 
 
+def grund_unser(log):
+    z = [x for x in log_text(log).splitlines() if x.startswith('FEHLER')]
+    return z[-1].replace('FEHLER: ', '').replace('Prüfung fehlgeschlagen: ', '')[:160] if z else ''
+
+
+def grund_ref(log):
+    z = [x.strip() for x in log_text(log).splitlines()
+         if re.search(r'not in range|must|cannot|outside|invalid|error', x, re.I) and 'run found error' not in x
+         and not x.strip().startswith(('Command', 'Exit status')) and 'Param values in 3mf/config error' not in x]
+    return z[0][:160] if z else log_ende(log, 1)[:160]
+
+
 def log_ende(log, n=4):
     z = [x for x in log_text(log).splitlines() if x.strip()]
     z = [x for x in z if not re.match(r'^\s+(Command being timed|User time|System time|Percent of CPU|Average|Major|Minor|'
@@ -324,13 +336,47 @@ def wert_gleich(a, b):
     return a == b
 
 
+def zeilen_diff(a, b):
+    """Zahl verschiedener Zeilen (wie diff: entfernt + hinzugefügt) und Anfang des Unterschieds. Mit GNU diff statt
+    difflib: difflib braucht bei großen Abweichungen quadratisch Zeit und hält dabei alle Rechenfäden an."""
+    with tempfile.TemporaryDirectory() as t:
+        fa, fb = os.path.join(t, 'referenz'), os.path.join(t, 'printpi')
+        open(fa, 'w', encoding='utf-8').write('\n'.join(a) + '\n')
+        open(fb, 'w', encoding='utf-8').write('\n'.join(b) + '\n')
+        p = subprocess.run(['diff', '-U0', fa, fb], capture_output=True, text=True, errors='replace')
+    z = p.stdout.splitlines()
+    n = sum(1 for x in z if x[:1] in '+-' and not x.startswith(('+++', '---')))
+    return n, [x for x in z if not x.startswith(('+++', '---'))]
+
+
+ZAHL = re.compile(r'^([A-Z])(-?\d*\.?\d+)$')
+
+
+def nur_rundung(a, b):
+    """Unterscheiden sich die Befehlszeilen nur in Zahlen um höchstens 0,0011 (gleiche Befehle, gleiche Buchstaben,
+    gleiche Zahl Zeilen)? Dann die größte Abweichung, sonst None."""
+    if len(a) != len(b):
+        return None
+    groesste = 0.0
+    for x, y in zip(a, b):
+        if x == y:
+            continue
+        tx, ty = x.split(), y.split()
+        if len(tx) != len(ty) or tx[0] != ty[0]:
+            return None
+        for p, q in zip(tx[1:], ty[1:]):
+            if p == q:
+                continue
+            mp, mq = ZAHL.match(p), ZAHL.match(q)
+            if not mp or not mq or mp.group(1) != mq.group(1):
+                return None
+            groesste = max(groesste, abs(float(mp.group(2)) - float(mq.group(2))))
+    return round(groesste, 4) if groesste <= 0.0011 else None
+
+
 def vergleiche(u, r):
     """Gibt dict mit Urteil, Zahl abweichender Befehlszeilen und (bei Abweichung) Einstellungen/Diff-Anfang zurück."""
-    if u['befehle'] == r['befehle']:
-        d = 0
-    else:
-        d = sum(1 for x in difflib.unified_diff(r['befehle'], u['befehle'], lineterm='', n=0)
-                if x[:1] in '+-' and not x.startswith(('+++', '---')))
+    d = 0 if u['befehle'] == r['befehle'] else zeilen_diff(r['befehle'], u['befehle'])[0]
     gleich = {
         'schichten': u['schichten'] == r['schichten'], 'filament': nah(u['filament_mm'], r['filament_mm'], 0.005),
         'zeit': nah(u['zeit'], r['zeit'], 0.01), 'temperaturen': u['temperaturen'] == r['temperaturen'],
@@ -343,12 +389,15 @@ def vergleiche(u, r):
         e['urteil'] = 'identisch'
     else:
         e['urteil'] = 'gleichwertig' if all(gleich.values()) else 'abweichend'
+        r_max = nur_rundung(r['befehle'], u['befehle'])
+        if r_max is not None:
+            e['rundung_mm'] = r_max
         e['ungleich'] = [k for k, v in gleich.items() if not v]
         eu, er = u['einstellungen'], r['einstellungen']
         e['einstellungen'] = [f'{k}: printpi `{eu.get(k, "(fehlt)")[:80]}` / Referenz `{er.get(k, "(fehlt)")[:80]}`'
                               for k in sorted(set(eu) | set(er)) if not wert_gleich(eu.get(k), er.get(k))][:30]
         ohne = lambda liste: [x for x in liste if not x.startswith('M73')]
-        e['diff'] = list(difflib.unified_diff(ohne(r['befehle']), ohne(u['befehle']), 'referenz', 'printpi', lineterm='', n=0))[:24]
+        e['diff'] = zeilen_diff(ohne(r['befehle']), ohne(u['befehle']))[1][:24]
         e['farben_ref'] = er.get('filament_colour')
     return e
 
@@ -448,6 +497,7 @@ def fall(o, name, pdir, maschine, prozess, filamente, modell_unser, modell_ref, 
                   'werkzeuge': len(u['werkzeuge']), 'turm': u['turm'], 'stuetzen': u['stuetzen']})
     else:
         e['meldung'] = log_ende(f'{o}/{name}.log')
+        e['grund_unser'] = grund_unser(f'{o}/{name}.log')
     if not REF_DA:
         e['urteil'] = 'keine Referenz' if u else 'printpi scheitert'
         return e
@@ -455,6 +505,7 @@ def fall(o, name, pdir, maschine, prozess, filamente, modell_unser, modell_ref, 
     e.update({'exit_ref': rc_r, 'sekunden_ref': round(sek_r, 1)})
     if rt is None:
         e['meldung_ref'] = log_ende(f'{o}/ref_{name}.log')
+        e['grund_ref'] = grund_ref(f'{o}/ref_{name}.log')
         e['urteil'] = 'Referenz lehnt ab' if u else 'beide scheitern'
         grenzen = grenzwerte(f'{o}/ref_{name}.log')
         if grenzen:
@@ -543,7 +594,9 @@ def drucker(her, mname):
         teile = [(cx - 17.5, cy - 7.5, 15, 1), (cx + 2.5, cy - 7.5, 15, 2)]
         schreibe_3mf(f'{o}/zwei_p.3mf', teile, True)
         schreibe_3mf(f'{o}/zwei.3mf', teile, False)
-        turm = {'wipe_tower_x': [f'{x0 + 0.1 * (x1 - x0):.0f}'], 'wipe_tower_y': [f'{y0 + 0.08 * (y1 - y0):.0f}']}
+        # Turm vorn links, weit genug innen: manche Prozessprofile drehen ihn um 90° (wipe_tower_rotation_angle), er
+        # wächst dann von der Ecke nach links.
+        turm = {'wipe_tower_x': [f'{x0 + 0.25 * (x1 - x0):.0f}'], 'wipe_tower_y': [f'{y0 + 0.1 * (y1 - y0):.0f}']}
         schreibe(f'{o}/prozess_turm.json', dict(pcfg, **turm))
         kopie = dict(fcfg, name=f'{fcfg.get("name")} (2)')  # eigener Name: sonst schaltet die Referenz den Turm ab
         schreibe(f'{o}/filament_2.json', kopie)
@@ -565,6 +618,12 @@ def drucker(her, mname):
 def gesamturteil(e):
     """Urteil eines Falls samt Gegenproben, kurz."""
     u = e.get('urteil', '?')
+    if 'rundung_mm' in e:
+        u += f' (nur Rundung, höchstens {e["rundung_mm"]:g} mm)'
+    if u in ('beide scheitern', 'Referenz lehnt ab') and e.get('grund_ref'):
+        u += f' [Referenz: {e["grund_ref"]}]'
+    if u.startswith(('beide scheitern', 'printpi scheitert')) and e.get('grund_unser'):
+        u += f' [printpi: {e["grund_unser"]}]'
     if 'mit_farben_der_referenz' in e:
         u += f' (mit den Farben der Referenz: {e["mit_farben_der_referenz"].get("urteil")})'
     if 'mit_grenzwert' in e:
