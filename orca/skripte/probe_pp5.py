@@ -358,7 +358,7 @@ ZAHL = re.compile(r'^([A-Z])(-?\d*\.?\d+)$')
 
 def nur_rundung(a, b):
     """Unterscheiden sich die Befehlszeilen nur in Zahlen um höchstens 0,0011 (gleiche Befehle, gleiche Buchstaben,
-    gleiche Zahl Zeilen)? Dann die größte Abweichung, sonst None."""
+    gleiche Zahl Zeilen; Vorschub F um höchstens 1 mm/min)? Dann die größte Abweichung der übrigen Zahlen, sonst None."""
     if len(a) != len(b):
         return None
     groesste = 0.0
@@ -374,7 +374,12 @@ def nur_rundung(a, b):
             mp, mq = ZAHL.match(p), ZAHL.match(q)
             if not mp or not mq or mp.group(1) != mq.group(1):
                 return None
-            groesste = max(groesste, abs(float(mp.group(2)) - float(mq.group(2))))
+            d = abs(float(mp.group(2)) - float(mq.group(2)))
+            if mp.group(1) == 'F':  # Vorschub in mm/min, ganzzahlig gerundet
+                if d > 1.0:
+                    return None
+                continue
+            groesste = max(groesste, d)
     return round(groesste, 4) if groesste <= 0.0011 else None
 
 
@@ -398,8 +403,8 @@ def vergleiche(u, r):
         if r_max is not None:
             e['rundung_mm'] = r_max
         n = len(u['start'])
-        if n and n == len(r['start']) and u['start'] != r['start'] and u['befehle'][n:] == r['befehle'][n:]:
-            e['nur_startcode'] = True
+        if n and n == len(r['start']) and u['start'] != r['start'] and ohne_m73(u['befehle'][n:]) == ohne_m73(r['befehle'][n:]):
+            e['nur_startcode'] = True  # M73 (Restzeit) folgt aus dem anderen Startcode
         e['ungleich'] = [k for k, v in gleich.items() if not v]
         eu, er = u['einstellungen'], r['einstellungen']
         e['einstellungen'] = [f'{k}: printpi `{eu.get(k, "(fehlt)")[:80]}` / Referenz `{er.get(k, "(fehlt)")[:80]}`'
@@ -592,6 +597,13 @@ def drucker(her, mname):
     tn, tf = gcode_aus(f'{o}/namen.gcode'), gcode_aus(f'{o}/einfarbig.gcode')
     e['exit_namen'] = rc_n
     e['namen_gleich_flach'] = bool(tn and tf) and auswerten(tn)['befehle'] == auswerten(tf)['befehle']
+    if tn and tf and not e['namen_gleich_flach'] and zufall:
+        an, af = auswerten(tn), auswerten(tf)
+        m = len(an['start'])
+        ohne = lambda liste: [x for x in liste if not x.startswith('M73')]
+        if m == len(af['start']) and ohne(an['befehle'][m:]) == ohne(af['befehle'][m:]):
+            e['namen_gleich_flach'] = True
+            e['namen_hinweis'] = 'gleich bis auf den Startcode (Zufallszahl random() im Druckerprofil)'
     if rc_n != 0:
         e['meldung_namen'] = log_ende(f'{o}/namen.log')
     if tn and tf and not e['namen_gleich_flach']:
@@ -656,7 +668,7 @@ def gesamturteil(e):
     """Urteil eines Falls samt Gegenproben, kurz."""
     u = e.get('urteil', '?')
     if 'rundung_mm' in e:
-        u += f' (nur Rundung, höchstens {e["rundung_mm"]:g} mm)'
+        u += f' (nur Rundung: Zahlen höchstens {e["rundung_mm"]:g} auseinander, Vorschub höchstens 1 mm/min)'
     if e.get('nur_startcode'):
         u += ' (nur im Startcode' + (': Zufallszahl random() im Druckerprofil)' if e.get('zufall') else ')')
     if u in ('beide scheitern', 'Referenz lehnt ab') and e.get('grund_ref'):
