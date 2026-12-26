@@ -1,0 +1,106 @@
+# T86 – Machbarkeit gemischte Düsen am H2C (nur Slicen, KEIN Druck, keine Druckerverbindung).
+# Nimmt die aufbewahrten Programme (programm-voll, programm-schlank) eines grünen Bau-Laufs (wie nachvergleich.yml),
+# slict Würfel 20 mm + Schriftteil in mehreren Fällen und wertet den G-Code aus:
+#   A  beide 0,4 Standard                 B  links 0,4 Standard, rechts 0,4 High Flow
+#   C1 links 0,2 / rechts 0,6 (Druckerprofil aus H2C 0.4 abgeleitet), Prozess 0,20 mm unverändert
+#   C2 wie C1 mit Schichthöhe 0,12 mm     C3 wie C2 mit multi_nozzle_diameter_mode=1
+#   C4 wie C3, H2C testweise in multi_nozzle_rules.json   D  wie C2, Schrift als Teil auf dem Würfel
+# Ergebnis: Artefakt t86-bericht (t86_bericht.md, Protokolle, G-Code) und Laufzusammenfassung.
+# Start nur von Hand: gh workflow run t86-duesen.yml -f lauf=<run-id> -f tag=<Bambu-Tag>
+name: t86-duesen
+
+on:
+  workflow_dispatch:
+    inputs:
+      lauf:
+        description: "Run-ID des grünen Bau-Laufs mit den Artefakten programm-voll und programm-schlank"
+        required: true
+      tag:
+        description: "Bambu-Studio-Tag dieses Laufs (für Laufzeit-Pakete und Abhängigkeits-Cache)"
+        required: true
+        default: "v02.09.02.65"
+
+concurrency:
+  group: t86-duesen
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  slicen:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Programm voll aus dem Bau-Lauf holen
+        uses: actions/download-artifact@v4
+        with:
+          name: programm-voll
+          run-id: ${{ inputs.lauf }}
+          github-token: ${{ github.token }}
+          path: programm-voll
+
+      - name: Programm schlank aus dem Bau-Lauf holen
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          name: programm-schlank
+          run-id: ${{ inputs.lauf }}
+          github-token: ${{ github.token }}
+          path: programm-schlank
+
+      - name: Laufzeit-Pakete (offizielles Skript, wie beim Bau)
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          git clone -q --depth 1 --branch "$TAG" https://github.com/bambulab/BambuStudio.git bs
+          cd bs && sudo ./BuildLinux.sh -u
+
+      # voll braucht Bibliotheken aus den selbst gebauten Abhängigkeiten (gleicher Cache wie bau.yml).
+      - name: Abhängigkeiten aus dem Bau-Cache
+        uses: actions/cache/restore@v4
+        with:
+          path: bs/deps/build/destdir
+          key: deps-${{ inputs.tag }}-arm64-${{ hashFiles('skripte/deps.sh', 'skripte/compiler-filter.sh') }}
+          fail-on-cache-miss: true
+
+      - name: Auspacken
+        run: |
+          mkdir -p /tmp/voll /tmp/schlank
+          tar -C /tmp/voll -xJf "$(find programm-voll -name paket.tar.xz | head -1)"
+          echo "VOLL=/tmp/voll/printpi-slicer/bambu-studio" >> "$GITHUB_ENV"
+          echo "RES=/tmp/voll/printpi-slicer/resources" >> "$GITHUB_ENV"
+          S=$(find programm-schlank -name paket2.tar.xz 2>/dev/null | head -1)
+          if [ -n "$S" ]; then
+            tar -C /tmp/schlank -xJf "$S"
+            echo "SCHLANK=/tmp/schlank/printpi-slicer/printpi-slicer" >> "$GITHUB_ENV"
+          else
+            echo "SCHLANK=-" >> "$GITHUB_ENV"
+          fi
+          L=$(find "$PWD/bs/deps/build/destdir" -name 'libavcodec.so*' -printf '%h\n' | head -1)
+          echo "LD_LIBRARY_PATH=${L}" >> "$GITHUB_ENV"
+          mkdir -p ergebnis
+          cp "$(find programm-voll -name quelle.txt | head -1)" ergebnis/quelle.txt || true
+          ldd /tmp/voll/printpi-slicer/bambu-studio | grep 'not found' || echo "voll: alle Bibliotheken gefunden"
+
+      - name: Testfälle vorbereiten
+        run: python3 -I skripte/t86_vorbereiten.py "$RES/profiles/BBL" ergebnis/vorbereitet
+
+      - name: Slicen
+        run: bash skripte/t86_slicen.sh "$VOLL" "$SCHLANK" "$RES" ergebnis/vorbereitet ergebnis/faelle
+
+      - name: Auswerten
+        if: always()
+        run: |
+          python3 -I skripte/t86_auswerten.py ergebnis/vorbereitet ergebnis/faelle ergebnis/t86_bericht.md
+          { echo "Bambu-Quelle: $(cat ergebnis/quelle.txt 2>/dev/null)"; echo; cat ergebnis/t86_bericht.md; } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: t86-bericht
+          path: ergebnis/
+          retention-days: 30

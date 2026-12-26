@@ -53,6 +53,8 @@ Herunterladen, nur als Ergebnis der Bau-Läufe unter *Actions* (90 Tage).
   Exitcode, Objekte und Lage, Schichten, Stützen, Filament; Läufe in `<ordner>/einstellungen.json`). Probefälle für
   printpi T85 in `probe/t85/` (erzeugt mit `probe/t85/mach.py`).
 - `skripte/messen.sh` misst Programmgröße, Profilgröße und den Arbeitsspeicher bei einem Probe-Slice.
+- `t86-duesen.yml` (nur von Hand): Machbarkeit gemischter Düsen am H2C (Std/High Flow je Seite, 0,2 links / 0,6
+  rechts) – nur Slicen und G-Code auswerten, kein Druck. Befunde und Vorschlag: `docs/T86_DUESEN.md`.
 
 Dieses Repo enthält nur Bau- und Messskripte. Bambu Studio ist eine Marke von Bambu Lab; dieses Projekt gehört nicht
 zu Bambu Lab.
