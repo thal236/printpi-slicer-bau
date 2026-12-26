@@ -226,6 +226,28 @@ jobs:
           cat ergebnis/pp4/pp4.md >> "$GITHUB_STEP_SUMMARY" || true
           exit $RC
 
+      # pp5: jedes Druckerprofil der Hersteller im Paket (je Modell und Düsengröße): einfarbig, Stützen, an Geräten mit
+      # Materialwechsler oder mehreren Köpfen zweifarbig, Befehl für Befehl gegen das amtliche OrcaSlicer.
+      # Pflichtfall verfehlt -> Exit 1 (Abweichungen von der Referenz allein sind kein Pflichtfall, sie stehen im Bericht).
+      - name: Probe pp5 (alle Drucker gegen die Referenz)
+        id: pp5
+        if: always()
+        run: |
+          set +e
+          set -uo pipefail
+          [ -x /tmp/orca-test/printpi-slicer/printpi-slicer ] || { echo "kein Programm"; exit 1; }
+          [ -f /tmp/orca-modelle/stuetze.stl ] || python3 -I orca/skripte/modelle.py /tmp/orca-modelle
+          REF=()
+          [ -f /tmp/orca-referenz/pfad.txt ] && REF=(--referenz "$(cat /tmp/orca-referenz/pfad.txt)")
+          python3 -I orca/skripte/probe_pp5.py --programm /tmp/orca-test/printpi-slicer/printpi-slicer \
+            --resources /tmp/orca-test/printpi-slicer/resources --modelle /tmp/orca-modelle --aus ergebnis/pp5 \
+            "${REF[@]}" > /tmp/pp5.log 2>&1
+          RC=$?
+          cat /tmp/pp5.log
+          head -c 900000 ergebnis/pp5/pp5.md >> "$GITHUB_STEP_SUMMARY" || true
+          rm -rf ergebnis/pp5/_datadir
+          exit $RC
+
       # Kurzbericht: Ergebnis je Schritt und die Pflichtfall-Listen der Proben. Liest die Wochenprüfung für ihr Issue.
       - name: Kurzbericht
         if: always()
@@ -237,6 +259,7 @@ jobs:
           S_PROBE: ${{ steps.probe.outcome }}
           S_DUESEN: ${{ steps.duesen.outcome }}
           S_PP4: ${{ steps.pp4.outcome }}
+          S_PP5: ${{ steps.pp5.outcome }}
         run: bash orca/skripte/kurzbericht.sh
 
       - name: Ergebnis hochladen

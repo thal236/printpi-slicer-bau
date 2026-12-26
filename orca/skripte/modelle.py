@@ -21,6 +21,9 @@ pp4 (eigener Schreiber unten, schreibe_pp4):
                     eigenes Filament (Fülldichte 50 %) in Teil B
   ereignis.3mf      Würfel 20 mm (Filament 1) mit Ereignissen in der Datei: Pause 4,0 mm, Filamentwechsel auf 2 ab 10,0 mm
   ereignis_p2.3mf   derselbe Würfel, die Ereignisse gehören zu Platte 2
+pp5:
+  stuetze.stl       T-Stück als STL (Säule 10 x 10 x 12, darauf Platte 40 x 10 x 3, ragt beidseits 15 mm über): braucht
+                    Stützen; als STL ordnen beide Programme gleich an (Vergleich mit dem amtlichen Programm)
 Die übrigen 3MF schreibt der vorhandene Erzeuger skripte/mehrfarbig_3mf.py (gemeinsam genutzt, unverändert).
 """
 import math
@@ -310,4 +313,14 @@ liste = [dict(z=4.0, typ=1), dict(z=10.0, typ=2, filament=2)]
 for name, nr in (('ereignis.3mf', 1), ('ereignis_p2.3mf', 2)):
     schreibe_pp4(os.path.join(ziel, name), [dict(name='ereignis', filament=1, teile=[dict(netz=quader(0, 0, 0, 20, 20, 20))])],
                  ereignisse=(nr, liste))
+# ---------- pp5: T-Stück als STL (zwei geschlossene Quader, die sich bei z = 12 berühren) ----------
+with open(os.path.join(ziel, 'stuetze.stl'), 'wb') as d:
+    teile = [quader(15, 0, 0, 25, 10, 12), quader(0, 0, 12, 40, 10, 15)]
+    d.write(b'printpi Testmodell T-Stueck'.ljust(80, b'\0') + struct.pack('<I', sum(len(t[1]) for t in teile)))
+    for ecken, drei in teile:
+        for a, b, c in drei:
+            d.write(struct.pack('<3f', 0, 0, 0))
+            for i in (a, b, c):
+                d.write(struct.pack('<3f', *ecken[i]))
+            d.write(b'\0\0')
 print('Modelle in', ziel)
