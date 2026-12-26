@@ -22,6 +22,10 @@
 //   - Filamentprofile dürfen von der Orca-Filamentbibliothek erben (Ordner OrcaFilamentLibrary neben --profile-dir).
 //   - Vorschaubilder auch im G-Code (Kommentarblock „thumbnail begin“), in den Größen aus dem Druckerprofil
 //     (Einstellung thumbnails); Klipper-Drucker zeigen sie so an. In der .gcode.3mf wie bei der Bambu-Fassung.
+//   - --ereignisse DATEI (pp4): Pausen, Filamentwechsel ab einer Schicht und eigener G-Code je Schicht, Dateiaufbau
+//     und Exitcodes wie bei der Bambu-Fassung (docs/PP7.md, PP8.md). Anders als dort gelten ohne --ereignisse die
+//     Ereignisse, die eine 3MF für Platte 1 mitbringt (OrcaSlicer wendet sie an; hier werden sie zusätzlich auf den
+//     Kopf umgestellt und nach dem Slicen belegt). Siehe Abschnitt „Ereignisse“ unten und docs/ORCA_PP4.md.
 // Der Vorschau-Renderer (vorschau.cpp/.hpp) ist derselbe wie in schlank/ und wird beim Bau von dort kopiert.
 
 // nanosvg-Implementierung für libslic3r (NSVGUtils); muss vor allen libslic3r-Headern stehen (wie in Orcas
@@ -40,6 +44,8 @@
 #include "libslic3r/ModelArrange.hpp"
 #include "libslic3r/Print.hpp"
 #include "libslic3r/BuildVolume.hpp"
+#include "libslic3r/Layer.hpp"
+#include "libslic3r/CustomGCode.hpp"
 #include "libslic3r/GCode/GCodeProcessor.hpp"
 #include "libslic3r/GCode/ThumbnailData.hpp"
 #include "libslic3r/GCode/WipeTower.hpp"
@@ -54,7 +60,7 @@
 #include "libslic3r/LocalesUtils.hpp"
 #include "libslic3r/ExtrusionEntity.hpp"
 #include "libslic3r/TriangleSelector.hpp"
-#include "libslic3r/printpi.hpp" // aus orca/patches/0001 (Schalter für Füllung und Turm je Kopf)
+#include "libslic3r/printpi.hpp" // aus orca/patches (Schalter für Füllung und Turm je Kopf, Zwischenpunkte)
 
 #include "nlohmann/json.hpp"
 
@@ -142,6 +148,44 @@ void gib_speicher_zurueck()
 #endif
 }
 
+// Obere Schätzung, wie viele Bewegungen der G-Code-Prozessor beim Schreiben festhält (ein Eintrag je G1-Zeile:
+// Druck, Leerfahrt, Rückzug, Wischen): aus den Punkten und der Zahl der fertigen Druckbahnen, je Kopie des Objekts.
+// Dient nur dazu, die Bewegungsliste vorab zu belegen (Patch 0003, printpi_bewegungen_vorab). Zu groß geschätzt
+// kostet nur Adressraum, zu klein geschätzt lässt die Liste wachsen wie ohne Schätzung.
+void zaehle_bahnen(const ExtrusionEntity *e, size_t &punkte, size_t &bahnen)
+{
+    if (e == nullptr) return;
+    if (const auto *sammlung = dynamic_cast<const ExtrusionEntityCollection *>(e)) {
+        for (const ExtrusionEntity *kind : sammlung->entities) zaehle_bahnen(kind, punkte, bahnen);
+        return;
+    }
+    punkte += e->as_polyline().points.size();
+    ++bahnen;
+}
+
+size_t schaetze_bewegungen(const Print &print)
+{
+    size_t punkte = 0, bahnen = 0;
+    for (const PrintObject *o : print.objects()) {
+        size_t p = 0, b = 0;
+        for (const Layer *l : o->layers())
+            for (const LayerRegion *r : l->regions()) {
+                zaehle_bahnen(&r->perimeters, p, b);
+                zaehle_bahnen(&r->fills, p, b);
+            }
+        for (const SupportLayer *l : o->support_layers()) zaehle_bahnen(&l->support_fills, p, b);
+        const size_t kopien = std::max<size_t>(1, o->instances().size());
+        punkte += p * kopien;
+        bahnen += b * kopien;
+    }
+    zaehle_bahnen(&print.skirt(), punkte, bahnen);
+    // Reinigungsturm: Text der Wechsel ist fertig; grob eine Bewegung je 20 Zeichen.
+    size_t turm = 0;
+    for (const auto &schicht : print.wipe_tower_data().tool_changes)
+        for (const auto &w : schicht) turm += w.gcode.size() / 20;
+    return 2 * punkte + 16 * bahnen + turm + 200000;
+}
+
 // Exitcodes
 enum Exit { OK = 0, E_PARAM = 2, E_PROFIL = 3, E_MODELL = 4, E_BETT = 5, E_PRUEFUNG = 6, E_SLICEN = 7, E_EXPORT = 8, E_DUESENPLAN_FEHLT = 9 };
 
@@ -152,7 +196,8 @@ struct Fehler : std::runtime_error {
 
 // Merktexte der Fähigkeiten, fest im Programm (printpi sucht sie im Programmtext oder in --version/--help).
 const char *const FAEHIGKEITEN[] = {"printpi-orca-v1", "printpi-projektwerte-v1", "printpi-koepfe-v1", "printpi-gcode-vorschau-v1",
-                                    "printpi-orca-duesen-v1", "printpi-orca-je-duese-v1"};
+                                    "printpi-orca-duesen-v1", "printpi-orca-je-duese-v1",
+                                    "printpi-orca-ereignisse-v1", "printpi-orca-bemalung-v1"};
 
 #ifndef PRINTPI_VERSION
 #define PRINTPI_VERSION "unbekannt"
@@ -212,6 +257,14 @@ void hilfe()
         "                      Platz je Filament, Schichthöhe (Zahl oder \"auto\"), Rollen (fein/grob). --machine ist dabei\n"
         "                      ein Profil mit gleicher Düse an allen Köpfen; die Werte je Kopf kommen aus dem Profil\n"
         "                      seiner Düsengröße. Nicht zusammen mit --koepfe. Ausgabe zusätzlich \"Duesenplan: {…}\"\n"
+        "  --ereignisse DATEI  Ereignisse je Schicht als JSON wie bei der Bambu-Fassung:\n"
+        "                      {\"mode\": \"MultiAsSingle\", \"gcodes\": [{\"type\": \"PausePrint\", \"print_z\": 5.0}, …]};\n"
+        "                      type: PausePrint, ToolChange (\"extruder\" = Nummer des --filament ab 1), Custom (\"extra\" =\n"
+        "                      G-Code-Text), Template, ColorChange. Ersetzt die Ereignisse aus der 3MF, leere Liste = keine.\n"
+        "                      Ohne --ereignisse gelten die Ereignisse der 3MF (Platte 1). Mit --koepfe/--duesen landet ein\n"
+        "                      Filamentwechsel auf dem Kopf des Filaments. Nach dem Slicen wird jedes Ereignis belegt\n"
+        "                      (richtige Schicht, genau einmal, richtiger Kopf), sonst Exit 6 mit festem Grund und keine\n"
+        "                      Zieldatei. Ausgabe zusätzlich \"Ereignisse: {…}\"\n"
         "  --ohne-vorschau     keine Vorschaubilder (weder im G-Code noch in der .gcode.3mf)\n"
         "  --projekt-aus-3mf   Projektwerte aus Metadata/project_settings.config der 3MF übernehmen (Spülmengen-Faktor\n"
         "                      flush_multiplier[_fast], prime_volume_mode, Turm-Position wipe_tower_x/y, Drehung,\n"
@@ -220,6 +273,9 @@ void hilfe()
         "  --speicher          Arbeitsspeicher je Arbeitsschritt auf stderr melden (Messung)\n"
         "  --arenen N          Speicherbereiche der C-Bibliothek begrenzen (Vorgabe: wie das System), nur zur Messung\n"
         "  --ohne-freigabe     nach dem Slicen keinen freien Speicher ans System zurückgeben, nur zur Messung\n"
+        "  --bewegungen-voll   Bewegungsliste des G-Code-Prozessors führen wie OrcaSlicer (mit Zwischenpunkten für die\n"
+        "                      Geschwindigkeitsanzeige, ohne Vorab-Belegung): braucht beim G-Code-Schreiben deutlich mehr\n"
+        "                      Speicher; G-Code und Zeiten sind gleich. Nur zur Messung\n"
         "  --log N             Protokollstufe 0..5 (Standard 1 = nur Fehler)\n"
         "  --version           Version und Fähigkeiten (Merktexte)\n"
         "  --help              diese Hilfe\n"
@@ -228,7 +284,8 @@ void hilfe()
         "  \"Turm: x0 x1 y0 y1\" (Grundfläche mit Rand, mm). Gesetzte Turm-Position auf einem Teil oder neben dem\n"
         "  Bett = Exit 6\n"
         "\n"
-        "Exitcodes: 0 ok, 2 Parameter ungültig, 3 Profil, 4 Modell, 5 Bett/Platz, 6 Prüfung, 7 Slicen, 8 Export\n"
+        "Exitcodes: 0 ok, 2 Parameter ungültig (auch --ereignisse nicht lesbar), 3 Profil, 4 Modell, 5 Bett/Platz,\n"
+        "6 Prüfung (auch: Ereignis passt nicht oder steht nicht richtig im Ergebnis), 7 Slicen, 8 Export\n"
         "(9 gibt es nur in der Bambu-Fassung)\n"
         "Fähigkeiten: " << faehigkeiten_text() << "\n";
 }
@@ -695,8 +752,38 @@ void ergaenze_extruder(DynamicPrintConfig &cfg, size_t plaetze)
     }
 }
 
-// --koepfe: Teile des Modells vom Filament (Reihenfolge wie --filament) auf den Filamentplatz = Kopf umstellen.
-// koepfe[i] = Kopf für Filament i+1. Gemalte Mehrfarb-Flächen werden mit umbelegt.
+// Einstellungen, die eine Filamentnummer tragen (0 = „wie Objekt/Teil“). OrcaSlicer gibt einer ausdrücklich gesetzten
+// Nummer Vorrang vor dem Filament des Teils (PrintObject.cpp, apply_to_print_region_config). Mit --koepfe/--duesen
+// müssen sie darum wie "extruder" vom Filament (Reihenfolge der --filament) auf den Filamentplatz = Kopf umgestellt
+// werden, gleich ob sie am Objekt, am Teil, an einem Höhenbereich oder im Prozessprofil stehen.
+const char *const FILAMENT_SCHLUESSEL[] = {"outer_wall_filament_id",     "inner_wall_filament_id",  "sparse_infill_filament_id",
+                                           "internal_solid_filament_id", "top_surface_filament_id", "bottom_surface_filament_id",
+                                           "support_filament",           "support_interface_filament", "wipe_tower_filament"};
+
+// Eine Einstellungsgruppe umstellen. Rückgabe: Text der geänderten Schlüssel (leer: nichts geändert).
+template <class Gruppe> std::string stelle_schluessel_um(Gruppe &gruppe, const std::vector<int> &koepfe, const std::string &wo)
+{
+    std::string t;
+    for (const char *key : FILAMENT_SCHLUESSEL) {
+        const ConfigOption *o = gruppe.option(key);
+        if (!o || o->getInt() <= 0) continue;
+        const int alt = o->getInt();
+        if (size_t(alt) > koepfe.size())
+            throw Fehler(E_PRUEFUNG, wo + ": " + key + " nutzt Filament " + std::to_string(alt) + ", angegeben sind nur " + std::to_string(koepfe.size()));
+        const int ziel = koepfe[size_t(alt) - 1];
+        if (ziel == alt) continue;
+        gruppe.set_key_value(key, new ConfigOptionInt(ziel));
+        t += (t.empty() ? "" : ", ") + std::string(key) + " " + std::to_string(alt) + "->" + std::to_string(ziel);
+    }
+    return t;
+}
+
+// --koepfe/--duesen: Teile des Modells vom Filament (Reihenfolge wie --filament) auf den Filamentplatz = Kopf
+// umstellen. koepfe[i] = Kopf für Filament i+1. Umgestellt werden: "extruder" am Objekt (fehlt er: Filament 1), am
+// Teil und an Höhenbereichen, die Filament-Schlüssel je Rolle (FILAMENT_SCHLUESSEL) und gemalte Mehrfarb-Flächen.
+// Ein Teil oder Modifier ohne eigenes Filament bleibt ohne: er erbt weiter vom Objekt bzw. vom Teil, das er
+// überdeckt (pp2 schrieb ihm das Filament des Objekts fest ein – falsch, wenn das überdeckte Teil ein anderes hat).
+// Gemalte Stützen und Nähte tragen keine Filamentnummer und bleiben, wie sie sind.
 void stelle_modell_auf_koepfe_um(Model &model, const std::vector<int> &koepfe)
 {
     auto neu = [&koepfe](int alt, const std::string &wo) -> int {
@@ -714,7 +801,9 @@ void stelle_modell_auf_koepfe_um(Model &model, const std::vector<int> &koepfe)
         zustand[i + 1] = EnforcerBlockerType(koepfe[i]);
         gleich         = gleich && koepfe[i] == int(i) + 1;
     }
+    std::string hinweis;
     for (ModelObject *o : model.objects) {
+        const std::string wo = "Objekt \"" + o->name + "\"";
         for (ModelVolume *v : o->volumes) {
             if (!v->mmu_segmentation_facets.empty()) {
                 for (size_t z = koepfe.size() + 1; z < zustand.size(); ++z)
@@ -723,15 +812,63 @@ void stelle_modell_auf_koepfe_um(Model &model, const std::vector<int> &koepfe)
                                                      " gemalt sind, angegeben sind nur " + std::to_string(koepfe.size()));
                 if (!gleich) v->mmu_segmentation_facets.remap_states(*v, zustand);
             }
-            const int ziel = neu(v->extruder_id(), "Objekt \"" + o->name + "\"");
-            v->config.set_key_value("extruder", new ConfigOptionInt(ziel));
+            if (const ConfigOption *ve = v->config.option("extruder"); ve && ve->getInt() > 0)
+                v->config.set_key_value("extruder", new ConfigOptionInt(neu(ve->getInt(), wo)));
+            const std::string t = stelle_schluessel_um(v->config, koepfe, wo + ", Teil \"" + v->name + "\"");
+            if (!t.empty()) hinweis += (hinweis.empty() ? "" : "; ") + wo + ", Teil \"" + v->name + "\": " + t;
         }
         const ConfigOption *oe = o->config.option("extruder");
-        o->config.set_key_value("extruder", new ConfigOptionInt(neu(oe ? oe->getInt() : 1, "Objekt \"" + o->name + "\"")));
-        for (auto &bereich : o->layer_config_ranges)
+        o->config.set_key_value("extruder", new ConfigOptionInt(neu(oe ? oe->getInt() : 1, wo)));
+        const std::string t = stelle_schluessel_um(o->config, koepfe, wo);
+        if (!t.empty()) hinweis += (hinweis.empty() ? "" : "; ") + wo + ": " + t;
+        for (auto &bereich : o->layer_config_ranges) {
             if (const ConfigOption *e = bereich.second.option("extruder"); e && e->getInt() > 0)
                 bereich.second.set_key_value("extruder", new ConfigOptionInt(neu(e->getInt(), "Höhenbereich in \"" + o->name + "\"")));
+            const std::string tb = stelle_schluessel_um(bereich.second, koepfe, "Höhenbereich in \"" + o->name + "\"");
+            if (!tb.empty()) hinweis += std::string(hinweis.empty() ? "" : "; ") + "Höhenbereich in \"" + o->name + "\": " + tb;
+        }
     }
+    if (!hinweis.empty()) boost::nowide::cerr << "Köpfe (Filament->Kopf) je Rolle am Modell: " << hinweis << std::endl;
+}
+
+// Was am Modell gemalt ist (nach der Umstellung auf Köpfe): Mehrfarb-Flächen je Filamentplatz, Stützen (erzwingen /
+// sperren), Naht (erzwingen / sperren), Fuzzy Skin. Nur für Ausgabe und Prüfung; ändert nichts.
+struct Bemalung {
+    std::set<int> farbe_plaetze; // 1-basiert
+    size_t        farbe_teile = 0, stuetzen_an = 0, stuetzen_aus = 0, naht_an = 0, naht_aus = 0, fuzzy = 0;
+    bool          leer() const { return farbe_teile + stuetzen_an + stuetzen_aus + naht_an + naht_aus + fuzzy == 0; }
+};
+
+Bemalung lese_bemalung(const Model &model, size_t plaetze, bool mehrere_koepfe)
+{
+    Bemalung b;
+    EnforcerBlockerStateMap zustand;
+    for (const ModelObject *o : model.objects)
+        for (const ModelVolume *v : o->volumes) {
+            if (!v->mmu_segmentation_facets.empty()) {
+                bool etwas = false;
+                for (size_t z = 1; z < zustand.size(); ++z)
+                    if (v->mmu_segmentation_facets.has_facets(*v, EnforcerBlockerType(z))) {
+                        etwas = true;
+                        // Ohne dieses Filament druckte libslic3r die Fläche still mit einem anderen.
+                        if (z > plaetze && mehrere_koepfe)
+                            throw Fehler(E_PRUEFUNG, "Objekt \"" + o->name + "\" hat Flächen, die mit Filament " + std::to_string(z) +
+                                                         " gemalt sind, angegeben sind nur " + std::to_string(plaetze));
+                        if (z > plaetze)
+                            boost::nowide::cerr << "Hinweis: Objekt \"" << o->name << "\" hat Flächen, die mit Filament " << z
+                                                << " gemalt sind; angegeben ist/sind " << plaetze << ", die Farbe entfällt" << std::endl;
+                        else
+                            b.farbe_plaetze.insert(int(z));
+                    }
+                if (etwas) ++b.farbe_teile;
+            }
+            if (v->supported_facets.has_facets(*v, EnforcerBlockerType::ENFORCER)) ++b.stuetzen_an;
+            if (v->supported_facets.has_facets(*v, EnforcerBlockerType::BLOCKER)) ++b.stuetzen_aus;
+            if (v->seam_facets.has_facets(*v, EnforcerBlockerType::ENFORCER)) ++b.naht_an;
+            if (v->seam_facets.has_facets(*v, EnforcerBlockerType::BLOCKER)) ++b.naht_aus;
+            if (!v->fuzzy_skin_facets.empty()) ++b.fuzzy;
+        }
+    return b;
 }
 
 // Spülmengen aus den Filamentfarben, wie OrcaSlicer sie rechnet. OrcaSlicer tut das in der Oberfläche und im CLI
@@ -1657,12 +1794,385 @@ std::string plan_als_json(const PlanErgebnis &erg, const DynamicPrintConfig &cfg
     return j.dump();
 }
 
+// ---------------------------------------------------------------------------------------------
+// Ereignisse je Schicht (--ereignisse DATEI oder aus der 3MF): Pause, Filamentwechsel ab einer Schicht, eigener
+// G-Code. Dateiaufbau wie bei der Bambu-Fassung (CustomGCode::Info::from_json):
+//   {"mode": "MultiAsSingle", "gcodes": [{"type": "PausePrint", "print_z": 5.0},
+//                                        {"type": "Custom", "print_z": 8.0, "extra": "M117 Hinweis"},
+//                                        {"type": "ToolChange", "print_z": 10.0, "extruder": 2}]}
+// "extruder" ist die Nummer des --filament (ab 1). Mit --koepfe/--duesen stellt das Programm sie auf den
+// Filamentplatz = Kopf um, wie die Teile des Modells.
+// Was OrcaSlicer v2.5.4 daraus macht (nur gelesen): ToolOrdering (Konstruktor) wechselt das Filament ab der ersten
+// Schicht mit Höhe >= print_z, aber nur, wenn alle Objekte genau ein Filament nutzen und der Modus MultiAsSingle
+// ist; ToolOrdering::assign_custom_gcodes legt Pause und eigenen Text auf die nächstliegende Schicht und behält je
+// Schicht nur eines; GCode.cpp gibt bei „nacheinander drucken“ gar keine aus und schreibt für einen Farbwechsel
+// (ColorChange) keinen Wechselbefehl, nur die Marke. All das geschieht dort ohne Meldung. Hier endet der Lauf
+// stattdessen mit Exit 6 und einem festen Grund (in Klammern am Ende der Meldung); geraten wird nicht.
+// ---------------------------------------------------------------------------------------------
+const char *ereignis_typ(CustomGCode::Type t)
+{
+    switch (t) {
+    case CustomGCode::ColorChange: return "ColorChange";
+    case CustomGCode::PausePrint: return "PausePrint";
+    case CustomGCode::ToolChange: return "ToolChange";
+    case CustomGCode::Template: return "Template";
+    case CustomGCode::Custom: return "Custom";
+    default: return "Unknown";
+    }
+}
+
+std::string z_text(double v) { return float_to_string_decimal_point(v, 3); }
+
+struct Ereignisse {
+    CustomGCode::Info info;    // wie übergeben: "extruder" = Nummer des --filament
+    std::string       quelle;  // "datei" (--ereignisse) oder "3mf"
+    size_t            in_3mf = 0, andere_platten = 0;
+    std::string       json;    // Ergebnis nach dem Slicen (eine Zeile für stdout)
+    bool              leer() const { return info.gcodes.empty(); }
+    bool              hat_wechsel() const
+    {
+        return std::any_of(info.gcodes.begin(), info.gcodes.end(), [](const CustomGCode::Item &it) { return it.type == CustomGCode::ToolChange; });
+    }
+};
+
+// Inhalt prüfen (Datei: Exit 2 wie bei der Bambu-Fassung; aus der 3MF: Exit 6, Grund ereignis_ungueltig).
+void pruefe_ereignis_inhalt(CustomGCode::Info &info, bool aus_datei)
+{
+    auto fehler = [aus_datei](const std::string &t) {
+        if (aus_datei) throw Fehler(E_PARAM, "--ereignisse: " + t);
+        throw Fehler(E_PRUEFUNG, "Ereignisse der 3MF: " + t + " (ereignis_ungueltig)");
+    };
+    for (const CustomGCode::Item &it : info.gcodes) {
+        if (it.type < CustomGCode::ColorChange || it.type >= CustomGCode::Unknown)
+            fehler("unbekannter \"type\" (erlaubt: PausePrint, ToolChange, Custom, Template, ColorChange)");
+        if (!std::isfinite(it.print_z) || it.print_z <= 0.) fehler("\"print_z\" muss größer 0 sein");
+        if ((it.type == CustomGCode::ToolChange || it.type == CustomGCode::ColorChange) && it.extruder < 1)
+            fehler("\"extruder\" (Filamentnummer ab 1) fehlt bei " + std::string(ereignis_typ(it.type)));
+    }
+    std::stable_sort(info.gcodes.begin(), info.gcodes.end());
+    if (info.mode == CustomGCode::Undef) CustomGCode::check_mode_for_custom_gcode_per_print_z(info);
+}
+
+// --ereignisse: "color" und "extruder" dürfen fehlen. Fehler in der Datei = Exit 2.
+CustomGCode::Info lese_ereignisse(const std::string &datei)
+{
+    CustomGCode::Info info;
+    try {
+        boost::nowide::ifstream ifs(datei);
+        if (!ifs) throw std::runtime_error("Datei nicht lesbar");
+        nlohmann::json j;
+        ifs >> j;
+        if (!j.is_object() || !j.contains("gcodes") || !j["gcodes"].is_array()) throw std::runtime_error("\"gcodes\" (Liste) fehlt");
+        for (auto &e : j["gcodes"]) {
+            if (!e.is_object()) throw std::runtime_error("Eintrag in \"gcodes\" ist kein Objekt");
+            if (!e.contains("color")) e["color"] = "";
+            if (!e.contains("extruder")) e["extruder"] = 1;
+        }
+        if (j.contains("mode") && j["mode"].is_string()) {
+            const std::string m = j["mode"].get<std::string>();
+            if (m != CustomGCode::SingleExtruderMode && m != CustomGCode::MultiAsSingleMode && m != CustomGCode::MultiExtruderMode)
+                throw std::runtime_error("\"mode\": \"" + m + "\" unbekannt (SingleExtruder, MultiAsSingle, MultiExtruder)");
+        }
+        info.from_json(j);
+    } catch (const std::exception &e) {
+        throw Fehler(E_PARAM, "--ereignisse nicht lesbar: " + datei + " (" + e.what() + ")");
+    }
+    pruefe_ereignis_inhalt(info, true);
+    return info;
+}
+
+// Schichten und Marken aus dem fertigen G-Code (Text): Höhe je Schicht (Zeile nach der Schichtmarke) und jede
+// Marke für Pause / eigenen G-Code mit Schicht, Zeilennummer und der Zeile danach.
+struct GcodeMarke {
+    bool        pause = false;
+    int         schicht = 0; // ab 1; 0 = vor der ersten Schicht
+    size_t      zeile = 0;
+    std::string danach;
+    bool        benutzt = false;
+};
+
+struct GcodeSpur {
+    std::vector<double>     schicht_z;
+    std::vector<GcodeMarke> marken;
+};
+
+GcodeSpur lese_gcode_spur(const std::string &pfad)
+{
+    GcodeSpur         spur;
+    const std::string m_schicht = ";" + GCodeProcessor::reserved_tag(GCodeProcessor::ETags::Layer_Change);
+    const std::string m_pause   = ";" + GCodeProcessor::reserved_tag(GCodeProcessor::ETags::Pause_Print);
+    const std::string m_eigen   = ";" + GCodeProcessor::reserved_tag(GCodeProcessor::ETags::Custom_Code);
+    boost::nowide::ifstream ifs(pfad);
+    std::string             zeile;
+    size_t                  nr = 0;
+    bool                    erwarte_z = false, erwarte_danach = false;
+    while (std::getline(ifs, zeile)) {
+        ++nr;
+        if (!zeile.empty() && zeile.back() == '\r') zeile.pop_back();
+        if (erwarte_danach) {
+            spur.marken.back().danach = zeile;
+            erwarte_danach            = false;
+        }
+        if (erwarte_z) {
+            // „;Z:0.2“ (Nicht-Bambu) oder „; Z_HEIGHT: 0.2“ (Bambu), GCode.cpp
+            const size_t p = zeile.find(zeile.compare(0, 3, ";Z:") == 0 ? ":" : "Z_HEIGHT:");
+            double       z = -1.;
+            if (zeile.compare(0, 1, ";") == 0 && p != std::string::npos) {
+                try {
+                    z = string_to_double_decimal_point(boost::algorithm::trim_copy(zeile.substr(zeile.find(':', p) + 1)));
+                } catch (...) {}
+            }
+            spur.schicht_z.back() = z;
+            erwarte_z             = false;
+            continue;
+        }
+        if (zeile.empty() || zeile[0] != ';') continue;
+        if (zeile == m_schicht) {
+            spur.schicht_z.push_back(-1.);
+            erwarte_z = true;
+        } else if (zeile == m_pause || zeile == m_eigen) {
+            GcodeMarke m;
+            m.pause   = zeile == m_pause;
+            m.schicht = int(spur.schicht_z.size());
+            m.zeile   = nr;
+            spur.marken.push_back(m);
+            erwarte_danach = true;
+        }
+    }
+    return spur;
+}
+
+// Vor dem Slicen (nach print.apply): Fälle, in denen OrcaSlicer ein Ereignis still wegließe oder nichts Wirksames
+// ausgäbe. platz1[f-1] = Filamentplatz (ab 1) des Filaments f. Der erste Verstoß beendet den Lauf, alle werden gemeldet.
+void pruefe_ereignisse_vorher(const Print &print, const Model &model, const DynamicPrintConfig &cfg, const Ereignisse &er,
+                              const std::vector<int> &platz1)
+{
+    if (er.leer()) return;
+    std::string erster;
+    auto merke = [&erster](const CustomGCode::Item &it, const std::string &grund, const std::string &text) {
+        const std::string t = std::string("Ereignis ") + ereignis_typ(it.type) + " bei " + z_text(it.print_z) + " mm geht nicht: " + text + " (" + grund + ")";
+        boost::nowide::cerr << t << std::endl;
+        if (erster.empty()) erster = t;
+    };
+    double oben = 0.;
+    bool   raft = false;
+    for (const ModelObject *o : model.objects) {
+        for (size_t i = 0; i < o->instances.size(); ++i)
+            if (o->instances[i]->is_printable()) oben = std::max(oben, o->instance_bounding_box(i).max.z());
+    }
+    for (const PrintObject *po : print.objects()) raft = raft || po->config().raft_layers.value > 0;
+    const bool nach_objekt = print.config().print_sequence == PrintSequence::ByObject;
+    const std::vector<unsigned int> objekt_plaetze = print.object_extruders();
+    int        platz_davor = objekt_plaetze.size() == 1 ? int(objekt_plaetze.front()) + 1 : 0;
+    auto leer = [](const std::string &t) { return boost::algorithm::trim_copy(t).empty(); };
+    auto text = [&cfg](const char *key) {
+        const auto *o = cfg.option<ConfigOptionString>(key);
+        return o ? o->value : std::string();
+    };
+    const auto *nd = cfg.option<ConfigOptionFloats>("nozzle_diameter");
+    auto duese = [nd](int platz) { return nd && platz >= 1 && size_t(platz) <= nd->values.size() ? nd->values[size_t(platz) - 1] : 0.; };
+    for (const CustomGCode::Item &it : er.info.gcodes) {
+        if (nach_objekt)
+            merke(it, "nach_objekt", "bei „nacheinander drucken“ (print_sequence by object) gibt OrcaSlicer keine Ereignisse je Schicht aus");
+        else if (!raft && it.print_z > oben + EPSILON)
+            merke(it, "ueber_objekt", "Höhe " + z_text(it.print_z) + " mm liegt über dem höchsten Objekt (" + z_text(oben) + " mm)");
+        else if (it.type == CustomGCode::ToolChange) {
+            const int platz = platz1[size_t(it.extruder) - 1];
+            if (objekt_plaetze.size() != 1)
+                merke(it, "mehrfarbiges_objekt", "Filamentwechsel je Schicht geht nur, wenn alle Objekte genau ein Filament nutzen (auch keine gemalten "
+                                                 "Farben und keine eigene Rolle je Filament)");
+            else if (er.info.mode != CustomGCode::MultiAsSingle)
+                merke(it, "modus_passt_nicht", "Filamentwechsel je Schicht braucht \"mode\": \"MultiAsSingle\"");
+            else if (duese(platz) > 0. && duese(platz_davor) > 0. && !etwa(duese(platz), duese(platz_davor)))
+                // ToolOrdering tauscht nur das Werkzeug; Linienbreiten und Abstände bleiben die der Düse des Objekts
+                // (PrintRegion/Flow rechnen mit dem Filament der Region). Belegt: die 0,6-Düse druckte 0,42 mm breit.
+                merke(it, "gemischte_duesen", "Filamentwechsel je Schicht zwischen verschieden großen Düsen (Kopf T" + std::to_string(platz_davor - 1) + " " +
+                                              mm(duese(platz_davor)) + " mm, Kopf T" + std::to_string(platz - 1) + " " + mm(duese(platz)) +
+                                              " mm): OrcaSlicer rechnet die Linienbreiten weiter mit der Düse des Objekts");
+            else if (platz == platz_davor)
+                merke(it, "gleiches_filament", "Filament " + std::to_string(it.extruder) + " druckt an dieser Stelle schon");
+            else
+                platz_davor = platz;
+        } else if (it.type == CustomGCode::PausePrint) {
+            if (leer(text("machine_pause_gcode")))
+                merke(it, "pause_ohne_befehl", "das Druckerprofil hat keinen Pausen-G-Code (machine_pause_gcode); es stünde nur eine Marke im G-Code");
+        } else if (it.type == CustomGCode::Template) {
+            if (leer(text("template_custom_gcode")))
+                merke(it, "vorlage_leer", "das Profil hat keine G-Code-Vorlage (template_custom_gcode)");
+        } else if (it.type == CustomGCode::Custom) {
+            if (leer(it.extra)) merke(it, "text_leer", "\"extra\" (der G-Code-Text) ist leer");
+        } else if (it.type == CustomGCode::ColorChange) {
+            // GCode.cpp (emit_custom_gcode_per_print_z): der Zweig für color_change_gcode / M600 ist abgeschaltet.
+            if (leer(it.extra))
+                merke(it, "farbwechsel_ohne_befehl", "OrcaSlicer gibt für ColorChange keinen Wechselbefehl aus, nur \"extra\"; stattdessen PausePrint "
+                                                     "oder Custom mit dem Befehl des Druckers übergeben");
+        }
+    }
+    if (!erster.empty()) throw Fehler(E_PRUEFUNG, erster);
+}
+
+// Nach dem Slicen: jedes Ereignis im Ergebnis belegen – richtige Schicht, genau einmal, richtiger Kopf.
+//  - Pause / eigener Text / Vorlage / Farbwechsel: Marke im G-Code-Text in der Schicht, die der Höhe am nächsten liegt
+//    (bei gleichem Abstand die untere, wie ToolOrdering::assign_custom_gcodes); genau eine Marke je Ereignis, keine
+//    Marke ohne Ereignis; bei eigenem Text folgt der Marke die erste Zeile des Textes.
+//  - Filamentwechsel: gilt ab der ersten Schicht mit Höhe >= print_z. Geprüft wird an den Bewegungen des
+//    G-Code-Prozessors: jede Schicht druckt von den beteiligten Köpfen (Kopf des Objekts und Köpfe der Wechsel) genau
+//    den erwarteten und keinen anderen – damit sitzt jeder Wechsel in der richtigen Schicht, es gibt keinen
+//    weiteren, und der Kopf ist der des Filaments.
+// Rückgabe: leer = alles belegt, sonst Text des ersten Fehlers (Grund in Klammern). er.json wird gefüllt.
+std::string belege_ereignisse(const std::string &gcode_pfad, const Print &print, const GCodeProcessorResult &result, const DynamicPrintConfig &cfg,
+                              Ereignisse &er, const std::vector<int> &platz1)
+{
+    if (er.leer()) return {};
+    GcodeSpur         spur = lese_gcode_spur(gcode_pfad);
+    const auto       &zs   = spur.schicht_z;
+    const size_t      n    = er.info.gcodes.size();
+    std::string       erster;
+    nlohmann::json    liste = nlohmann::json::array();
+    auto merke = [&erster](const std::string &text) {
+        boost::nowide::cerr << text << std::endl;
+        if (erster.empty()) erster = text;
+    };
+    const auto *nd = cfg.option<ConfigOptionFloats>("nozzle_diameter");
+    // Kopf je Schicht aus den Bewegungen: Schicht (ab 1) -> druckende Köpfe (ab 0). MoveVertex::layer_id zählt ab 0
+    // (GCodeProcessor::store_move_vertex: max(1, Schichtzähler) - 1); was vor der ersten Schichtmarke druckt
+    // (Anfahrlinie im Startcode, Rolle Custom), trägt ebenfalls 0 und zählt hier nicht.
+    std::vector<std::set<int>> koepfe_je_schicht(zs.size() + 1);
+    for (const auto &m : result.moves)
+        if (m.type == EMoveType::Extrude && m.delta_extruder > 0.f && m.extrusion_role != erCustom && size_t(m.layer_id) < zs.size())
+            koepfe_je_schicht[size_t(m.layer_id) + 1].insert(int(m.extruder_id));
+
+    std::vector<size_t> wechsel;
+    for (size_t i = 0; i < n; ++i)
+        if (er.info.gcodes[i].type == CustomGCode::ToolChange) wechsel.push_back(i);
+    auto erste_schicht_ab = [&zs](double z) -> int { // ab 1; 0 = keine
+        for (size_t l = 0; l < zs.size(); ++l)
+            if (z < zs[l] + EPSILON) return int(l) + 1;
+        return 0;
+    };
+    auto naechste_schicht = [&zs](double z) -> int {
+        for (size_t l = 0; l < zs.size(); ++l) {
+            const double unten = l == 0 ? 0. : zs[l - 1];
+            if (z > 0.5 * (unten + zs[l]) && (l + 1 == zs.size() || !(z > 0.5 * (zs[l] + zs[l + 1])))) return int(l) + 1;
+        }
+        return 0;
+    };
+    std::map<int, size_t> schicht_belegt, wechsel_schicht;
+    std::vector<int>      soll(n, 0);
+    std::vector<std::string> grund(n);
+    for (size_t i = 0; i < n; ++i) {
+        const CustomGCode::Item &it = er.info.gcodes[i];
+        const bool ist_wechsel = it.type == CustomGCode::ToolChange;
+        soll[i] = ist_wechsel ? erste_schicht_ab(it.print_z) : naechste_schicht(it.print_z);
+        if (soll[i] == 0) {
+            grund[i] = "nicht_im_gcode";
+            continue;
+        }
+        auto [vorher, neu] = (ist_wechsel ? wechsel_schicht : schicht_belegt).emplace(soll[i], i);
+        if (!neu) grund[i] = grund[vorher->second] = "gleiche_schicht";
+    }
+    for (size_t i = 0; i < n; ++i) {
+        const CustomGCode::Item &it = er.info.gcodes[i];
+        nlohmann::json e = {{"typ", ereignis_typ(it.type)}, {"z_soll", it.print_z}};
+        int kopf = -1;
+        if (it.type == CustomGCode::ToolChange || it.type == CustomGCode::ColorChange) {
+            kopf          = platz1[size_t(it.extruder) - 1] - 1;
+            e["filament"] = it.extruder;
+            e["platz"]    = kopf;
+            if (nd && size_t(kopf) < nd->values.size()) e["duese_mm"] = nd->values[size_t(kopf)];
+        }
+        if (grund[i].empty()) {
+            if (it.type == CustomGCode::ToolChange) {
+                if (!koepfe_je_schicht[size_t(soll[i])].count(kopf)) grund[i] = "nicht_im_gcode";
+            } else {
+                const bool pause = it.type == CustomGCode::PausePrint;
+                std::vector<GcodeMarke *> treffer;
+                for (GcodeMarke &m : spur.marken)
+                    if (m.pause == pause && m.schicht == soll[i]) treffer.push_back(&m);
+                if (treffer.empty())
+                    grund[i] = "nicht_im_gcode";
+                else if (treffer.size() > 1)
+                    grund[i] = "mehrfach";
+                else {
+                    treffer.front()->benutzt = true;
+                    e["zeile"]               = treffer.front()->zeile;
+                    if (it.type == CustomGCode::Custom || it.type == CustomGCode::ColorChange) {
+                        std::string erste = it.extra.substr(0, it.extra.find('\n'));
+                        if (!erste.empty() && erste.back() == '\r') erste.pop_back();
+                        if (treffer.front()->danach != erste) grund[i] = "text_fehlt";
+                    }
+                }
+            }
+        }
+        if (grund[i].empty()) {
+            e["stand"]   = "angewandt";
+            e["schicht"] = soll[i];
+            e["z_ist"]   = std::round(zs[size_t(soll[i]) - 1] * 1e6) / 1e6;
+            boost::nowide::cerr << "Ereignis " << ereignis_typ(it.type) << ": Soll " << z_text(it.print_z) << " mm, Ist " << z_text(zs[size_t(soll[i]) - 1])
+                                << " mm (Schicht " << soll[i] << ")" << (kopf >= 0 ? ", Kopf T" + std::to_string(kopf) : std::string()) << std::endl;
+        } else {
+            e["stand"] = "verworfen";
+            e["grund"] = grund[i];
+            std::string text = std::string("Ereignis ") + ereignis_typ(it.type) + " bei " + z_text(it.print_z) + " mm ";
+            if (grund[i] == "gleiche_schicht")
+                text += "fällt in dieselbe Schicht wie ein weiteres Ereignis derselben Art: OrcaSlicer behielte nur eines";
+            else if (grund[i] == "mehrfach")
+                text += "steht mehr als einmal in Schicht " + std::to_string(soll[i]);
+            else if (grund[i] == "text_fehlt")
+                text += "steht in Schicht " + std::to_string(soll[i]) + ", aber der Marke folgt nicht der übergebene Text";
+            else if (it.type == CustomGCode::ToolChange && soll[i] > 0)
+                text += "steht nicht im Ergebnis: Kopf T" + std::to_string(kopf) + " druckt in Schicht " + std::to_string(soll[i]) + " (" +
+                        z_text(zs[size_t(soll[i]) - 1]) + " mm) nicht";
+            else
+                text += "steht nicht im Ergebnis";
+            merke(text + " (" + grund[i] + ")");
+        }
+        liste.push_back(e);
+    }
+    for (const GcodeMarke &m : spur.marken)
+        if (!m.benutzt && erster.empty())
+            merke(std::string("Marke für ") + (m.pause ? "Pause" : "eigenen G-Code") + " in Zeile " + std::to_string(m.zeile) + " (Schicht " +
+                  std::to_string(m.schicht) + ") gehört zu keinem Ereignis (mehrfach)");
+
+    nlohmann::json j = {{"quelle", er.quelle}, {"liste", liste}, {"schichten", zs.size()}};
+    // Filamentwechsel: jede Schicht druckt von den beteiligten Köpfen genau den erwarteten.
+    const std::vector<unsigned int> objekt_plaetze = print.object_extruders();
+    if (!wechsel.empty() && objekt_plaetze.size() == 1) {
+        const int     start = int(objekt_plaetze.front());
+        std::set<int> beteiligt{start};
+        std::map<int, int> filament_von_kopf;
+        for (size_t f = 0; f < platz1.size(); ++f) filament_von_kopf.emplace(platz1[f] - 1, int(f) + 1);
+        for (size_t i : wechsel) beteiligt.insert(platz1[size_t(er.info.gcodes[i].extruder) - 1] - 1);
+        nlohmann::json folge   = nlohmann::json::array();
+        int            zuletzt = -1;
+        for (size_t l = 0; l < zs.size(); ++l) {
+            int erwartet = start;
+            for (size_t i : wechsel)
+                if (er.info.gcodes[i].print_z < zs[l] + EPSILON) erwartet = platz1[size_t(er.info.gcodes[i].extruder) - 1] - 1;
+            for (int k : koepfe_je_schicht[l + 1])
+                if (k != erwartet && beteiligt.count(k) && erster.empty())
+                    merke("Schicht " + std::to_string(l + 1) + " (" + z_text(zs[l]) + " mm) druckt mit Kopf T" + std::to_string(k) +
+                          ", erwartet ist Kopf T" + std::to_string(erwartet) + " (falsche_schicht)");
+            if (erwartet != zuletzt) {
+                nlohmann::json f = {{"ab_schicht", l + 1}, {"z", std::round(zs[l] * 1e6) / 1e6}, {"platz", erwartet}};
+                if (auto fk = filament_von_kopf.find(erwartet); fk != filament_von_kopf.end()) f["filament"] = fk->second;
+                folge.push_back(f);
+                zuletzt = erwartet;
+            }
+        }
+        j["filament_folge"] = folge;
+    }
+    er.json = j.dump();
+    return erster;
+}
+
 int lauf(int argc, char **argv)
 {
-    std::string              profil_dir, resources, maschine, prozess, ziel, eingabe, koepfe_text, duesen_pfad;
+    std::string              profil_dir, resources, maschine, prozess, ziel, eingabe, koepfe_text, duesen_pfad, ereignisse_pfad;
+    bool                     ereignisse_gegeben = false;
     std::vector<std::string> filamente;
     int                      log_stufe = 1, threads = 0, arenen = 0;
-    bool                     zeige_speicher = false, mit_freigabe = true;
+    bool                     zeige_speicher = false, mit_freigabe = true, bewegungen_voll = false;
     bool                     mit_vorschau = true;
     bool                     projekt_aus_3mf = false;
 
@@ -1686,9 +2196,11 @@ int lauf(int argc, char **argv)
         else if (a == "--arenen") arenen = std::stoi(wert("--arenen"));
         else if (a == "--speicher") zeige_speicher = true;
         else if (a == "--ohne-freigabe") mit_freigabe = false;
+        else if (a == "--bewegungen-voll") bewegungen_voll = true;
         else if (a == "--projekt-aus-3mf") projekt_aus_3mf = true;
         else if (a == "--koepfe") koepfe_text = wert("--koepfe");
         else if (a == "--duesen") duesen_pfad = wert("--duesen");
+        else if (a == "--ereignisse") { ereignisse_pfad = wert("--ereignisse"); ereignisse_gegeben = true; }
         else if (!a.empty() && a[0] == '-') throw Fehler(E_PARAM, "Unbekannte Option: " + a);
         else if (eingabe.empty()) eingabe = a;
         else throw Fehler(E_PARAM, "Version 1 nimmt nur eine Modelldatei: " + a);
@@ -1720,6 +2232,7 @@ int lauf(int argc, char **argv)
     }
     if (!fs::is_directory(profil_dir)) throw Fehler(E_PARAM, "Profilordner fehlt: " + profil_dir);
     if (!fs::is_regular_file(eingabe)) throw Fehler(E_PARAM, "Modelldatei fehlt: " + eingabe);
+    if (ereignisse_gegeben && !fs::is_regular_file(ereignisse_pfad)) throw Fehler(E_PARAM, "Ereignis-Datei fehlt: " + ereignisse_pfad);
     std::string klein_ziel = boost::algorithm::to_lower_copy(ziel);
     bool        als_3mf    = boost::algorithm::ends_with(klein_ziel, ".3mf");
     if (!als_3mf && !boost::algorithm::ends_with(klein_ziel, ".gcode"))
@@ -1757,6 +2270,10 @@ int lauf(int argc, char **argv)
 #else
     if (threads > 0) boost::nowide::cerr << "Hinweis: --threads wirkt nur unter Linux" << std::endl;
 #endif
+    // Schalter aus orca/patches/0003: keine Zwischenpunkte für die Geschwindigkeitsanzeige der Oberfläche, und die
+    // Bewegungsliste wird vorab belegt (in durchgang). Immer, mit und ohne Plan; G-Code und Zeitangaben bleiben Byte
+    // für Byte gleich (docs/ORCA_PP4.md, Abschnitt Speicher).
+    printpi_ohne_zwischenpunkte = !bewegungen_voll;
     set_logging_level(unsigned(std::max(0, log_stufe)));
     detect_platform();
     if (resources.empty()) resources = (fs::absolute(profil_dir) / ".." / "..").lexically_normal().string();
@@ -1782,6 +2299,7 @@ int lauf(int argc, char **argv)
     Preset              prozess_p = lade(Preset::TYPE_PRINT, prozess);
     std::vector<Preset> filament_p;
     for (const auto &f : filamente) filament_p.push_back(lade(Preset::TYPE_FILAMENT, f));
+    const size_t n_filamente = filament_p.size(); // wie angegeben; filament_p wird unten auf Plätze (Köpfe) umgelegt
     // Druckköpfe: Filamentplatz n = Kopf n. Mit --koepfe die Filamentprofile auf die Plätze ihrer Köpfe legen;
     // nicht belegte Plätze davor bekommen das erste Filament als Platzhalter (wird nicht gedruckt, nicht geheizt).
     size_t extruder = 1;
@@ -1916,6 +2434,12 @@ int lauf(int argc, char **argv)
         ids.clear();
         for (const Preset &f : filament_p) ids.push_back(f.filament_id);
     }
+    // Filament je Rolle aus dem Prozessprofil (z. B. support_filament 2) meint das zweite --filament: auf dessen Kopf
+    // umstellen, sonst druckte die Rolle an einem Platz, auf dem nur ein Platzhalter liegt.
+    if (!koepfe.empty()) {
+        const std::string t = stelle_schluessel_um(cfg, koepfe, "Prozessprofil");
+        if (!t.empty()) boost::nowide::cerr << "Köpfe (Filament->Kopf) je Rolle im Prozessprofil: " << t << std::endl;
+    }
     if (plan) {
         fenster_je_kopf(cfg, erg);
         setze_rollen(cfg, *plan, platz_je_filament, erg);
@@ -1936,6 +2460,46 @@ int lauf(int argc, char **argv)
     DynamicPrintConfig projekt_3mf;
     model = lade_modell(eingabe, hat_platten, projekt_aus_3mf ? &projekt_3mf : nullptr);
     if (!koepfe.empty()) stelle_modell_auf_koepfe_um(model, koepfe);
+    const Bemalung bemalung = lese_bemalung(model, filament_p.size(), extruder > 1);
+    // Filamentplatz (ab 1) je --filament: mit --koepfe/--duesen der Kopf, sonst die Nummer selbst.
+    std::vector<int> platz1;
+    for (size_t f = 0; f < n_filamente; ++f) platz1.push_back(koepfe.empty() ? int(f) + 1 : koepfe[f]);
+    // Ereignisse je Schicht: aus --ereignisse, sonst die der 3MF für Platte 1 (OrcaSlicer wendet sie an). Ereignisse
+    // anderer Platten werden nicht benutzt. Ins Modell kommt die Fassung mit Filamentplätzen (= Köpfen).
+    Ereignisse ereignisse;
+    {
+        for (const auto &pg : model.plates_custom_gcodes) (pg.first == 0 ? ereignisse.in_3mf : ereignisse.andere_platten) += pg.second.gcodes.size();
+        if (ereignisse_gegeben) {
+            ereignisse.info   = lese_ereignisse(ereignisse_pfad);
+            ereignisse.quelle = "datei";
+            if (ereignisse.in_3mf > 0)
+                boost::nowide::cerr << "Hinweis: --ereignisse ersetzt " << ereignisse.in_3mf << " Ereignis(se) je Schicht aus der 3MF" << std::endl;
+        } else if (ereignisse.in_3mf > 0) {
+            ereignisse.info   = model.plates_custom_gcodes.at(0);
+            ereignisse.quelle = "3mf";
+            pruefe_ereignis_inhalt(ereignisse.info, false);
+            boost::nowide::cerr << "Ereignisse je Schicht aus der 3MF (Platte 1): " << ereignisse.in_3mf << std::endl;
+        }
+        if (ereignisse.andere_platten > 0)
+            boost::nowide::cerr << "Hinweis: " << ereignisse.andere_platten << " Ereignis(se) je Schicht der 3MF gehören zu anderen Platten – nicht benutzt"
+                                << std::endl;
+        CustomGCode::Info fuer_modell = ereignisse.info;
+        for (CustomGCode::Item &it : fuer_modell.gcodes) {
+            if (it.type != CustomGCode::ToolChange && it.type != CustomGCode::ColorChange) continue;
+            std::string grund;
+            if (it.type == CustomGCode::ToolChange && n_filamente < 2) grund = "nur_ein_filament";
+            else if (size_t(it.extruder) > n_filamente) grund = "filament_fehlt";
+            if (!grund.empty())
+                throw Fehler(E_PRUEFUNG, std::string("Ereignis ") + ereignis_typ(it.type) + " bei " + z_text(it.print_z) + " mm: Filament " +
+                                             std::to_string(it.extruder) + ", es gibt " + std::to_string(n_filamente) + " Filament(e) (" + grund + ")");
+            it.extruder = platz1[size_t(it.extruder) - 1];
+        }
+        if (ereignisse_gegeben || !ereignisse.leer()) {
+            model.plates_custom_gcodes.clear();
+            model.curr_plate_index = 0;
+            if (!fuer_modell.gcodes.empty()) model.plates_custom_gcodes[0] = fuer_modell;
+        }
+    }
     if (hat_platten)
         nur_platte_1(model, cfg);
     else
@@ -1945,7 +2509,8 @@ int lauf(int argc, char **argv)
         {
             Print probe;
             probe.apply(model, cfg);
-            for (unsigned int e : probe.extruders()) {
+            // Mit einem Filamentwechsel je Schicht zählt auch der Kopf, auf den gewechselt wird (Fenster, Turm).
+            for (unsigned int e : probe.extruders(true)) {
                 if (e >= erg.koepfe.size() || !erg.koepfe[e].geplant || erg.koepfe[e].filament.empty())
                     plan_passt_nicht("das Modell braucht Filamentplatz " + std::to_string(e) + ", dort steht kein Filament im Plan");
                 erg.koepfe[e].benutzt = true;
@@ -2015,7 +2580,9 @@ int lauf(int argc, char **argv)
         speicher_mb(jetzt, spitze);
         boost::nowide::cerr << "Speicher " << wo << ": " << int(jetzt) << " MB, Spitze " << int(spitze) << " MB" << std::endl;
     };
-    std::string gcode_pfad = als_3mf ? (fs::temp_directory_path() / fs::unique_path("printpi-%%%%%%%%.gcode")).string() : ziel;
+    // Absoluter Pfad: libslic3r legt den Ordner der Zieldatei an und scheitert an einem leeren Ordnernamen
+    // (--out datei.gcode ohne Ordner endete bisher mit Exit 7).
+    std::string gcode_pfad = als_3mf ? (fs::temp_directory_path() / fs::unique_path("printpi-%%%%%%%%.gcode")).string() : fs::absolute(ziel).string();
     std::unique_ptr<Print>                print_p;
     std::unique_ptr<GCodeProcessorResult> result_p;
     auto durchgang = [&](DynamicPrintConfig &c, bool baender) {
@@ -2037,6 +2604,7 @@ int lauf(int argc, char **argv)
             if (!w.string.empty()) boost::nowide::cerr << "Warnung: " << w.string << std::endl;
         if (!fehler.string.empty()) throw Fehler(E_PRUEFUNG, "Prüfung fehlgeschlagen: " + fehler.string);
         if (print.empty()) throw Fehler(E_BETT, "Nichts zu slicen (kein Objekt im Druckraum)");
+        pruefe_ereignisse_vorher(print, model, c, ereignisse, platz1);
 
         Model::setExtruderParams(c, int(filament_p.size()));
         Model::setPrintSpeedTable(c, print.config());
@@ -2057,6 +2625,12 @@ int lauf(int argc, char **argv)
             if (mit_freigabe) gib_speicher_zurueck();
             melde_speicher("nach Freigabe");
             pruefe_turm(print, model, c, turm_gesetzt);
+            // Bewegungsliste des G-Code-Prozessors vorab belegen (Patch 0003): kein Umkopieren beim Wachsen.
+            printpi_bewegungen_vorab = 0;
+            if (!bewegungen_voll) {
+                printpi_bewegungen_vorab = schaetze_bewegungen(print);
+                if (zeige_speicher) boost::nowide::cerr << "Bewegungen geschätzt (vorab belegt): " << printpi_bewegungen_vorab << std::endl;
+            }
             // Zuordnung Filament -> Extruder, wie libslic3r sie beim Slicen festgelegt hat, in cfg übernehmen (wie das
             // Original-CLI in die Platte), damit filament_maps in slice_info.config dazu passt.
             if (!print.get_filament_maps().empty()) c.option<ConfigOptionInts>("filament_map", true)->values = print.get_filament_maps();
@@ -2088,6 +2662,11 @@ int lauf(int argc, char **argv)
                 };
             gcode_pfad = print.export_gcode(gcode_pfad, result_p.get(), bilder);
             melde_speicher("nach dem G-Code");
+            if (zeige_speicher) {
+                const size_t n = result_p->moves.size(), b = sizeof(GCodeProcessorResult::MoveVertex);
+                boost::nowide::cerr << "Bewegungen: " << n << " Einträge zu " << b << " Byte = " << n * b / (1024 * 1024) << " MB (belegt "
+                                    << result_p->moves.capacity() * b / (1024 * 1024) << " MB)" << std::endl;
+            }
             if (plan) {
                 std::vector<std::string> bericht;
                 try {
@@ -2099,6 +2678,12 @@ int lauf(int argc, char **argv)
                     throw;
                 }
                 for (const std::string &z : bericht) boost::nowide::cerr << "Düsenplan-Prüfung: " << z << std::endl;
+            }
+            // Ereignisse belegen; fehlt eines oder sitzt es falsch, gibt es keine Zieldatei.
+            if (const std::string fehlt = belege_ereignisse(gcode_pfad, print, *result_p, c, ereignisse, platz1); !fehlt.empty()) {
+                boost::system::error_code ec;
+                fs::remove(gcode_pfad, ec);
+                throw Fehler(E_PRUEFUNG, fehlt);
             }
         } catch (const Fehler &) {
             throw;
@@ -2189,6 +2774,30 @@ int lauf(int argc, char **argv)
     std::printf("Rechenzeit: %.1f s\n", sek);
     if (plan) std::printf("Duesenplan: %s\n", plan_als_json(erg, cfg).c_str());
     if (!je_duese_json.empty()) std::printf("Schichthoehe je Duese: %s\n", je_duese_json.c_str());
+    if (!ereignisse.json.empty()) std::printf("Ereignisse: %s\n", ereignisse.json.c_str());
+    if (!bemalung.leer()) {
+        // Gemalte Farben: Kopf je Farbe und ob er im Ergebnis druckt (aus den Bewegungen des G-Code-Prozessors).
+        std::set<int> druckt;
+        for (const auto &m : result.moves)
+            if (m.type == EMoveType::Extrude && m.delta_extruder > 0.f && m.extrusion_role != erCustom) druckt.insert(int(m.extruder_id));
+        std::map<int, int> filament_von_platz;
+        for (size_t f = 0; f < platz1.size(); ++f) filament_von_platz.emplace(platz1[f], int(f) + 1);
+        const auto    *nd = cfg.option<ConfigOptionFloats>("nozzle_diameter");
+        nlohmann::json farben = nlohmann::json::array();
+        for (int p : bemalung.farbe_plaetze) {
+            nlohmann::json e = {{"platz", p - 1}, {"druckt", druckt.count(p - 1) > 0}};
+            if (auto f = filament_von_platz.find(p); f != filament_von_platz.end()) e["filament"] = f->second;
+            if (nd && size_t(p - 1) < nd->values.size()) e["duese_mm"] = nd->values[size_t(p - 1)];
+            if (!druckt.count(p - 1))
+                boost::nowide::cerr << "Hinweis: mit Filamentplatz " << p - 1 << " gemalte Flächen ergeben keinen Druck (zu klein oder verdeckt)" << std::endl;
+            farben.push_back(e);
+        }
+        nlohmann::json j = {{"farben", farben},
+                            {"stuetzen", {{"erzwingen", bemalung.stuetzen_an}, {"sperren", bemalung.stuetzen_aus}}},
+                            {"naht", {{"erzwingen", bemalung.naht_an}, {"sperren", bemalung.naht_aus}}},
+                            {"fuzzy", bemalung.fuzzy}};
+        std::printf("Bemalung: %s\n", j.dump().c_str());
+    }
     return OK;
 }
 
