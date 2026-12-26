@@ -389,6 +389,7 @@ Verhalten, das sich ohne neue Schalter ändert (alles Fälle, die vorher still f
 | 51877720140 | orca-wochenpruefung | `ada49b0` | vom nächsten Lauf abgelöst (abgebrochen) |
 | **51879312427** | orca | `128513a` | Endstand des Programms: dazu Drucker mit einem Kopf in der Probe. **Alle drei Proben grün**, 22 Vergleiche „identisch“; großes Modell 511–513 MB (773 mit `--bewegungen-voll`) |
 | **51879312460** | orca-wochenpruefung | `128513a` | Trockenlauf vollständig grün, Issue-Text im Protokoll |
+| 51881164764, 51881164710 | orca, orca-wochenpruefung | `2d8141e` | Bestätigung nach dem Bericht (Programm unverändert): beide grün |
 
 Größe (Lauf 51879312427): Programm 52 066 224 Byte (pp2: 51 966 064), Paket 14 497 324 Byte (pp2: 14 465 936).
 libslic3r neu bauen nach geändertem Patch: 6 min (Lauf 51877720159).
