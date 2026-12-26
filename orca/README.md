@@ -1,0 +1,25 @@
+# orca/ – printpi-slicer auf Basis von OrcaSlicer (Variante `orca`)
+
+Eigener kleiner Kommandozeilen-Slicer wie `schlank/`, aber mit `libslic3r` aus **OrcaSlicer**
+(<https://github.com/OrcaSlicer/OrcaSlicer>, AGPL-3.0), festes Tag **v2.5.4**
+(Commit `74449c731fb5ebcbb13dd950aa2016feef83a76c`).
+
+Der Bambu-Bau (`schlank/`, `bau.yml`) bleibt unverändert. Gebaut wird hier nur über `.github/workflows/orca.yml`.
+
+| Datei | Zweck |
+|---|---|
+| `programm/printpi-slicer.cpp`, `programm/CMakeLists.txt` | das Programm (angepasste Kopie von `schlank/printpi-slicer.cpp`) |
+| `skripte/quelle.sh` | OrcaSlicer am festen Tag holen, Commit prüfen |
+| `skripte/deps.sh` | Abhängigkeiten mit dem amtlichen `build_linux.sh -d` bauen (Cache) |
+| `skripte/bauen.sh` | libslic3r und `printpi-slicer` bauen (ohne GUI) |
+| `skripte/paket.sh` | Paket `tar.xz` mit Profilen, `quelle.txt`, Lizenzhinweisen; Größen messen |
+| `skripte/referenz.sh` | amtliches AppImage (aarch64) holen, Prüfsumme, Start ohne Fenster |
+| `skripte/modelle.py` | Testmodelle erzeugen (Würfel, Pilz mittel/groß, Mehrfarb-3MF) |
+| `skripte/probe.py` | Probe-Slices je Drucker, Vergleich mit der Referenz, Messung, Bericht |
+| `hersteller.txt` | Hersteller, deren Profile ins Paket kommen |
+| `faelle.json` | Drucker der Probe |
+| `referenz.txt` | Prüfsumme des amtlichen AppImage |
+| `LIZENZHINWEISE.md` | kommt ins Paket |
+| `patches/` | Patches an OrcaSlicer (zurzeit keine) |
+
+Bericht: `docs/ORCA_BERICHT.md`.
