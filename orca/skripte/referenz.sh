@@ -27,6 +27,8 @@ echo "- Datei: \`$NAME\` ($(stat -c %s "$R/$NAME") Byte)"
 echo "- SHA256 (selbst berechnet): \`$SUM\`"
 echo "- Prüfsumme laut GitHub (digest): \`$(grep -F "$NAME" "$R/assets.tsv" | cut -f3)\`"
 SOLL=$(grep -v '^#' orca/referenz.txt | awk 'NF>=2 {print $1}' | head -1)
+# Probelauf der Wochenprüfung mit einer anderen Version: die Prüfsumme gehört zur festen Version, nur festhalten.
+if [ -n "${PRINTPI_PROBELAUF:-}" ]; then SOLL=""; echo "- Probelauf: Prüfsumme nur festgehalten (orca/referenz.txt gehört zur festen Version)"; fi
 if [ -n "$SOLL" ]; then
   if [ "$SOLL" = "$SUM" ]; then echo "- stimmt mit orca/referenz.txt überein"; else echo "- **FALSCHE PRÜFSUMME**, erwartet \`$SOLL\`"; echo falsch > "$R/falsch"; return 0; fi
 else

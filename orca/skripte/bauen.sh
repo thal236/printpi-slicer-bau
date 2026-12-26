@@ -14,11 +14,25 @@ SOLL=$(cat ../orca/patches/*.patch 2>/dev/null | sha256sum | cut -d' ' -f1)
 if [ -f .printpi-patches ]; then
   [ "$(cat .printpi-patches)" = "$SOLL" ] || { echo "FEHLER: os/ trägt andere Patches als orca/patches (Cache-Schlüssel prüfen)"; exit 1; }
   echo "Patches schon angewandt"
+  echo "- alle Patches aus \`orca/patches\` sind angewandt (Quelltext aus dem Cache, Prüfsumme der Patches stimmt)" > ../ergebnis/patches.md
 else
+  # Ergebnis je Patch nach ergebnis/patches.md (für den Kurzbericht und die Wochenprüfung).
+  : > ../ergebnis/patches.md
   for p in ../orca/patches/*.patch; do
     [ -e "$p" ] || continue
     echo "Patch: $p"
-    patch -p1 --forward < "$p" || { echo "FEHLER: Patch passt nicht auf diesen Quelltext: $p"; exit 1; }
+    if patch -p1 --forward < "$p" > ../ergebnis/patch.log 2>&1; then
+      cat ../ergebnis/patch.log
+      if grep -qE "offset|fuzz" ../ergebnis/patch.log; then
+        echo "- \`$(basename "$p")\`: passt mit Versatz (Zeilen verschoben)" >> ../ergebnis/patches.md
+      else
+        echo "- \`$(basename "$p")\`: passt" >> ../ergebnis/patches.md
+      fi
+    else
+      cat ../ergebnis/patch.log
+      { echo "- \`$(basename "$p")\`: **passt nicht**"; echo '  ```'; grep -E "FAILED|can.t find|No such file|malformed" ../ergebnis/patch.log | head -n 12 | sed 's/^/  /'; echo '  ```'; } >> ../ergebnis/patches.md
+      echo "FEHLER: Patch passt nicht auf diesen Quelltext: $p"; exit 1
+    fi
   done
   echo "$SOLL" > .printpi-patches
 fi

@@ -6,6 +6,22 @@ name: orca
 
 on:
   workflow_dispatch:
+  # Aufruf aus orca-wochenpruefung.yml: dieselben Schritte probeweise mit einer anderen OrcaSlicer-Version.
+  # Ohne Eingaben (push, pull_request, von Hand) gelten die festen Werte unten.
+  workflow_call:
+    inputs:
+      tag:
+        description: OrcaSlicer-Tag, mit dem probeweise gebaut wird
+        type: string
+        required: true
+      commit:
+        description: Commit dieses Tags (wird beim Holen geprüft)
+        type: string
+        required: true
+      version:
+        description: Versionsname des Probe-Pakets
+        type: string
+        required: true
   push:
     branches: [main]
     paths: [".github/workflows/orca.yml", "orca/**"]
@@ -15,10 +31,14 @@ on:
 permissions:
   contents: read
 
+# Feste Version: die Werte hinter „||“. orca-wochenpruefung.yml liest ORCA_TAG von hier (Zeile nicht umformen).
 env:
-  ORCA_TAG: v2.5.4
-  ORCA_COMMIT: 74449c731fb5ebcbb13dd950aa2016feef83a76c
-  PRINTPI_VERSION: v2.5.4-pp4
+  ORCA_TAG: ${{ inputs.tag || 'v2.5.4' }}
+  ORCA_COMMIT: ${{ inputs.commit || '74449c731fb5ebcbb13dd950aa2016feef83a76c' }}
+  PRINTPI_VERSION: ${{ inputs.version || 'v2.5.4-pp4' }}
+  # Probelauf mit fremder Version: die Prüfsumme in orca/referenz.txt gehört zur festen Version und wird dann nur
+  # festgehalten, nicht verglichen.
+  PRINTPI_PROBELAUF: ${{ inputs.tag && '1' || '' }}
 
 jobs:
   # Abhängigkeiten (amtliches deps/-Projekt von OrcaSlicer, unverändert). Dauert lange, darum eigener Job mit Cache.
@@ -112,7 +132,8 @@ jobs:
           key: orca-deps-${{ env.ORCA_TAG }}-arm64-${{ hashFiles('orca/skripte/deps.sh') }}
           fail-on-cache-miss: true
 
-      - name: libslic3r bauen
+      - name: libslic3r bauen (wendet zuerst die Patches an)
+        id: bibliothek
         run: bash orca/skripte/bauen.sh bibliothek
 
       - name: Cache Quelltext und libslic3r sichern
@@ -125,17 +146,20 @@ jobs:
           key: orca-baum-${{ env.ORCA_TAG }}-arm64-${{ hashFiles('orca/skripte/bauen.sh', 'orca/skripte/quelle.sh', 'orca/patches/**') }}
 
       - name: printpi-slicer bauen
+        id: programm
         run: bash orca/skripte/bauen.sh programm
 
       # Paket wie das schlank-Paket: tar.xz mit Programm, Profilen der Hersteller aus orca/hersteller.txt, quelle.txt
       # und Lizenzhinweisen. Nur als Artefakt dieses Laufs, kein Release.
       - name: Paket schnüren und Größe messen
+        id: paket
         run: |
           bash orca/skripte/paket.sh "$PRINTPI_VERSION" "$ORCA_TAG" "$ORCA_COMMIT"
           cat ergebnis/groesse.md >> "$GITHUB_STEP_SUMMARY"
 
       # Referenz: amtliches AppImage (Linux aarch64) desselben Tags, per Kommandozeile ohne Fenster.
       - name: Referenz holen (amtliches AppImage)
+        id: referenz
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -145,6 +169,7 @@ jobs:
       # Probe-Slices mit dem Programm aus dem Paket (so wie es auf den Pi käme): je Drucker einfarbig, mehrfarbig,
       # Fehlerfälle, Messung; Vergleich des G-Codes mit der Referenz. Pflichtfall verfehlt -> Exit 1.
       - name: Probe-Slices und Vergleich
+        id: probe
         run: |
           set +e
           set -uo pipefail
@@ -167,6 +192,7 @@ jobs:
       # pp2: Düsenplan (--duesen) am Snapmaker U1 – gemischte Düsen, Lücken, Turm an/aus, Stützen, gemalte Flächen,
       # Fehlerfälle, Vergleich 0,4+0,6 mit dem amtlichen Programm und dessen fertigem Profil. Pflichtfall verfehlt -> Exit 1.
       - name: Düsenplan-Probe (pp2)
+        id: duesen
         if: always()
         run: |
           set +e
@@ -182,6 +208,36 @@ jobs:
           cat /tmp/duesen.log
           cat ergebnis/duesen/duesen.md >> "$GITHUB_STEP_SUMMARY" || true
           exit $RC
+
+      # pp4: Ereignisse je Schicht (--ereignisse und aus der 3MF), bemalte Modelle mit Kopfzuordnung (Farbe, Stützen,
+      # Naht, Modifier, Rollen), Speicher beim großen Modell mit und ohne Patch-Schalter. Pflichtfall verfehlt -> Exit 1.
+      - name: Probe pp4 (Ereignisse, Bemalung, Speicher)
+        id: pp4
+        if: always()
+        run: |
+          set +e
+          set -uo pipefail
+          [ -x /tmp/orca-test/printpi-slicer/printpi-slicer ] || { echo "kein Programm"; exit 1; }
+          [ -f /tmp/orca-modelle/ereignis.3mf ] || python3 -I orca/skripte/modelle.py /tmp/orca-modelle
+          python3 -I orca/skripte/probe_pp4.py --programm /tmp/orca-test/printpi-slicer/printpi-slicer \
+            --resources /tmp/orca-test/printpi-slicer/resources --modelle /tmp/orca-modelle --aus ergebnis/pp4 > /tmp/pp4.log 2>&1
+          RC=$?
+          cat /tmp/pp4.log
+          cat ergebnis/pp4/pp4.md >> "$GITHUB_STEP_SUMMARY" || true
+          exit $RC
+
+      # Kurzbericht: Ergebnis je Schritt und die Pflichtfall-Listen der Proben. Liest die Wochenprüfung für ihr Issue.
+      - name: Kurzbericht
+        if: always()
+        env:
+          S_BIBLIOTHEK: ${{ steps.bibliothek.outcome }}
+          S_PROGRAMM: ${{ steps.programm.outcome }}
+          S_PAKET: ${{ steps.paket.outcome }}
+          S_REFERENZ: ${{ steps.referenz.outcome }}
+          S_PROBE: ${{ steps.probe.outcome }}
+          S_DUESEN: ${{ steps.duesen.outcome }}
+          S_PP4: ${{ steps.pp4.outcome }}
+        run: bash orca/skripte/kurzbericht.sh
 
       - name: Ergebnis hochladen
         if: always()

@@ -1,0 +1,185 @@
+# Wochenprüfung der Orca-Variante: gibt es eine neuere stabile OrcaSlicer-Version als die fest eingestellte
+# (ORCA_TAG in orca.yml)? Dann probeweise mit ihr bauen – Patches aus orca/patches anwenden, libslic3r und
+# printpi-slicer bauen, alle Proben laufen lassen (derselbe Ablauf wie orca.yml, als Aufruf) – und das Ergebnis als
+# Issue in diesem Repository melden. Höchstens ein offenes Issue je Version; ändert sich das Ergebnis später, kommt
+# ein Kommentar dazu.
+# Es wird nichts veröffentlicht und nichts geändert: kein Release, kein Commit, keine neue Versionsnummer. Die
+# feste Version stellt weiter ein Mensch in orca.yml um.
+# Vorbild: neue-version.yml (Bambu-Teil), dort aber mit Release; hier bewusst ohne.
+# Rechte: überall nur lesen; allein der Job „melden“ darf Issues schreiben.
+# Zeitplan-Läufe gibt es nur auf dem Hauptzweig. Bei einem Pull Request, der diese Datei ändert, läuft ein
+# Probelauf „trocken“: er prüft die feste Version selbst und zeigt den Issue-Text nur in der Laufzusammenfassung.
+name: orca-wochenpruefung
+
+on:
+  schedule:
+    - cron: "30 4 * * 1"   # montags 04:30 UTC
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Diese Version prüfen statt der neuesten (z. B. v2.5.4); leer = neueste stabile"
+        type: string
+        default: ""
+      trocken:
+        description: "kein Issue anlegen, Text nur in der Zusammenfassung"
+        type: boolean
+        default: false
+  pull_request:
+    paths: [".github/workflows/orca-wochenpruefung.yml"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: orca-wochenpruefung-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  pruefen:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      tag: ${{ steps.p.outputs.tag }}
+      commit: ${{ steps.p.outputs.commit }}
+      fest: ${{ steps.p.outputs.fest }}
+      neu: ${{ steps.p.outputs.neu }}
+      trocken: ${{ steps.p.outputs.trocken }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: p
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WUNSCH: ${{ inputs.tag }}
+          TROCKEN: ${{ inputs.trocken }}
+          EREIGNIS: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          # Feste Version aus orca.yml (Zeile „ORCA_TAG: ${{ inputs.tag || 'v…' }}“)
+          FEST=$(sed -n "s/^  ORCA_TAG: .*|| '\(v[0-9][0-9.]*\)'.*/\1/p" .github/workflows/orca.yml | head -1)
+          [ -n "$FEST" ] || { echo "::error::feste Version in orca.yml nicht gefunden"; exit 1; }
+          TROCKEN_AUS=false
+          if [ "$EREIGNIS" = pull_request ]; then
+            # Probelauf am Pull Request: die feste Version selbst, ohne Issue
+            TAG="$FEST"; ERZWINGEN=1; TROCKEN_AUS=true
+          elif [ -n "${WUNSCH:-}" ]; then
+            TAG="$WUNSCH"; ERZWINGEN=1
+          else
+            # neueste stabile Version (Vorabversionen zählt GitHub hier nicht mit)
+            TAG=$(gh api repos/OrcaSlicer/OrcaSlicer/releases/latest --jq .tag_name)
+            ERZWINGEN=0
+          fi
+          [ "${TROCKEN:-false}" = true ] && TROCKEN_AUS=true
+          # Der Tagname kommt von außen: nur „v1.2.3“ zulassen (auch keine beta/rc/nightly).
+          if ! printf '%s' "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "Neueste Version heißt nicht vX.Y.Z – nichts zu tun." >> "$GITHUB_STEP_SUMMARY"
+            { echo "neu=false"; echo "tag="; echo "commit="; echo "fest=$FEST"; echo "trocken=$TROCKEN_AUS"; } >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          NEU=false
+          if [ "$ERZWINGEN" = 1 ]; then
+            NEU=true
+          elif [ "$TAG" != "$FEST" ] && [ "$(printf '%s\n%s\n' "$FEST" "$TAG" | sort -V | tail -1)" = "$TAG" ]; then
+            NEU=true
+          fi
+          COMMIT=""
+          if [ "$NEU" = true ]; then
+            # Commit des Tags (bei einem Tag mit eigener Notiz der Commit dahinter)
+            COMMIT=$(git ls-remote https://github.com/OrcaSlicer/OrcaSlicer.git "refs/tags/$TAG^{}" | cut -f1)
+            [ -n "$COMMIT" ] || COMMIT=$(git ls-remote https://github.com/OrcaSlicer/OrcaSlicer.git "refs/tags/$TAG" | cut -f1)
+            printf '%s' "$COMMIT" | grep -Eq '^[0-9a-f]{40}$' || { echo "::error::Commit zu $TAG nicht gefunden"; exit 1; }
+          fi
+          { echo "neu=$NEU"; echo "tag=$TAG"; echo "commit=$COMMIT"; echo "fest=$FEST"; echo "trocken=$TROCKEN_AUS"; } >> "$GITHUB_OUTPUT"
+          if [ "$NEU" = true ]; then
+            echo "OrcaSlicer $TAG ($COMMIT) wird probeweise gebaut; fest eingestellt ist $FEST." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "OrcaSlicer $TAG ist nicht neuer als die fest eingestellte Version $FEST – nichts zu tun." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+  # Derselbe Ablauf wie orca.yml, mit der neuen Version. Scheitert ein Schritt, ist dieser Job rot; „melden“ läuft
+  # trotzdem und berichtet, wie weit es kam.
+  probe:
+    needs: pruefen
+    if: needs.pruefen.outputs.neu == 'true'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/orca.yml
+    with:
+      tag: ${{ needs.pruefen.outputs.tag }}
+      commit: ${{ needs.pruefen.outputs.commit }}
+      version: ${{ needs.pruefen.outputs.tag }}-probe
+
+  melden:
+    needs: [pruefen, probe]
+    if: always() && needs.pruefen.outputs.neu == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      issues: write
+    steps:
+      - name: Ergebnis der Probe holen
+        uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          name: orca-ergebnis
+          path: erg
+
+      - name: Issue anlegen oder ergänzen
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          TAG: ${{ needs.pruefen.outputs.tag }}
+          COMMIT: ${{ needs.pruefen.outputs.commit }}
+          FEST: ${{ needs.pruefen.outputs.fest }}
+          TROCKEN: ${{ needs.pruefen.outputs.trocken }}
+          PROBE: ${{ needs.probe.result }}
+          LAUF: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          TITEL="Orca-Wochenprüfung: OrcaSlicer $TAG"
+          KURZ=erg/ergebnis/kurz.md
+          if [ "$PROBE" = success ]; then
+            STAND=ok; SATZ="Die Patches passen, der Bau gelingt und alle Proben sind in Ordnung."
+          elif [ -f "$KURZ" ]; then
+            STAND=fehler; SATZ="Mindestens ein Schritt ist fehlgeschlagen (Tabelle unten)."
+          else
+            STAND=fehler-bau; SATZ="Der Probelauf kam nicht bis zum Bericht (Abhängigkeiten oder ein früher Schritt; Ergebnis des Jobs: $PROBE)."
+          fi
+          {
+            echo "Es gibt OrcaSlicer **$TAG** (Commit \`$COMMIT\`); fest eingestellt ist $FEST."
+            echo
+            echo "**Ergebnis des Probelaufs: $SATZ**"
+            echo
+            echo "Lauf: $LAUF"
+            echo
+            if [ -f "$KURZ" ]; then head -c 50000 "$KURZ"; fi
+            echo
+            echo "Nichts wurde geändert oder veröffentlicht. Umstellen von Hand: \`ORCA_TAG\`, \`ORCA_COMMIT\` und \`PRINTPI_VERSION\` in"
+            echo "\`.github/workflows/orca.yml\`, die Prüfsumme in \`orca/referenz.txt\`, bei Bedarf die Patches in \`orca/patches\`."
+            echo
+            echo "<!-- orca-wochenpruefung tag=$TAG stand=$STAND -->"
+          } > text.md
+          # Offenes Issue zu dieser Version? (Titel genau gleich)
+          NR=$(gh api "repos/$REPO/issues?state=open&per_page=100" --jq "[.[] | select(.pull_request == null) | select(.title == \"$TITEL\")][0].number // empty")
+          {
+            echo "## $TITEL"
+            echo
+            if [ -n "$NR" ]; then echo "Offenes Issue dazu: #$NR"; else echo "Noch kein offenes Issue zu dieser Version."; fi
+            echo
+            cat text.md
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ "$TROCKEN" = true ]; then
+            echo "Probelauf (trocken): kein Issue angelegt." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          if [ -z "$NR" ]; then
+            gh api "repos/$REPO/issues" -X POST -f title="$TITEL" -F body=@text.md --jq '"Issue #\(.number) angelegt"'
+            exit 0
+          fi
+          # Es gibt schon eines: nur melden, wenn sich das Ergebnis geändert hat (letzter Vermerk in Text oder Kommentaren).
+          LETZTER=$( { gh api "repos/$REPO/issues/$NR" --jq '.body // ""'; gh api "repos/$REPO/issues/$NR/comments?per_page=100" --jq '.[].body'; } \
+                     | grep -o "orca-wochenpruefung tag=$TAG stand=[a-z-]*" | tail -1 | sed 's/.*stand=//')
+          if [ "$LETZTER" = "$STAND" ]; then
+            echo "Issue #$NR ist offen und das Ergebnis unverändert ($STAND) – kein neuer Eintrag."
+          else
+            gh api "repos/$REPO/issues/$NR/comments" -X POST -F body=@text.md --jq '"Kommentar an Issue #'"$NR"' angehängt"'
+          fi
