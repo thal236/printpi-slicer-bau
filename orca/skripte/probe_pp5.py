@@ -108,6 +108,10 @@ def flach(hersteller, typ, name, tiefe=0):
 
 
 def schreibe(ziel, cfg):
+    # Das amtliche CLI lehnt "from": "System" (groß geschrieben, einige Flashforge-Profile) ab: "… from System
+    # unsupported". Für den Vergleich wie bei allen anderen Profilen "system".
+    if str(cfg.get('from', '')).lower() == 'system':
+        cfg = dict(cfg, **{'from': 'system'})
     with open(ziel, 'w', encoding='utf-8') as h:
         json.dump(cfg, h, indent=1, ensure_ascii=False)
 
@@ -389,9 +393,13 @@ def vergleiche(u, r):
         e['urteil'] = 'identisch'
     else:
         e['urteil'] = 'gleichwertig' if all(gleich.values()) else 'abweichend'
-        r_max = nur_rundung(r['befehle'], u['befehle'])
+        ohne_m73 = lambda liste: [x for x in liste if not x.startswith('M73')]  # Fortschritt folgt aus der Zeit
+        r_max = nur_rundung(ohne_m73(r['befehle']), ohne_m73(u['befehle']))
         if r_max is not None:
             e['rundung_mm'] = r_max
+        n = len(u['start'])
+        if n and n == len(r['start']) and u['start'] != r['start'] and u['befehle'][n:] == r['befehle'][n:]:
+            e['nur_startcode'] = True
         e['ungleich'] = [k for k, v in gleich.items() if not v]
         eu, er = u['einstellungen'], r['einstellungen']
         e['einstellungen'] = [f'{k}: printpi `{eu.get(k, "(fehlt)")[:80]}` / Referenz `{er.get(k, "(fehlt)")[:80]}`'
@@ -467,7 +475,9 @@ def bett(mcfg):
 # Ein Druckerprofil
 # ----------------------------------------------------------------------------------------------
 def grenzwerte(log):
-    return re.findall(r'^(\w+): (-?[\d.]+) not in range \[(-?[\d.]+), (-?[\d.]+)\]', log_text(log), re.M)
+    """Wertebereich-Fehler der Referenz: (schlüssel, wert, untere, obere). "nil" (Wert nicht gesetzt) zählt mit."""
+    return [g for g in re.findall(r'^(\w+): ((?:-?[\d.]+|nil)(?:,(?:-?[\d.]+|nil))*) not in range \[(-?[\d.]+), (-?[\d.]+)\]',
+                                  log_text(log), re.M)]
 
 
 def mit_grenzen(o, dateien, grenzen):
@@ -477,9 +487,10 @@ def mit_grenzen(o, dateien, grenzen):
         cfg = json.load(open(pfad, encoding='utf-8'))
         for key, wert, lo, hi in grenzen:
             if key in cfg:
-                w = hi if float(wert) > float(hi) else lo
+                erster = wert.split(',')[0]
+                w = lo if erster == 'nil' else (hi if float(erster) > float(hi) else lo)
                 cfg[key] = [w] * len(cfg[key]) if isinstance(cfg[key], list) else w
-                geaendert.append(f'{key} {wert}→{w}')
+                geaendert.append(f'{key} {erster}→{w}')
         neu[art] = pfad.replace('.json', '_grenze.json')
         schreibe(neu[art], cfg)
     return neu, sorted(set(geaendert))
@@ -508,7 +519,17 @@ def fall(o, name, pdir, maschine, prozess, filamente, modell_unser, modell_ref, 
         e['grund_ref'] = grund_ref(f'{o}/ref_{name}.log')
         e['urteil'] = 'Referenz lehnt ab' if u else 'beide scheitern'
         grenzen = grenzwerte(f'{o}/ref_{name}.log')
-        if grenzen:
+        if 'return -17,' in log_text(f'{o}/ref_{name}.log') and '_ohne_bedingung' not in name:
+            # CLI_PROCESS_NOT_COMPATIBLE: das Prozessprofil passt laut compatible_printers(_condition) nicht zum
+            # Drucker (bei einigen Herstellerprofilen sogar die Vorgabe des Druckers). Gegenprobe ohne die Bedingung.
+            pcfg = json.load(open(prozess, encoding='utf-8'))
+            pcfg.update({'compatible_printers': [], 'compatible_printers_condition': ''})
+            neu = prozess.replace('.json', '_ohne_bedingung.json')
+            schreibe(neu, pcfg)
+            g = fall(o, name + '_ohne_bedingung', pdir, maschine, neu, filamente, modell_unser, modell_ref, extra)
+            g['angepasst'] = ['compatible_printers(_condition) leer']
+            e['mit_grenzwert'] = g
+        elif grenzen and '_grenze' not in name:
             dateien = {'maschine': maschine, 'prozess': prozess}
             dateien.update({f'filament{i}': f for i, f in enumerate(filamente)})
             neu, geaendert = mit_grenzen(o, dateien, grenzen)
@@ -553,6 +574,7 @@ def drucker(her, mname):
     fil, h2 = waehle_filament(her, mcfg)
     info['hinweise'] = [h for h in (h1, h2) if h]
     info.update({'prozess': prozess, 'filament': fil})
+    zufall = 'random(' in str(mcfg.get('machine_start_gcode', ''))
     if not prozess or not fil:
         info['fehler'] = '; '.join(info['hinweise'])
         return info
@@ -564,15 +586,28 @@ def drucker(her, mname):
     wuerfel = os.path.join(A.modelle, 'wuerfel.stl')
 
     # 1) einfarbig: mit Profilnamen und flach; flach gegen die Referenz
-    rc_n, _ = unser(pdir, mname, prozess, [fil], f'{o}/namen.gcode', wuerfel, f'{o}/namen.log')
+    rc_n, _ = unser(pdir, mname, prozess, [fil], f'{o}/namen.gcode', wuerfel, f'{o}/namen.log', ['--bericht', f'{o}/namen_bericht.json'])
     e = fall(o, 'einfarbig', pdir, f'{o}/maschine.json', f'{o}/prozess.json', [f'{o}/filament.json'], wuerfel, wuerfel)
+    e['zufall'] = zufall
     tn, tf = gcode_aus(f'{o}/namen.gcode'), gcode_aus(f'{o}/einfarbig.gcode')
     e['exit_namen'] = rc_n
     e['namen_gleich_flach'] = bool(tn and tf) and auswerten(tn)['befehle'] == auswerten(tf)['befehle']
     if rc_n != 0:
         e['meldung_namen'] = log_ende(f'{o}/namen.log')
+    if tn and tf and not e['namen_gleich_flach']:
+        # Ungültige Werte in einer Datei der Kette (z. B. "35%" in einem Zahlenfeld): mit Profilnamen bleibt der Wert
+        # des Elternprofils (wie in OrcaSlicer), die flach aufgelöste Datei trägt den ungültigen Wert und bekommt die
+        # Vorgabe. Erklärt ist der Unterschied, wenn sich nur Einstellungen unterscheiden, die der Bericht so nennt.
+        try:
+            verworfen = {x['schluessel'] for x in json.load(open(f'{o}/namen_bericht.json', encoding='utf-8')).get('profil_werte_verworfen', [])}
+        except (OSError, ValueError):
+            verworfen = set()
+        en, ef = auswerten(tn)['einstellungen'], auswerten(tf)['einstellungen']
+        anders = sorted(k for k in set(en) | set(ef) if not wert_gleich(en.get(k), ef.get(k)))
+        e['namen_anders'] = [f'{k}: Namen `{en.get(k)}` / flach `{ef.get(k)}`' for k in anders]
+        e['namen_erklaert'] = bool(anders) and set(anders) <= verworfen
     info['faelle'].append(e)
-    if tf and not e['namen_gleich_flach']:
+    if tf and not e['namen_gleich_flach'] and not e.get('namen_erklaert'):
         info['pflicht'].append('G-Code mit Profilnamen ≠ mit flachen Profilen')
     if not tf and (e.get('exit_ref') == 0 or not REF_DA):
         info['pflicht'].append(f'Würfel: printpi Exit {e["exit"]} ({e.get("meldung", "")[:160]})')
@@ -581,6 +616,7 @@ def drucker(her, mname):
     schreibe(f'{o}/prozess_stuetzen.json', dict(pcfg, enable_support='1'))
     stuetze = os.path.join(A.modelle, 'stuetze.stl')
     e = fall(o, 'stuetzen', pdir, f'{o}/maschine.json', f'{o}/prozess_stuetzen.json', [f'{o}/filament.json'], stuetze, stuetze)
+    e['zufall'] = zufall
     info['faelle'].append(e)
     if e.get('exit') != 0 and e.get('exit_ref') == 0:
         info['pflicht'].append(f'Stützen: printpi Exit {e["exit"]}, Referenz slict')
@@ -606,6 +642,7 @@ def drucker(her, mname):
             return f'{o}/prozess_farben.json'
         e = fall(o, 'zweifarbig', pdir, f'{o}/maschine.json', f'{o}/prozess_turm.json', [f'{o}/filament.json', f'{o}/filament_2.json'],
                  f'{o}/zwei_p.3mf', f'{o}/zwei.3mf', gegenprobe_farben=mit_farben)
+        e['zufall'] = zufall
         info['faelle'].append(e)
         if e.get('exit') != 0 and e.get('exit_ref') == 0:
             info['pflicht'].append(f'zweifarbig: printpi Exit {e["exit"]}, Referenz slict ({e.get("meldung", "")[:160]})')
@@ -620,6 +657,8 @@ def gesamturteil(e):
     u = e.get('urteil', '?')
     if 'rundung_mm' in e:
         u += f' (nur Rundung, höchstens {e["rundung_mm"]:g} mm)'
+    if e.get('nur_startcode'):
+        u += ' (nur im Startcode' + (': Zufallszahl random() im Druckerprofil)' if e.get('zufall') else ')')
     if u in ('beide scheitern', 'Referenz lehnt ab') and e.get('grund_ref'):
         u += f' [Referenz: {e["grund_ref"]}]'
     if u.startswith(('beide scheitern', 'printpi scheitert')) and e.get('grund_unser'):
@@ -628,7 +667,7 @@ def gesamturteil(e):
         u += f' (mit den Farben der Referenz: {e["mit_farben_der_referenz"].get("urteil")})'
     if 'mit_grenzwert' in e:
         g = e['mit_grenzwert']
-        u += f' (mit Grenzwert {", ".join(g.get("angepasst", []))}: {g.get("urteil")})'
+        u += f' (Gegenprobe {", ".join(g.get("angepasst", []))}: {gesamturteil(g)})'
     return u
 
 
@@ -685,7 +724,7 @@ B += ['', '## Je Druckerprofil', '',
       'die Gegenproben. Wechsler: koepfe = mehrere Köpfe, wechsler = Materialwechsler vor einer Düse.', '',
       '| Hersteller | Drucker | Profilname | Düsen | Wechsler | Prozess | Filament | einfarbig | Namen = flach | Stützen | zweifarbig |',
       '|---|---|---|---|---|---|---|---|---|---|---|']
-TSV = ['hersteller\tdrucker\tprofil\tduesen\twechsler\teinfarbig\tstuetzen\tzweifarbig\thinweise']
+TSV = ['hersteller\tdrucker\tprofil\tduesen\twechsler\tnamen_gleich_flach\teinfarbig\tstuetzen\tzweifarbig\thinweise']
 for r in ERG:
     f = {e['fall']: e for e in r.get('faelle', [])}
 
@@ -698,11 +737,12 @@ for r in ERG:
             t += f', {e["abweichende_zeilen"]} Zeilen'
         return t
     d = ', '.join(str(x) for x in r.get('duesen') or [])
-    nf = '–' if 'einfarbig' not in f else ('ja' if f['einfarbig'].get('namen_gleich_flach') else 'NEIN')
+    nf = '–' if 'einfarbig' not in f else ('ja' if f['einfarbig'].get('namen_gleich_flach') else
+                                          ('nein, erklärt: ' + '; '.join(f['einfarbig'].get('namen_anders', [])) if f['einfarbig'].get('namen_erklaert') else 'NEIN'))
     B.append(f'| {r["hersteller"]} | {r.get("modell", "")} | {r["maschine"]} | {d} | {r.get("wechsler") or "–"} | '
              f'{r.get("prozess") or "–"} | {r.get("filament") or "–"} | {zelle("einfarbig") if f else r.get("fehler", "")} | {nf} | '
              f'{zelle("stuetzen")} | {zelle("zweifarbig")} |')
-    TSV.append('\t'.join([r['hersteller'], r.get('modell', ''), r['maschine'], d, r.get('wechsler') or '', zelle('einfarbig') if f else r.get('fehler', ''),
+    TSV.append('\t'.join([r['hersteller'], r.get('modell', ''), r['maschine'], d, r.get('wechsler') or '', nf, zelle('einfarbig') if f else r.get('fehler', ''),
                           zelle('stuetzen'), zelle('zweifarbig'), ' / '.join(r.get('hinweise') or [])]))
 B.append('')
 hinweise = [(r, h) for r in ERG for h in r.get('hinweise') or []]
