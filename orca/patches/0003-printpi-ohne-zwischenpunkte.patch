@@ -1,0 +1,76 @@
+printpi-slicer (Variante orca, pp4): keine Zwischenpunkte für die Geschwindigkeitsanzeige (Arbeitsspeicher)
+
+Herkunft:  eigene Änderung für https://github.com/thal236/printpi-slicer-bau (Ordner orca/), kein fremder Code.
+Grundlage: OrcaSlicer v2.5.4, Commit 74449c731fb5ebcbb13dd950aa2016feef83a76c, nach Patch 0001 und 0002.
+Lizenz:    AGPL-3.0, wie OrcaSlicer.
+
+Was sich ändert (nur wenn printpi-slicer den Schalter printpi_ohne_zwischenpunkte setzt; Vorgabe aus = wie OrcaSlicer):
+Der G-Code-Prozessor merkt sich beim G-Code-Schreiben je Bewegung bis zu drei Einträge „actual_speed_moves“ (Ende
+der Beschleunigung, Beginn des Bremsens, erreichte Geschwindigkeit) und fügt daraus Zwischenpunkte in die
+Bewegungsliste GCodeProcessorResult::moves ein (GCodeProcessor::calculate_time). Die Liste wächst dadurch auf ein
+Mehrfaches und wird beim Einfügen umkopiert. Gelesen werden diese Punkte nur von der Vorschau der Oberfläche
+(Ansicht „tatsächliche Geschwindigkeit“). Mit dem Schalter werden sie nicht angelegt.
+
+Nicht berührt: der geschriebene G-Code (er entsteht vor und unabhängig von der Liste), die Zeit je Bewegung und die
+Gesamtzeiten (TimeMachine::calculate_time rechnet sie davor aus denselben Blöcken), die M73-Zeilen
+(g1_times_cache), Filamentmengen, Warnungen. Die Prüfung „Bahn außerhalb des Betts“ liest nur Punkte der Liste;
+die Zwischenpunkte liegen auf den Strecken zwischen vorhandenen Punkten und ändern deren Hülle nicht.
+---
+diff --git a/src/libslic3r/GCode/GCodeProcessor.cpp b/src/libslic3r/GCode/GCodeProcessor.cpp
+index 45ee49f6..74b2340e 100644
+--- a/src/libslic3r/GCode/GCodeProcessor.cpp
++++ b/src/libslic3r/GCode/GCodeProcessor.cpp
+@@ -79,6 +79,7 @@
+ 
+ #include "Geometry/ArcWelder.hpp"
+ #include "libslic3r/MultiNozzleUtils.hpp"
++#include "libslic3r/printpi.hpp"
+ 
+ static const float DEFAULT_TOOLPATH_WIDTH = 0.4f;
+ static const float DEFAULT_TOOLPATH_HEIGHT = 0.2f;
+@@ -100,6 +101,10 @@ static const Slic3r::Vec3f DEFAULT_EXTRUDER_OFFSET = Slic3r::Vec3f::Zero();
+ 
+ namespace Slic3r {
+ 
++// printpi: Schalter, siehe printpi.hpp. Vorgabe aus = Verhalten wie OrcaSlicer.
++bool printpi_ohne_zwischenpunkte = false;
++
++
+ const std::vector<std::string> GCodeProcessor::Reserved_Tags = {
+     " FEATURE: ",
+     " WIPE_START",
+@@ -655,7 +660,8 @@ void GCodeProcessor::TimeMachine::calculate_time(GCodeProcessorResult& result, P
+             first_layer_time += block_time;
+ 
+         // detect actual speed moves required to render toolpaths using actual speed
+-        if (mode == PrintEstimatedStatistics::ETimeMode::Normal) {
++        // printpi: ohne Oberfläche braucht sie niemand (siehe printpi.hpp); G-Code und Zeiten sind davon unabhängig.
++        if (mode == PrintEstimatedStatistics::ETimeMode::Normal && !printpi_ohne_zwischenpunkte) {
+             GCodeProcessorResult::MoveVertex& curr_move = result.moves[block.move_id];
+             if (curr_move.type != EMoveType::Extrude &&
+                 curr_move.type != EMoveType::Travel &&
+diff --git a/src/libslic3r/printpi.hpp b/src/libslic3r/printpi.hpp
+index ca89dea8..99ac3d8f 100644
+--- a/src/libslic3r/printpi.hpp
++++ b/src/libslic3r/printpi.hpp
+@@ -1,6 +1,6 @@
+-// printpi-slicer: Schalter für zwei kleine Änderungen an libslic3r (orca/patches im Repo printpi-slicer-bau).
+-// Vorgabe: beide aus, dann arbeitet libslic3r unverändert wie OrcaSlicer. Gesetzt werden sie nur von
+-// printpi-slicer, wenn ein Düsenplan (--duesen) mit verschieden großen Düsen vorliegt.
++// printpi-slicer: Schalter für kleine Änderungen an libslic3r (orca/patches im Repo printpi-slicer-bau).
++// Vorgabe: alle aus, dann arbeitet libslic3r unverändert wie OrcaSlicer. Gesetzt werden sie nur von
++// printpi-slicer: die ersten drei, wenn ein Düsenplan (--duesen) vorliegt, der vierte immer (außer --bewegungen-voll).
+ #ifndef slic3r_printpi_hpp_
+ #define slic3r_printpi_hpp_
+ 
+@@ -15,6 +15,10 @@ extern float printpi_turm_linienbreite;
+ // Schichten), gehen Füllreste außerhalb der Bänder als Vollfüllung an das Filament der Vollfüllung. Sonst müsste
+ // die grobe Düse für jeden Rest in jeder Schicht eingewechselt werden.
+ extern bool  printpi_fuellreste_fein;
++// true: der G-Code-Prozessor legt keine Zwischenpunkte für die Anzeige der tatsächlichen Geschwindigkeit an
++// (GCodeProcessor: actual_speed_moves). Die Punkte braucht nur die Vorschau der Oberfläche; G-Code, Zeitschätzung
++// und Statistik entstehen ohne sie. Spart beim G-Code-Schreiben Arbeitsspeicher (rund zwei Drittel der Bewegungsliste).
++extern bool  printpi_ohne_zwischenpunkte;
+ 
+ } // namespace Slic3r
+ 
