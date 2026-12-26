@@ -1,0 +1,15 @@
+{
+  "hinweis": "Drucker für die Probe-Slices. Prozess und Filament: Vorgabe aus dem Druckerprofil (default_print_profile, default_filament_profile), wenn hier nichts steht.",
+  "drucker": [
+    {"kurz": "u1", "hersteller": "Snapmaker", "maschine": "Snapmaker U1 (0.4 nozzle)", "koepfe": 4},
+    {"kurz": "ecc", "hersteller": "Elegoo", "maschine": "Elegoo Centauri Carbon 0.4 nozzle"},
+    {"kurz": "ecc2", "hersteller": "Elegoo", "maschine": "Elegoo Centauri Carbon 2 0.4 nozzle"},
+    {"kurz": "coreone", "hersteller": "Prusa", "maschine": "Prusa CORE One 0.4 nozzle"},
+    {"kurz": "q2", "hersteller": "Qidi", "maschine": "Qidi Q2 0.4 nozzle"},
+    {"kurz": "xplus4", "hersteller": "Qidi", "maschine": "Qidi X-Plus 4 0.4 nozzle"},
+    {"kurz": "sv08", "hersteller": "Sovol", "maschine": "Sovol SV08 0.4 nozzle"},
+    {"kurz": "k2", "hersteller": "Creality", "maschine": "Creality K2 0.4 nozzle"},
+    {"kurz": "k2plus", "hersteller": "Creality", "maschine": "Creality K2 Plus 0.4 nozzle"}
+  ],
+  "messen": ["u1", "ecc"]
+}

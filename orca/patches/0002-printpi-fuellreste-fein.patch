@@ -1,0 +1,51 @@
+printpi-slicer (Variante orca, pp3): Füllreste außerhalb der Füllbänder an die feine Düse
+
+Herkunft:  eigene Änderung für https://github.com/thal236/printpi-slicer-bau (Ordner orca/). Kein fremder Code
+           übernommen. Das Verfahren (grobe Düse druckt die dünne Füllung nur jede N-te Schicht mit N-facher Höhe,
+           Reste bleiben bei der feinen Düse) entspricht dem „Feature Split“ von CadenceSlicer
+           (https://github.com/HMITCHR/CadenceSlicer, Änderungen von HMR3D, AGPL-3.0, Stand Commit 6a5c4a9); dort
+           gelesen, hier mit Orcas vorhandenem combine_infill neu und kleiner umgesetzt.
+Grundlage: OrcaSlicer v2.5.4, Commit 74449c731fb5ebcbb13dd950aa2016feef83a76c, nach Patch 0001.
+Lizenz:    AGPL-3.0, wie OrcaSlicer.
+
+Was sich ändert (nur wenn printpi-slicer den Schalter printpi_fuellreste_fein setzt; Vorgabe aus = wie OrcaSlicer):
+PrintObject::combine_infill legt die gemeinsame Füllfläche mehrerer Schichten als ein dickes Band auf die oberste
+Schicht. Was in den unteren Schichten außerhalb des Bands liegt, bleibt bei OrcaSlicer dünne Füllung in normaler
+Höhe – beim Füllen mit einer zweiten, groben Düse hieße das einen Werkzeugwechsel in jeder Schicht. Mit dem Schalter
+werden diese Reste Vollfüllung und gehen damit an das Filament der Vollfüllung (die feine Düse).
+---
+--- a/src/libslic3r/PrintObject.cpp	2026-12-25 22:15:31.933362340 +0000
++++ b/src/libslic3r/PrintObject.cpp	2026-12-25 22:15:31.923700749 +0000
+@@ -98,6 +98,7 @@
+ // printpi: Schalter, siehe printpi.hpp. Vorgabe aus = Verhalten wie OrcaSlicer.
+ bool  printpi_fuellung_je_kopf  = false;
+ float printpi_turm_linienbreite = 0.f;
++bool  printpi_fuellreste_fein   = false;
+ } // namespace Slic3r
+ 
+ using namespace std::literals;
+@@ -5097,7 +5098,10 @@
+             for (LayerRegion *layerm : layerms) {
+                 Polygons internal = to_polygons(std::move(layerm->fill_surfaces.filter_by_type(surface_type)));
+                 layerm->fill_surfaces.remove_type(surface_type);
+-                layerm->fill_surfaces.append(diff_ex(internal, intersection_with_clearance), surface_type);
++                // printpi: Reste außerhalb des Bands druckt das Filament der Vollfüllung (siehe printpi.hpp).
++                const bool printpi_reste = printpi_fuellreste_fein && surface_type == stInternal &&
++                    region.config().sparse_infill_filament_id.value != region.config().internal_solid_filament_id.value;
++                layerm->fill_surfaces.append(diff_ex(internal, intersection_with_clearance), printpi_reste ? stInternalSolid : surface_type);
+                 if (layerm == layerms.back()) {
+                     // Apply surfaces back with adjusted depth to the uppermost layer.
+                     Surface templ(surface_type, ExPolygon());
+--- a/src/libslic3r/printpi.hpp	2026-12-25 22:15:31.936529250 +0000
++++ b/src/libslic3r/printpi.hpp	2026-12-25 22:15:31.927493351 +0000
+@@ -11,6 +11,10 @@
+ extern bool  printpi_fuellung_je_kopf;
+ // > 0: Linienbreite des Reinigungsturms (WipeTower2) in mm, statt 1,25 x Düse des letzten Filamentplatzes.
+ extern float printpi_turm_linienbreite;
++// true: druckt ein anderes Filament die dünne Füllung als die Vollfüllung (grobe Düse füllt in Bändern über mehrere
++// Schichten), gehen Füllreste außerhalb der Bänder als Vollfüllung an das Filament der Vollfüllung. Sonst müsste
++// die grobe Düse für jeden Rest in jeder Schicht eingewechselt werden.
++extern bool  printpi_fuellreste_fein;
+ 
+ } // namespace Slic3r
+ 
