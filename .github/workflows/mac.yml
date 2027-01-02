@@ -1,0 +1,81 @@
+# printpi-slicer (schlank) für den Mac, arm64. Gleicher Quelltext und gleiche Patches wie für den Pi (skripte/bauen.sh).
+# Nur Bau und Probe-Slice, keine Veröffentlichung.
+name: mac
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [mac-schlank]
+    paths: [".github/workflows/mac.yml", "schlank/**", "patches/*.patch"]
+
+permissions:
+  contents: read
+
+env:
+  TAG: v02.09.02.65
+
+jobs:
+  bau:
+    runs-on: macos-15
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+      - name: Werkzeuge
+        run: |
+          brew install automake texinfo ninja coreutils
+          python3 -m venv "$RUNNER_TEMP/v" && "$RUNNER_TEMP/v/bin/pip" install -q "cmake==3.31.*"
+          echo "$RUNNER_TEMP/v/bin" >> "$GITHUB_PATH"
+          sysctl -n hw.ncpu; df -h / | tail -1; xcodebuild -version
+      - name: Offiziellen Quelltext holen
+        run: |
+          git clone --depth 1 --branch "$TAG" https://github.com/bambulab/BambuStudio.git bs
+          git -C bs log -1 --format='%H %cs' | tee quelle.txt
+      - name: Abhängigkeiten aus dem Cache
+        id: cache
+        uses: actions/cache/restore@v4
+        with:
+          path: bs/deps/build/arm64/BambuStudio_deps
+          key: deps-mac-v02.09.02.65-arm64-1
+      - name: Abhängigkeiten bauen (offizielles Skript)
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p ergebnis
+          export CMAKE_POLICY_VERSION_MINIMUM=3.5 CMAKE_BUILD_PARALLEL_LEVEL=3
+          (cd bs && ./BuildMac.sh -d -x -a arm64 -t 10.15) > ergebnis/deps.log 2>&1 || {
+            grep -n -B3 -A30 -E "FAILED:|error:" ergebnis/deps.log | head -150; tail -30 ergebnis/deps.log; exit 1; }
+      - name: Abhängigkeiten merken
+        if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: bs/deps/build/arm64/BambuStudio_deps
+          key: deps-mac-v02.09.02.65-arm64-1
+      - name: printpi-slicer bauen
+        run: |
+          mkdir -p ergebnis; cd bs
+          for p in ../patches/*.patch; do patch -p1 --forward < "$p"; done
+          cp -r ../schlank src/printpi-slicer
+          sed -i '' 's/-lstdc++/-lc++/' src/printpi-slicer/CMakeLists.txt
+          echo 'add_subdirectory(printpi-slicer)' >> src/CMakeLists.txt
+          export CMAKE_POLICY_VERSION_MINIMUM=3.5
+          D="$PWD/deps/build/arm64/BambuStudio_deps/usr/local"
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBBL_RELEASE_TO_PUBLIC=1 -DBBL_INTERNAL_TESTING=0 \
+            -DSLIC3R_STATIC=1 -DSLIC3R_GUI=OFF -DCMAKE_PREFIX_PATH="$D" -DCMAKE_OSX_ARCHITECTURES=arm64 \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=10.15 > ../ergebnis/konfig.log 2>&1 || { tail -60 ../ergebnis/konfig.log; exit 1; }
+          cmake --build build --target printpi-slicer --parallel 3 -- -k 0 > ../ergebnis/bau.log 2>&1 || {
+            grep -n -A25 -E "FAILED:|error:|Undefined symbols" ../ergebnis/bau.log | head -250; exit 1; }
+          P=$(find build -name printpi-slicer -type f -perm +111 | head -1); cp "$P" ../ergebnis/
+          ls -l "$P"; otool -L "$P"; file "$P"
+      - name: Probe-Slice
+        run: |
+          sed -e 's#/usr/bin/time -v timeout#/usr/bin/time -l gtimeout#' skripte/slicen.sh > /tmp/slicen.sh
+          bash /tmp/slicen.sh schlank "$PWD/ergebnis/printpi-slicer" "$PWD/bs/resources/profiles/BBL" | tee ergebnis/probe.txt
+          test -s ergebnis/gcode/schlank.gcode
+      - name: Ergebnis hochladen
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mac-arm64
+          path: |
+            ergebnis
+            quelle.txt
+          retention-days: 30
