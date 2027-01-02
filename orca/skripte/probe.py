@@ -25,6 +25,7 @@ import difflib
 import glob
 import json
 import os
+import shutil
 import re
 import struct
 import subprocess
@@ -104,7 +105,9 @@ def schreibe_flach(hersteller, typ, name, ziel, zusatz=None):
 # ----------------------------------------------------------------------------------------------
 # Programme starten
 # ----------------------------------------------------------------------------------------------
-ZEIT = ['/usr/bin/time', '-v'] if os.path.isfile('/usr/bin/time') else []
+# GNU time; am Mac heißt es gtime, das eingebaute /usr/bin/time kennt -v nicht.
+ZEIT = ([shutil.which('gtime'), '-v'] if shutil.which('gtime') else
+        ['/usr/bin/time', '-v'] if sys.platform.startswith('linux') and os.path.isfile('/usr/bin/time') else [])
 
 
 def starte(befehl, log, grenze=1800):

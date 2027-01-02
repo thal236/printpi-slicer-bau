@@ -25,7 +25,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: Werkzeuge
         run: |
-          brew install automake texinfo libtool pkgconf yasm nasm ninja coreutils
+          brew install automake texinfo libtool pkgconf yasm nasm ninja coreutils gnu-time
           python3 -m venv "$RUNNER_TEMP/v" && "$RUNNER_TEMP/v/bin/pip" install -q "cmake==3.31.*"
           echo "$RUNNER_TEMP/v/bin" >> "$GITHUB_PATH"
           # Der Compiler wird teils direkt aus Xcode aufgerufen (GMP, MPFR) und findet das SDK nur über SDKROOT.

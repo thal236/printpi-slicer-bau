@@ -176,7 +176,9 @@ def wechsler_art(mcfg):
 # ----------------------------------------------------------------------------------------------
 # Programme
 # ----------------------------------------------------------------------------------------------
-ZEIT = ['/usr/bin/time', '-v'] if os.path.isfile('/usr/bin/time') else []
+# GNU time; am Mac heißt es gtime, das eingebaute /usr/bin/time kennt -v nicht.
+ZEIT = ([shutil.which('gtime'), '-v'] if shutil.which('gtime') else
+        ['/usr/bin/time', '-v'] if sys.platform.startswith('linux') and os.path.isfile('/usr/bin/time') else [])
 OHNE_FENSTER = {k: v for k, v in os.environ.items() if k not in ('DISPLAY', 'WAYLAND_DISPLAY')}
 
 

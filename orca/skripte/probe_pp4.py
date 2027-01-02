@@ -16,6 +16,7 @@ import glob
 import hashlib
 import json
 import os
+import shutil
 import re
 import subprocess
 import sys
@@ -36,7 +37,9 @@ PDIR = os.path.join(PROFILE, HER)
 M04 = 'Snapmaker U1 (0.4 nozzle)'
 P04 = '0.20 Standard @Snapmaker U1 (0.4 nozzle)'
 F04 = 'Generic PLA @U1 0.4 nozzle'
-ZEIT = ['/usr/bin/time', '-v'] if os.path.isfile('/usr/bin/time') else []
+# GNU time; am Mac heißt es gtime, das eingebaute /usr/bin/time kennt -v nicht.
+ZEIT = ([shutil.which('gtime'), '-v'] if shutil.which('gtime') else
+        ['/usr/bin/time', '-v'] if sys.platform.startswith('linux') and os.path.isfile('/usr/bin/time') else [])
 PFLICHT = []
 ERG = {'ereignisse': [], 'fehler': [], 'bemalung': [], 'gleich': [], 'speicher': []}
 EPS = 1e-4

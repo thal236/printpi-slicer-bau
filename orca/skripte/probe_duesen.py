@@ -15,6 +15,7 @@ import argparse
 import glob
 import json
 import os
+import shutil
 import re
 import subprocess
 import sys
@@ -41,7 +42,9 @@ PMIX = '0.20 Standard @Snapmaker U1 (0.4+0.6 nozzle)'
 F04 = 'Generic PLA @U1 0.4 nozzle'
 F06 = 'Generic PLA @U1 0.6 nozzle'
 ref_da = bool(A.referenz) and os.path.isfile(A.referenz)
-ZEIT = ['/usr/bin/time', '-v'] if os.path.isfile('/usr/bin/time') else []
+# GNU time; am Mac heißt es gtime, das eingebaute /usr/bin/time kennt -v nicht.
+ZEIT = ([shutil.which('gtime'), '-v'] if shutil.which('gtime') else
+        ['/usr/bin/time', '-v'] if sys.platform.startswith('linux') and os.path.isfile('/usr/bin/time') else [])
 PFLICHT = []
 ERG = {'faelle': [], 'fehler': [], 'vergleich': [], 'gleich': []}
 
