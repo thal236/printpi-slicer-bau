@@ -1,0 +1,101 @@
+# printpi-slicer (Variante orca) für den Mac, arm64. Gleicher Quelltext und gleiche Patches wie für den Pi (orca.yml).
+# Nur Bau und Probe-Slices, keine Veröffentlichung.
+name: mac-orca
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [mac-orca]
+    paths: [".github/workflows/mac-orca.yml", "orca/**", "schlank/vorschau.*"]
+
+permissions:
+  contents: read
+
+env:
+  ORCA_TAG: v2.5.4
+  ORCA_COMMIT: 74449c731fb5ebcbb13dd950aa2016feef83a76c
+  PRINTPI_VERSION: v2.5.4-pp5
+  CMAKE_IGNORE_PREFIX_PATH: /opt/local:/usr/local:/opt/homebrew
+
+jobs:
+  bau:
+    runs-on: macos-15
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+      - name: Werkzeuge
+        run: |
+          brew install automake texinfo libtool pkgconf yasm nasm ninja coreutils
+          python3 -m venv "$RUNNER_TEMP/v" && "$RUNNER_TEMP/v/bin/pip" install -q "cmake==3.31.*"
+          echo "$RUNNER_TEMP/v/bin" >> "$GITHUB_PATH"
+          sysctl -n hw.ncpu; df -h / | tail -1; xcodebuild -version
+      - name: Amtlichen Quelltext holen (festes Tag, Commit geprüft)
+        run: bash orca/skripte/quelle.sh "$ORCA_TAG" "$ORCA_COMMIT" && cp os/.printpi-quelle quelle.txt
+      - name: Abhängigkeiten aus dem Cache
+        id: cache
+        uses: actions/cache/restore@v4
+        with:
+          path: os/deps/build/arm64/OrcaSlicer_dep
+          key: orca-deps-mac-v2.5.4-arm64-1
+      - name: Abhängigkeiten bauen (amtliches Skript)
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p ergebnis
+          (cd os && ./build_release_macos.sh -dx -j 3 -a arm64 -t 12.0) > ergebnis/deps.log 2>&1 || {
+            grep -n -B3 -A30 -E "FAILED:|CMake Error|error:" ergebnis/deps.log | head -150; tail -30 ergebnis/deps.log; exit 1; }
+      - name: Abhängigkeiten merken
+        if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: os/deps/build/arm64/OrcaSlicer_dep
+          key: orca-deps-mac-v2.5.4-arm64-1
+      - name: printpi-slicer bauen
+        run: |
+          mkdir -p ergebnis; cd os
+          for p in ../orca/patches/*.patch; do patch -p1 --forward < "$p"; done
+          mkdir -p src/printpi-slicer
+          cp ../orca/programm/* ../schlank/vorschau.cpp ../schlank/vorschau.hpp src/printpi-slicer/
+          echo 'add_subdirectory(printpi-slicer)' >> src/CMakeLists.txt
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DSLIC3R_GUI=OFF -DSLIC3R_PCH=ON \
+            -DPRINTPI_VERSION="$PRINTPI_VERSION" -DCMAKE_PREFIX_PATH="$PWD/deps/build/arm64/OrcaSlicer_dep/usr/local" \
+            -DCMAKE_IGNORE_PREFIX_PATH="/opt/local;/usr/local;/opt/homebrew" \
+            -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=12.0 \
+            > ../ergebnis/konfig.log 2>&1 || { tail -60 ../ergebnis/konfig.log; exit 1; }
+          cmake --build build --target printpi-slicer --parallel 3 -- -k 0 > ../ergebnis/bau.log 2>&1 || {
+            grep -n -A25 -E "FAILED:|error:|Undefined symbols" ../ergebnis/bau.log | head -250; exit 1; }
+      - name: Paket legen
+        run: |
+          P="$PWD/paket/printpi-slicer"; mkdir -p "$P/resources/profiles"
+          cp "$(find os/build -name printpi-slicer -type f -perm +111 | head -1)" "$P/"
+          grep -v '^ *#' orca/hersteller.txt | sed '/^ *$/d' | while IFS= read -r h; do
+            cp -r "os/resources/profiles/$h" "$P/resources/profiles/"
+            [ ! -f "os/resources/profiles/$h.json" ] || cp "os/resources/profiles/$h.json" "$P/resources/profiles/"
+          done
+          find "$P/resources/profiles" -type f ! -name '*.json' -delete
+          for d in info flush filament_mixing; do [ ! -d "os/resources/$d" ] || cp -r "os/resources/$d" "$P/resources/"; done
+          cp os/LICENSE.txt orca/LIZENZHINWEISE.md quelle.txt "$P/"
+          ls -l "$P/printpi-slicer"; otool -L "$P/printpi-slicer"; "$P/printpi-slicer" --version
+          tar -C paket -cJf ergebnis/printpi-slicer-orca-mac-arm64.tar.xz printpi-slicer
+      # Dieselben Pflichtfälle wie am Pi, hier ohne Vergleich mit dem amtlichen AppImage (nur Linux).
+      - name: Probe-Slices
+        if: always()
+        run: |
+          set +e
+          B="$PWD/paket/printpi-slicer/printpi-slicer"; R="$PWD/paket/printpi-slicer/resources"; M=/tmp/orca-modelle
+          [ -x "$B" ] || exit 1
+          python3 -I orca/skripte/modelle.py $M
+          F=0
+          for s in probe:probe probe_duesen:duesen probe_pp4:pp4; do
+            python3 -I "orca/skripte/${s%%:*}.py" --programm "$B" --resources "$R" --modelle $M \
+              --aus "ergebnis/${s##*:}" > "ergebnis/${s##*:}.log" 2>&1
+            RC=$?; echo "== ${s%%:*}: Exit $RC"; tail -40 "ergebnis/${s##*:}.log"; [ $RC = 0 ] || F=1
+          done
+          find ergebnis -name '*.gcode' -size +20M -delete
+          exit $F
+      - name: Ergebnis hochladen
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mac-orca-arm64
+          path: ergebnis
+          retention-days: 30

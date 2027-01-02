@@ -77,6 +77,11 @@
 #if defined(__linux__)
 #include <sched.h>
 #endif
+#if defined(__APPLE__)
+#include <mach-o/dyld.h>
+#include <mach/mach.h>
+#include <sys/resource.h>
+#endif
 
 #include <algorithm>
 #include <chrono>
@@ -128,10 +133,19 @@ void RGB2HSV(float r, float g, float b, float *h, float *s, float *v)
 
 namespace {
 
-// Arbeitsspeicher des Prozesses aus /proc/self/status (MB): jetzt (VmRSS) und bisherige Spitze (VmHWM). Nur Linux.
+// Arbeitsspeicher des Prozesses aus /proc/self/status (MB): jetzt (VmRSS) und bisherige Spitze (VmHWM). macOS: Mach und getrusage.
 void speicher_mb(double &jetzt, double &spitze)
 {
     jetzt = spitze = 0.;
+#if defined(__APPLE__)
+    mach_task_basic_info   info;
+    mach_msg_type_number_t n = MACH_TASK_BASIC_INFO_COUNT;
+    if (task_info(mach_task_self(), MACH_TASK_BASIC_INFO, reinterpret_cast<task_info_t>(&info), &n) == KERN_SUCCESS)
+        jetzt = double(info.resident_size) / 1048576.;
+    rusage r;
+    if (getrusage(RUSAGE_SELF, &r) == 0) spitze = double(r.ru_maxrss) / 1048576.; // macOS: Byte
+    return;
+#endif
     boost::nowide::ifstream ifs("/proc/self/status");
     std::string             z;
     while (std::getline(ifs, z)) {
@@ -295,7 +309,15 @@ std::string hersteller_text()
     std::vector<std::string> namen;
     try {
         boost::system::error_code ec;
+#if defined(__APPLE__)
+        uint32_t groesse = 0;
+        _NSGetExecutablePath(nullptr, &groesse);
+        std::string pfad(groesse, '\0');
+        fs::path    exe;
+        if (_NSGetExecutablePath(&pfad[0], &groesse) == 0) exe = fs::canonical(pfad.c_str(), ec);
+#else
         const fs::path            exe = fs::read_symlink("/proc/self/exe", ec);
+#endif
         const fs::path            dir = (ec ? fs::path() : exe.parent_path()) / "resources" / "profiles";
         if (fs::is_directory(dir))
             for (fs::directory_iterator it(dir), end; it != end; ++it)
