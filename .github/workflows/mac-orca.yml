@@ -61,6 +61,7 @@ jobs:
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DSLIC3R_GUI=OFF -DSLIC3R_PCH=ON \
             -DPRINTPI_VERSION="$PRINTPI_VERSION" -DCMAKE_PREFIX_PATH="$PWD/deps/build/arm64/OrcaSlicer_dep/usr/local" \
             -DCMAKE_IGNORE_PREFIX_PATH="/opt/local;/usr/local;/opt/homebrew" \
+            -DLIBLZMA_INCLUDE_DIR="$(brew --prefix xz)/include" \
             -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=12.0 \
             > ../ergebnis/konfig.log 2>&1 || { tail -60 ../ergebnis/konfig.log; exit 1; }
           cmake --build build --target printpi-slicer --parallel 3 -- -k 0 > ../ergebnis/bau.log 2>&1 || {
