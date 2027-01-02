@@ -28,6 +28,8 @@ jobs:
           brew install automake texinfo libtool pkgconf yasm nasm ninja coreutils
           python3 -m venv "$RUNNER_TEMP/v" && "$RUNNER_TEMP/v/bin/pip" install -q "cmake==3.31.*"
           echo "$RUNNER_TEMP/v/bin" >> "$GITHUB_PATH"
+          # Der Compiler wird teils direkt aus Xcode aufgerufen (GMP, MPFR) und findet das SDK nur über SDKROOT.
+          echo "SDKROOT=$(xcrun --sdk macosx --show-sdk-path)" >> "$GITHUB_ENV"
           sysctl -n hw.ncpu; df -h / | tail -1; xcodebuild -version
       - name: Amtlichen Quelltext holen (festes Tag, Commit geprüft)
         run: bash orca/skripte/quelle.sh "$ORCA_TAG" "$ORCA_COMMIT" && cp os/.printpi-quelle quelle.txt
